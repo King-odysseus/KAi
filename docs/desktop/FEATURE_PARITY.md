@@ -6,8 +6,8 @@ Updated: 2026-09-24
 
 | Engine | Authoritative source | Version/commit | Licence | Entry points |
 | --- | --- | --- | --- | --- |
-| Cognitive1 | `C:/Users/Mega-Mind/Documents/WebDev Projects/cognitive1` (`King-odysseus/cognitive1`) | `1.0.0`, audited code commit `51f6797740c16d1b3df5ddcb24393eb6197c2ce4`; brain-only sync commits advanced HEAD during staging | PolyForm Noncommercial 1.0.0 | `out/index.js`, `out/cli.js`, `out/mcp/entry.js`, `out/mcp/http-entry.js` |
-| Universal Agent Proxy | `C:/Users/Mega-Mind/Documents/WebDev Projects/ClaudeCode-Proxy` (`King-odysseus/Universal-Agent-Proxy`) | `1.9.0`, commit `a8c2443dee3e9c8d268475fe6387cc25fd67a0bb` | PolyForm Noncommercial 1.0.0 | `out/extension.js`, `src/proxy.ts` |
+| Cognitive1 | `<projects>/cognitive1` (`King-odysseus/cognitive1`) | `1.0.0`, audited code commit `51f6797740c16d1b3df5ddcb24393eb6197c2ce4`; brain-only sync commits advanced HEAD during staging | PolyForm Noncommercial 1.0.0 | `out/index.js`, `out/cli.js`, `out/mcp/entry.js`, `out/mcp/http-entry.js` |
+| Universal Agent Proxy | `<projects>/ClaudeCode-Proxy` (`King-odysseus/Universal-Agent-Proxy`) | `1.9.0`, commit `a8c2443dee3e9c8d268475fe6387cc25fd67a0bb` | PolyForm Noncommercial 1.0.0 | `out/extension.js`, `src/proxy.ts` |
 
 Status values:
 

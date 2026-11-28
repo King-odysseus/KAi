@@ -206,7 +206,7 @@ describe('plan chat replies', () => {
       actions: [{
         kind: 'feature',
         title: long,
-        story: { title: 'Zuri everywhere', acceptance: ['The same account works on both.'] },
+        story: { title: 'Zeta everywhere', acceptance: ['The same account works on both.'] },
         screens: [{ title: long }],
         endpoints: [{ title: 'Sync endpoint', dependsOn: ['Chat workspace'] }],
       }],
@@ -214,7 +214,7 @@ describe('plan chat replies', () => {
 
     expect(result.actions.map((action) => action.kind)).toEqual(['story', 'add', 'add']);
     const story = result.actions[0];
-    expect(story?.kind === 'story' && story.title).toBe('Zuri everywhere');
+    expect(story?.kind === 'story' && story.title).toBe('Zeta everywhere');
     const page = result.actions.find((action) => action.kind === 'add' && action.cardKind === 'page');
     expect(page?.kind === 'add' && page.title.length).toBe(120);
     const endpoint = result.actions.find((action) => action.kind === 'add' && action.cardKind === 'backend');
@@ -236,7 +236,7 @@ describe('plan chat replies', () => {
   it('reads a top-level story and a bare screen list', () => {
     const result = parsePlanChatReply(JSON.stringify({
       reply: 'Adding the feature.',
-      story: { title: 'Zuri everywhere', body: 'A person uses Zuri on web and Windows.', acceptance: ['The same account works on both.'] },
+      story: { title: 'Zeta everywhere', body: 'A person uses Zeta on web and Windows.', acceptance: ['The same account works on both.'] },
       screens: ['Parent portal', 'Account settings'],
     }));
 

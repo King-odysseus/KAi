@@ -18,7 +18,7 @@ const T1 = '2026-11-01T10:05:00.000Z';
 function newRun(patch: Partial<CrewRun['config']> = {}): CrewRun {
   const config = crewConfigSchema.parse({ ...createDefaultCrewConfig('claude', 'codex'), ...patch });
   return crewRunSchema.parse({
-    schemaVersion: 1, id: 'run_1', projectId: 'p1', goal: 'Build Zuri from the plan', status: 'running', config,
+    schemaVersion: 1, id: 'run_1', projectId: 'p1', goal: 'Build Zeta from the plan', status: 'running', config,
     tasks: [], feed: [], startedAt: T0, updatedAt: T0,
   });
 }

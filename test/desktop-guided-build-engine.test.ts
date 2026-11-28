@@ -26,7 +26,7 @@ describe('planLocation', () => {
     expect(planLocation('src/App.tsx:42')).toEqual({ where: 'src/App.tsx:42', related: [] });
   });
 
-  it('splits two file names glued together, as in the Zuri plan', () => {
+  it('splits two file names glued together, as in the Zeta plan', () => {
     expect(planLocation('README.mdpackage.json')).toEqual({ where: 'README.md', related: ['package.json'] });
   });
 
@@ -67,7 +67,7 @@ describe('leadCoachPrompt', () => {
 describe('isReadOnlyStep', () => {
   it('flags a step that only reads', () => {
     expect(isReadOnlyStep({ title: 'Start with the product map', instructions: 'Read the README and note the apps.' })).toBe(true);
-    expect(isReadOnlyStep({ title: 'Understand the Zuri app', instructions: 'Look through package.json.' })).toBe(true);
+    expect(isReadOnlyStep({ title: 'Understand the Zeta app', instructions: 'Look through package.json.' })).toBe(true);
   });
 
   it('keeps a step that changes something, even with a reading word in the title', () => {

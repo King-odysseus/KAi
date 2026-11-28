@@ -497,7 +497,7 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
               )}
               <section className="ops-panel crew-start" hidden={typeof interview === 'object' && interview !== null}>
                 <label className="workflow-field" htmlFor="crew-goal"><span>What should the crew build?</span></label>
-                <Textarea id="crew-goal" rows={4} value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="For example: build the Zuri log viewer with search, saved filters and sign-in." />
+                <Textarea id="crew-goal" rows={4} value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="For example: build the Zeta log viewer with search, saved filters and sign-in." />
                 <div className="crew-start-row">
                   <label className="workflow-field" htmlFor="crew-autonomy"><span>Autonomy</span>
                     <Select id="crew-autonomy" value={draft.autonomy} onChange={(event) => updateDraft((current) => ({ ...current, autonomy: event.target.value as AutonomyMode }))}>

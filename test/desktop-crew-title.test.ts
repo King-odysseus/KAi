@@ -3,16 +3,16 @@ import { crewTitle } from '../apps/desktop/src/renderer/src/crew-title';
 
 describe('naming a crew in a list', () => {
   it('reduces a quoted file path to its file name, keeping what was asked of it', () => {
-    expect(crewTitle('"C:\\Users\\Mega-Mind\\Documents\\WebDev Projects\\WorkSpace\\docs\\zuricopilot-plan.md"  implement this plan'))
-      .toBe('zuricopilot-plan.md implement this plan');
+    expect(crewTitle('"<projects>\\Sample\\docs\\zetacopilot-plan.md"  implement this plan'))
+      .toBe('zetacopilot-plan.md implement this plan');
   });
 
   it('does the same for an unquoted path, and for forward slashes', () => {
-    expect(crewTitle('build from /home/dev/projects/zuri/docs/plan.md please')).toBe('build from plan.md please');
+    expect(crewTitle('build from /home/dev/projects/zeta/docs/plan.md please')).toBe('build from plan.md please');
   });
 
   it('leaves an ordinary goal alone, and clips a long one', () => {
-    expect(crewTitle('Build the Zuri log viewer')).toBe('Build the Zuri log viewer');
+    expect(crewTitle('Build the Zeta log viewer')).toBe('Build the Zeta log viewer');
     const long = crewTitle('x'.repeat(100));
     expect(long.length).toBeLessThanOrEqual(60);
     expect(long.endsWith('…')).toBe(true);
@@ -23,8 +23,8 @@ describe('naming a crew in a list', () => {
   });
 
   it('tells two crews on different plans apart, which the old clipped path could not', () => {
-    const a = crewTitle('"C:\\Users\\Mega-Mind\\Documents\\WebDev Projects\\WorkSpace\\docs\\plan-a.md" implement this');
-    const b = crewTitle('"C:\\Users\\Mega-Mind\\Documents\\WebDev Projects\\WorkSpace\\docs\\plan-b.md" implement this');
+    const a = crewTitle('"<projects>\\Sample\\docs\\plan-a.md" implement this');
+    const b = crewTitle('"<projects>\\Sample\\docs\\plan-b.md" implement this');
     expect(a).not.toBe(b);
   });
 });

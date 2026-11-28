@@ -98,7 +98,7 @@ These rules apply to ALL agents without exception.
 
 18. **Don't repeat yourself** — Same logic 3+ times? Extract it. But don't prematurely DRY two things that are coincidentally similar — they may diverge.
 
-19. **Project naming in knowledge/projects/** — Use PascalCase matching the repo/folder name exactly as written on disk (e.g., `TijhaBooks`, `Cognitive1`). Never create a new project file if one already exists with a case-insensitive match — use `project_init` with `action:'update'` instead. Pass `project_name` explicitly; do not rely on `path.basename()` auto-detection when you know the correct casing. If you consolidate duplicate project files, leave a `brain_learn` gotcha recording the merge.
+19. **Project naming in knowledge/projects/** — Use PascalCase matching the repo/folder name exactly as written on disk (e.g., `TomaBooks`, `Cognitive1`). Never create a new project file if one already exists with a case-insensitive match — use `project_init` with `action:'update'` instead. Pass `project_name` explicitly; do not rely on `path.basename()` auto-detection when you know the correct casing. If you consolidate duplicate project files, leave a `brain_learn` gotcha recording the merge.
 
 ### Type & Data Safety
 
@@ -324,4 +324,4 @@ bash scripts/sync-brain.sh --push-only
 
 [/COGNITIVE1 STANDING INSTRUCTIONS]
 
-Source: C:\Users\Mega-Mind\AppData\Roaming\KAI\agent-rules\Cognitive1-Rules.md
+Source: C:\Users\dev\AppData\Roaming\KAI\agent-rules\Cognitive1-Rules.md

@@ -13,7 +13,7 @@ const studioId = 'studio_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
 await mkdir(path.join(userData, 'studio'), { recursive: true });
 const specRoot = path.join(userData, 'studio', 'projects', studioId, '.kai', 'spec');
 await mkdir(specRoot, { recursive: true });
-await writeFile(path.join(specRoot, 'brief.md'), '# Zuri Desktop\nA desktop assistant for developers.\n');
+await writeFile(path.join(specRoot, 'brief.md'), '# Zeta Desktop\nA desktop assistant for developers.\n');
 await writeFile(path.join(specRoot, 'artifacts.json'), JSON.stringify({ schemaVersion: 1, artifacts: [
   { kind: 'brief', path: '.kai/spec/brief.md', version: 1, updatedAt: now, generatedBy: 'user', dependsOn: [], stale: false, staleReason: null },
 ] }));
@@ -21,7 +21,7 @@ await writeFile(path.join(specRoot, 'board.json'), JSON.stringify({ schemaVersio
   { id: 'card_1', title: 'Build the first screen', kind: 'page', story: 'As a developer I can see my project', status: 'ready', createdAt: now, updatedAt: now },
 ] }));
 await writeFile(path.join(userData, 'studio', 'interviews.json'), JSON.stringify({ schemaVersion: 1, interviews: [
-  { projectId: studioId, idea: 'Build a desktop assistant', goal: 'Build Zuri Desktop, a Windows Electron assistant for individual developers', status: 'done', updatedAt: now },
+  { projectId: studioId, idea: 'Build a desktop assistant', goal: 'Build Zeta Desktop, a Windows Electron assistant for individual developers', status: 'done', updatedAt: now },
   { projectId: 'studio_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', idea: 'Build a school platform', goal: 'Jenga360 is a multi-tenant school-management platform for growing schools', status: 'done', updatedAt: now },
   { projectId: 'studio_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3', idea: 'Build a site builder', goal: 'SharpSite, run by Tjiha Consult, is a locked-template website builder for local businesses', status: 'done', updatedAt: now },
 ] }), 'utf8');

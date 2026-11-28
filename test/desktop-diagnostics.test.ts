@@ -78,9 +78,9 @@ describe('diagnostics report', () => {
   });
 
   it('hides the user name inside home-folder paths', () => {
-    const text = redactForReport('Cannot read C:\\Users\\Mega-Mind\\Documents\\app.json and /home/nate/.config/x and /Users/jo/file');
-    expect(text).not.toContain('Mega-Mind');
-    expect(text).not.toContain('nate');
+    const text = redactForReport('Cannot read C:\\Users\\Jane-Doe\\Documents\\app.json and /home/sam/.config/x and /Users/jo/file');
+    expect(text).not.toContain('Jane-Doe');
+    expect(text).not.toContain('sam');
     expect(text).not.toContain('/Users/jo');
     expect(text).toContain('<user>');
   });

@@ -25,8 +25,8 @@ describe('conventions detection', () => {
 
 describe('conventions profile', () => {
   const projects = [
-    project('tijha', { dependencies: ['react', 'tailwindcss'], files: ['src/App.tsx'] }),
-    project('zuri', { dependencies: ['react', 'tailwindcss', 'stripe'], files: ['src/App.tsx'] }),
+    project('toma', { dependencies: ['react', 'tailwindcss'], files: ['src/App.tsx'] }),
+    project('zeta', { dependencies: ['react', 'tailwindcss', 'stripe'], files: ['src/App.tsx'] }),
     project('lofts', { files: ['manage.py', 'payments/mpesa.py'], manifestText: 'django' }),
   ];
 
@@ -38,7 +38,7 @@ describe('conventions profile', () => {
     expect(keys).not.toContain('stripe');
     expect(keys).not.toContain('django');
     expect(keys).not.toContain('mpesa');
-    expect(profile.conventions.find((convention) => convention.key === 'react')).toMatchObject({ count: 2, total: 3, projects: ['tijha', 'zuri'] });
+    expect(profile.conventions.find((convention) => convention.key === 'react')).toMatchObject({ count: 2, total: 3, projects: ['toma', 'zeta'] });
   });
 
   it('asks for a third of the projects once there are more than three', () => {

@@ -13,8 +13,8 @@ Recorded: 2026-09-23
 The two engine repositories are available as siblings of KAI:
 
 ```text
-C:/Users/Mega-Mind/Documents/WebDev Projects/cognitive1
-C:/Users/Mega-Mind/Documents/WebDev Projects/ClaudeCode-Proxy
+<projects>/cognitive1
+<projects>/ClaudeCode-Proxy
 ```
 
 ## Current KAI baseline

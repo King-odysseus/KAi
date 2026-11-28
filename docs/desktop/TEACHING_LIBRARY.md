@@ -46,7 +46,7 @@ Learning Mode composes teaching policy in this order:
 4. Recent `docs/LEARNING_GUIDE.md` continuity notes, when present.
 
 The project overlay cannot override safety, learner-agency, or evidence rules.
-KAI does not read `docs/TEACH.md` as a special file. MoneyMatters is only a
+KAI does not read `docs/TEACH.md` as a special file. An outside project was only a
 design reference and has no runtime role in Learning Mode.
 
 ## Relationship to Cognitive1 Rules

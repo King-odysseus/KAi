@@ -34,9 +34,9 @@ function record(id: string, name: string, projectPath: string) {
 describe('recognising a project you already have', () => {
   it('keeps one entry per folder, however many times it is opened', async () => {
     const projects = await store();
-    await projects.upsert(record('project_first', 'ZuriIAI', 'C:\\work\\ZuriIAI'));
-    await projects.upsert(record('project_second', 'ZuriIAI', 'C:\\work\\ZuriIAI'));
-    await projects.upsert(record('project_third', 'ZuriIAI', 'C:\\work\\ZuriIAI'));
+    await projects.upsert(record('project_first', 'ZetaIAI', 'C:\\work\\ZetaIAI'));
+    await projects.upsert(record('project_second', 'ZetaIAI', 'C:\\work\\ZetaIAI'));
+    await projects.upsert(record('project_third', 'ZetaIAI', 'C:\\work\\ZetaIAI'));
 
     const listed = await projects.list();
     expect(listed).toHaveLength(1);
@@ -47,14 +47,14 @@ describe('recognising a project you already have', () => {
 
   it('normalises a path for comparison', () => {
     // Answered directly, because the equality below depends on it and a silent miss here looks like a store bug.
-    expect(pathKey('C:\\work\\ZuriIAI')).toBe(pathKey('c:/work/zuriiai/'));
+    expect(pathKey('C:\\work\\ZetaIAI')).toBe(pathKey('c:/work/zetaiai/'));
   });
 
   it('treats the same folder in different case or slashes as one, which is what Windows does', async () => {
     const projects = await store();
-    await projects.upsert(record('project_first', 'ZuriIAI', 'C:\\work\\ZuriIAI'));
+    await projects.upsert(record('project_first', 'ZetaIAI', 'C:\\work\\ZetaIAI'));
     // The same folder, written the other way round: lower case, forward slashes, a trailing one.
-    await projects.upsert(record('project_again', 'zuriiai', 'c:/work/zuriiai/'));
+    await projects.upsert(record('project_again', 'zetaiai', 'c:/work/zetaiai/'));
 
     expect(await projects.list()).toHaveLength(1);
   });
@@ -63,9 +63,9 @@ describe('recognising a project you already have', () => {
     // This is the one that matters most. A Studio plan links itself to the id upsert returns; if a caller kept its own
     // freshly-minted id instead, the plan would point at an entry the store had just thrown away.
     const projects = await store();
-    await projects.upsert(record('project_first', 'ZuriIAI', 'C:\\work\\ZuriIAI'));
+    await projects.upsert(record('project_first', 'ZetaIAI', 'C:\\work\\ZetaIAI'));
 
-    const stored = await projects.upsert(record('project_again', 'ZuriIAI', 'c:/work/zuriiai/'));
+    const stored = await projects.upsert(record('project_again', 'ZetaIAI', 'c:/work/zetaiai/'));
     expect(stored.id).toBe('project_first');
     await expect(projects.list()).resolves.toHaveLength(1);
   });

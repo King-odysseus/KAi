@@ -21,9 +21,9 @@ import {
 
 const raw = {
   nodes: [
-    { id: 'Payslip print 406', type: 'bugs', date: '2026-06-01', project: 'tijhabooks', agent: 'codex', linkCount: 2 },
-    { id: 'Payslip print 502', type: 'bugs', date: '2026-06-10', project: 'tijhabooks', agent: 'qwen', linkCount: 1 },
-    { id: 'Retry PDF proxy calls', type: 'patterns', date: '2026-06-12', project: 'tijhabooks', agent: 'claude-code', linkCount: 1 },
+    { id: 'Payslip print 406', type: 'bugs', date: '2026-06-01', project: 'tomabooks', agent: 'codex', linkCount: 2 },
+    { id: 'Payslip print 502', type: 'bugs', date: '2026-06-10', project: 'tomabooks', agent: 'qwen', linkCount: 1 },
+    { id: 'Retry PDF proxy calls', type: 'patterns', date: '2026-06-12', project: 'tomabooks', agent: 'claude-code', linkCount: 1 },
     { id: 'Unrelated island', type: 'decisions', date: '2026-05-01', project: 'other', agent: 'codex', linkCount: 0 },
     { id: 'Second island', type: 'gotchas', date: '2026-05-02', project: 'other', agent: 'codex', linkCount: 0 },
   ],
@@ -57,7 +57,7 @@ describe('knowledge graph parsing', () => {
     const graph = parseKnowledgeGraph(raw);
     expect(graph.nodes).toHaveLength(5);
     expect(graph.edges).toHaveLength(2);
-    expect(graph.nodes[0]).toMatchObject({ id: 'Payslip print 406', type: 'bugs', project: 'tijhabooks', linkCount: 2 });
+    expect(graph.nodes[0]).toMatchObject({ id: 'Payslip print 406', type: 'bugs', project: 'tomabooks', linkCount: 2 });
   });
 
   it('drops malformed rows, dangling edges, self links and repeated edges instead of throwing', () => {

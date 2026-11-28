@@ -305,7 +305,7 @@ export function teachingDraftPrompt(input: TeachingDraftGenerateInput): { system
       parsed.kind === 'method'
         ? 'A method must explain when to use it, the teaching sequence, how evidence is collected, and its limits.'
         : 'A rule pack must contain specific, testable rules with no vague advice.',
-      'Do not mention, quote, or depend on any third-party course or a project named MoneyMatters.',
+      'Do not mention, quote, or depend on any third-party course or any outside project.',
       'Do not claim that generated content has been reviewed or approved.',
       'Keep the description concise and make the content immediately editable by the learner.',
     ].join('\n'),

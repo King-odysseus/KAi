@@ -6,7 +6,7 @@ This is the implementation handoff from the desktop audit conversation. Findings
 
 Make the **standalone Electron desktop app** reliable across Learn mode, editing, workflows, service configuration, and independent project windows.
 
-- Repository: `C:\Users\Mega-Mind\Documents\WebDev Projects\KAi`
+- Repository: `<projects>\KAi`
 - Target: `apps/desktop` and its shared packages.
 - This is not a VS Code extension task.
 - User-selected window behavior: **New Window**, with each window keeping its own selected project and conversation while sharing settings and credentials.

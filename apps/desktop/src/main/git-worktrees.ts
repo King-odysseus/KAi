@@ -175,7 +175,7 @@ export async function mergeFileThreeWay(current: Buffer, base: Buffer, theirs: B
         // Exit 0 is a clean merge; a positive exit is the number of conflicts, and anything else is a failure.
         if (error) return resolve(null);
         // Keeping both sides where they changed the same lines doubles a file when one side rewrote all of it: on 22 October
-        // a card that reformatted Zuri's smoke script came out as that script twice over, 14,580 lines of it, which could not
+        // a card that reformatted Zeta's smoke script came out as that script twice over, 14,580 lines of it, which could not
         // start, and every check after it failed. What both sides legitimately add is the project's own length plus what the
         // card added to the base; a result well past that is not a combination of two additions, so it is refused.
         resolve(union && !plausibleUnion(current, base, theirs, stdout) ? null : stdout);

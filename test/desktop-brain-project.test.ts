@@ -3,7 +3,7 @@ import { brainProjectNote, resolveBrainProject } from '../apps/desktop/src/main/
 
 const known = [
   { name: 'KAi', path: null },
-  { name: 'MoneyMattersApp', path: 'C:\\Users\\dev\\MoneyMattersApp' },
+  { name: 'LedgerApp', path: 'C:\\Users\\dev\\LedgerApp' },
   { name: 'ClaudeCode-Proxy', path: null },
 ];
 
@@ -21,10 +21,10 @@ describe('brain project resolution', () => {
 
   it('matches on the recorded path before any name, and returns the brain spelling', () => {
     const resolved = resolveBrainProject({
-      projectPath: 'c:/users/dev/moneymattersapp/',
+      projectPath: 'c:/users/dev/ledgerapp/',
       projectName: 'Renamed Locally',
     }, known);
-    expect(resolved).toEqual({ name: 'MoneyMattersApp', source: 'path', matched: true });
+    expect(resolved).toEqual({ name: 'LedgerApp', source: 'path', matched: true });
   });
 
   it('ignores case, dashes and spaces when comparing names', () => {
@@ -48,9 +48,9 @@ describe('brain project resolution', () => {
     const resolved = resolveBrainProject(
       { projectPath: 'C:\\code\\anything', projectName: 'Anything' },
       known,
-      '  Zuriloft ',
+      '  Zetaloft ',
     );
-    expect(resolved).toEqual({ name: 'Zuriloft', source: 'override', matched: true });
+    expect(resolved).toEqual({ name: 'Zetaloft', source: 'override', matched: true });
   });
 
   it('reports a miss instead of inventing a match, falling back to the project name', () => {

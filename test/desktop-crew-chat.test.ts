@@ -10,7 +10,7 @@ const T1 = '2026-11-01T10:05:00.000Z';
 function accepted(): CrewRun {
   const config = crewConfigSchema.parse(createDefaultCrewConfig('claude', 'codex'));
   const base = crewRunSchema.parse({
-    schemaVersion: 1, id: 'run_1', projectId: 'p1', goal: 'Build Zuri from the plan', status: 'running', config,
+    schemaVersion: 1, id: 'run_1', projectId: 'p1', goal: 'Build Zeta from the plan', status: 'running', config,
     tasks: [], feed: [], startedAt: T0, updatedAt: T0,
   });
   const { run } = addTasks(base, [{ id: 'spike', title: 'Phase 0 spike', role: 'builder', acceptance: ['It works'] }], T0);
@@ -114,7 +114,7 @@ describe('the Lead coverage check', () => {
   it('shows the Lead the goal, the accepted work and what skipping did', () => {
     const run = accepted();
     const prompt = coveragePrompt(run);
-    expect(prompt).toContain('Build Zuri from the plan');
+    expect(prompt).toContain('Build Zeta from the plan');
     expect(prompt).toContain('- Phase 0 spike');
     expect(prompt).toContain('read any plan or specification file the goal names');
   });

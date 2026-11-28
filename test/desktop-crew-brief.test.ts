@@ -5,17 +5,17 @@ import { DesktopCrewInterview, digestPlanText, goalFilePaths, parseCrewInterview
 
 describe('writing the interview answers under the goal', () => {
   it('lists what was answered and says what was left to the crew', () => {
-    const brief = compileBrief('Build Zuri', [
+    const brief = compileBrief('Build Zeta', [
       { topic: 'scope', question: 'How much to do now?', answer: 'Just Phase 1' },
       { topic: 'done', question: 'What counts as finished?', answer: '' },
     ]);
-    expect(brief.startsWith('Build Zuri')).toBe(true);
+    expect(brief.startsWith('Build Zeta')).toBe(true);
     expect(brief).toContain('- How much to do now? Just Phase 1');
     expect(brief).toContain('- What counts as finished? Left to the crew to decide.');
   });
 
   it('leaves the goal alone with no answers, and never cuts the goal to fit them', () => {
-    expect(compileBrief('Build Zuri', [])).toBe('Build Zuri');
+    expect(compileBrief('Build Zeta', [])).toBe('Build Zeta');
     const long = 'x'.repeat(3_990);
     expect(compileBrief(long, [{ topic: 'scope', question: 'Q?', answer: 'A' }])).toBe(long);
   });
@@ -39,7 +39,7 @@ describe('writing the interview answers under the goal', () => {
 
 describe('finding and digesting the plan a goal names', () => {
   it('finds quoted and bare document paths', () => {
-    expect(goalFilePaths('"C:\\Users\\Me\\WorkSpace\\docs\\zuricopilot-plan.md"  implement this plan')).toEqual(['C:\\Users\\Me\\WorkSpace\\docs\\zuricopilot-plan.md']);
+    expect(goalFilePaths('"C:\\Users\\Me\\Sample\\docs\\zetacopilot-plan.md"  implement this plan')).toEqual(['C:\\Users\\Me\\Sample\\docs\\zetacopilot-plan.md']);
     expect(goalFilePaths('follow docs/plan.md please')).toEqual(['docs/plan.md']);
     expect(goalFilePaths('build a login screen')).toEqual([]);
   });
@@ -83,10 +83,10 @@ describe('the start interview service', () => {
   }
 
   it('reads the plan file the goal names, asks the questions, and adds the how-far question for several phases', async () => {
-    const { interview, prompts } = service({ files: { 'C:/plans/zuri-plan.md': '# Plan\n## Phases\n### Phase 0\nSpike.' } });
-    const result = await interview.run({ projectId: 'p1', goal: '"C:/plans/zuri-plan.md" implement this plan' });
+    const { interview, prompts } = service({ files: { 'C:/plans/zeta-plan.md': '# Plan\n## Phases\n### Phase 0\nSpike.' } });
+    const result = await interview.run({ projectId: 'p1', goal: '"C:/plans/zeta-plan.md" implement this plan' });
     expect(prompts[0]).toContain('### Phase 0');
-    expect(result.usedFiles).toEqual(['zuri-plan.md']);
+    expect(result.usedFiles).toEqual(['zeta-plan.md']);
     expect(result.items.map((item) => item.topic)).toEqual(['scope', 'autonomy']);
   });
 
@@ -102,7 +102,7 @@ describe('the start interview service', () => {
 
 describe('reading the Lead\'s interview reply', () => {
   const reply = JSON.stringify({
-    summary: 'Build the Zuri desktop copilot from its plan.',
+    summary: 'Build the Zeta desktop copilot from its plan.',
     phases: ['Phase 0: Spike', 'Phase 1: Shell', ' '],
     topics: [
       { key: 'scope', importance: 'must', reason: 'The plan has ten phases.' },

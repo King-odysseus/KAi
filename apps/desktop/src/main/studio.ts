@@ -1651,7 +1651,7 @@ export function planActionsPrompt(
     '- "generate": artifacts.',
     '',
     'Example of the required shape (use your own content, not this text):',
-    '{"reply":"Adding the feature.","actions":[{"kind":"story","summary":"Add the Zuri goal story","title":"Zuri unified assistant","body":"A person uses Zuri on the web and on Windows.","acceptance":["The same account works on both."]},{"kind":"add","summary":"Add the sync flow card","cardKind":"flow","title":"Sync flow","dependsOn":["Chat workspace"],"acceptance":["Changes appear on both clients."]}]}',
+    '{"reply":"Adding the feature.","actions":[{"kind":"story","summary":"Add the Zeta goal story","title":"Zeta unified assistant","body":"A person uses Zeta on the web and on Windows.","acceptance":["The same account works on both."]},{"kind":"add","summary":"Add the sync flow card","cardKind":"flow","title":"Sync flow","dependsOn":["Chat workspace"],"acceptance":["Changes appear on both clients."]}]}',
     '',
     `Intent: ${intent}.`,
     'Use titles from BOARD CARDS for dependencies, and titles from this set for new cards.',

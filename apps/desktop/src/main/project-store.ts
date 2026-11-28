@@ -13,7 +13,7 @@ type ProjectCollection = z.infer<typeof projectCollectionSchema>;
 
 /**
  * A folder's identity for comparison. Windows does not distinguish case or slash direction in a path, so neither
- * should this: \ZuriIAI and \zuriAI are one folder, and a duplicate that only differs that way is the one most
+ * should this: \ZetaIAI and \zetaAI are one folder, and a duplicate that only differs that way is the one most
  * worth catching.
  */
 export function pathKey(value: string): string {
@@ -43,10 +43,10 @@ export class ProjectStore {
    *
    * The match is on the folder as well as the id. It used to be the id alone, and since opening a folder mints a fresh
    * id, opening the same folder twice added it twice — three entries for one folder, which is how a person ends up
-   * unsure which of three "ZuriIAI" they are looking at. Worse, anything keyed to a project id then points at a
+   * unsure which of three "ZetaIAI" they are looking at. Worse, anything keyed to a project id then points at a
    * different entry than the one in front of them: a Studio plan linked to one of them stops looking connected.
    *
-   * Comparison is case-insensitive and separator-insensitive because Windows treats \ZuriIAI and \zuriAI as the same
+   * Comparison is case-insensitive and separator-insensitive because Windows treats \ZetaIAI and \zetaAI as the same
    * folder, so a textual comparison would miss the duplicate it most needs to catch.
    */
   async upsert(project: ProjectRecord): Promise<ProjectRecord> {

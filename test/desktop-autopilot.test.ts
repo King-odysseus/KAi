@@ -1036,7 +1036,7 @@ describe('autopilot recovering from what goes wrong, without a person', () => {
   it("stops, naming the failing assertion, when the project's own check cannot be fixed", async () => {
     const h = harness({ cards: [done('d'), card('a')] });
     let calls = 0;
-    h.ports.runCheck = async () => outputOf(false, ['PASS a thing', 'FAIL the Attach file dialog matches node 0:3779: wrong width', 'FAIL smoke: 1 assertion(s) failed', 'note: could not remove C:\\Temp\\zuri-profile: EPERM'].join('\n'), (calls += 1));
+    h.ports.runCheck = async () => outputOf(false, ['PASS a thing', 'FAIL the Attach file dialog matches node 0:3779: wrong width', 'FAIL smoke: 1 assertion(s) failed', 'note: could not remove C:\\Temp\\zeta-profile: EPERM'].join('\n'), (calls += 1));
     await start(h);
     const final = await settled(h);
     expect(final.phase).toBe('failed');
@@ -1050,7 +1050,7 @@ describe('autopilot recovering from what goes wrong, without a person', () => {
   it('runs a check again before blaming the card when it failed on the machine, not on an assertion', async () => {
     const h = harness({ cards: [card('a')] });
     let calls = 0;
-    h.ports.runCheck = async () => { calls += 1; return outputOf(calls > 1, 'note: could not remove C:\\Temp\\zuri-profile-J2gvop: EPERM, Permission denied', calls); };
+    h.ports.runCheck = async () => { calls += 1; return outputOf(calls > 1, 'note: could not remove C:\\Temp\\zeta-profile-J2gvop: EPERM, Permission denied', calls); };
     await start(h);
     const final = await settled(h);
     expect(final.phase).toBe('finished');
@@ -1123,7 +1123,7 @@ describe('autopilot recovering from what goes wrong, without a person', () => {
 
 describe('telling a failed check from a flaky machine', () => {
   it('calls a failure with nothing but a locked folder environmental', () => {
-    expect(isEnvironmentalFailure('note: could not remove C:\\Temp\\zuri-profile: EPERM, Permission denied')).toBe(true);
+    expect(isEnvironmentalFailure('note: could not remove C:\\Temp\\zeta-profile: EPERM, Permission denied')).toBe(true);
     expect(isEnvironmentalFailure('expected 1 to be 2')).toBe(false);
   });
 
@@ -1291,7 +1291,7 @@ describe('combining two cards\' changes to one file without ever doubling it', (
 
 describe('telling a locked file from a request for approval', () => {
   it('does not ask the person to allow anything when Windows says permission denied about a folder', () => {
-    const asked = explainBlocked("note: could not remove C:\\Temp\\zuri-profile: EPERM, Permission denied: \\\\?\\C:\\Temp\\zuri-profile");
+    const asked = explainBlocked("note: could not remove C:\\Temp\\zeta-profile: EPERM, Permission denied: \\\\?\\C:\\Temp\\zeta-profile");
     expect(asked.need).toBe('a-fix');
     expect(asked.ask).toContain('locked');
   });
@@ -1304,6 +1304,6 @@ describe('telling a locked file from a request for approval', () => {
 describe('design nodes that are not work', () => {
   it('leaves out test probes and scratch pages as well as the component sheet', () => {
     for (const name of ['ZZ probe', 'Probe', 'Sandbox', 'Page inventory', 'Excluded screens', 'Internal Only Canvas']) expect(isNonScreenName(name), name).toBe(true);
-    for (const name of ['Tasks page', 'Button / Primary', 'Probe results view', 'Zuri AI Brand']) expect(isNonScreenName(name), name).toBe(false);
+    for (const name of ['Tasks page', 'Button / Primary', 'Probe results view', 'Zeta AI Brand']) expect(isNonScreenName(name), name).toBe(false);
   });
 });

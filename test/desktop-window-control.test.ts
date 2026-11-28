@@ -6,8 +6,8 @@ function fakeWindow(options: { approvalOpen?: boolean; center?: { x: number; y: 
   const typed: string[] = [];
   const window: ControlledWindow = {
     id: 7,
-    title: 'Zuri - KAI',
-    projectId: 'zuri',
+    title: 'Zeta - KAI',
+    projectId: 'zeta',
     focused: true,
     webContents: {
       capturePage: async () => ({
@@ -18,7 +18,7 @@ function fakeWindow(options: { approvalOpen?: boolean; center?: { x: number; y: 
       executeJavaScript: async (code: string) => {
         if (code.includes('.approval-dialog') && code.startsWith('Boolean')) return options.approvalOpen === true;
         if (code.includes('data-kai-ref="')) return options.center === undefined ? { x: 40, y: 20, insideApproval: false } : options.center;
-        return { title: 'Zuri - KAI', view: 'Studio', width: 1200, height: 800, approvalOpen: false, elements: [{ ref: 'e1', role: 'button', name: 'Run', x: 1, y: 2, width: 3, height: 4 }] };
+        return { title: 'Zeta - KAI', view: 'Studio', width: 1200, height: 800, approvalOpen: false, elements: [{ ref: 'e1', role: 'button', name: 'Run', x: 1, y: 2, width: 3, height: 4 }] };
       },
       sendInputEvent: (event) => { events.push(event); },
       insertText: async (text: string) => { typed.push(text); },
@@ -31,7 +31,7 @@ describe('window control', () => {
   it('lists windows by title and scales a large screenshot down', async () => {
     const { window } = fakeWindow();
     const control = new WindowControl(() => [window]);
-    expect(control.list()).toEqual([{ window_id: 7, title: 'Zuri - KAI', project_id: 'zuri', focused: true }]);
+    expect(control.list()).toEqual([{ window_id: 7, title: 'Zeta - KAI', project_id: 'zeta', focused: true }]);
     const shot = await control.screenshot();
     expect(shot.png.toString()).toBe('small');
     expect(shot.width).toBe(1280);

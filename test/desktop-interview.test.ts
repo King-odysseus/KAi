@@ -757,14 +757,14 @@ describe('Project Studio interview', () => {
     const long = 'Use a curated prompt template plus fixed settings for each mode, so staff pick a mode and the app fills in the provider, model, temperature, output format and the required inputs for it';
     expect(long.length).toBeGreaterThan(STUDIO_MAX_OPTION_CHARS);
     const reply = JSON.stringify({
-      goal: 'Build ZuriAi.',
+      goal: 'Build ZetaAi.',
       assumptions: ['Naira pricing.'],
       questions: [{ question: 'How should a mode work?', options: [long, 'Not sure, you decide'] }],
     });
 
     const parsed = parseInterviewReply(reply);
 
-    expect(parsed.goal).toBe('Build ZuriAi.');
+    expect(parsed.goal).toBe('Build ZetaAi.');
     expect(parsed.assumptions).toEqual([{ text: 'Naira pricing.', risk: 'medium', status: 'assumed' }]);
     expect(parsed.questions[0].question).toBe('How should a mode work?');
     const [first] = parsed.questions[0].options;
@@ -778,7 +778,7 @@ describe('Project Studio interview', () => {
 
   it('keeps the question when the model offers more answers than there are chips', () => {
     const reply = JSON.stringify({
-      goal: 'Build ZuriAi.',
+      goal: 'Build ZetaAi.',
       questions: [{ question: 'How should a mode work?', options: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] }],
     });
 
@@ -804,14 +804,14 @@ describe('Project Studio interview', () => {
     const long = 'The brief has to explain how spend is recorded in Naira at the current rate, and why provider fees are paid with a USD virtual card from a Nigerian fintech, because Naira debit cards often fail on foreign API charges. '.repeat(3).trim();
     expect(long.length).toBeGreaterThan(STUDIO_MAX_ASSUMPTION_CHARS);
     const reply = JSON.stringify({
-      goal: 'Build ZuriAi.',
+      goal: 'Build ZetaAi.',
       assumptions: [long, 'Naira pricing.'],
       questions: ['How should a mode work?'],
     });
 
     const parsed = parseInterviewReply(reply);
 
-    expect(parsed.goal).toBe('Build ZuriAi.');
+    expect(parsed.goal).toBe('Build ZetaAi.');
     expect(parsed.questions[0].question).toBe('How should a mode work?');
     expect(parsed.assumptions).toHaveLength(2);
     for (const assumption of parsed.assumptions) expect(assumption.text.length).toBeLessThanOrEqual(STUDIO_MAX_ASSUMPTION_CHARS);
@@ -821,7 +821,7 @@ describe('Project Studio interview', () => {
   it('shortens an over-long question, and drops blank assumptions and blank answers', () => {
     const longQuestion = `Which of these best describes how a member of staff picks a mode and then a provider for it, given the choice changes the price and the speed ${'and then some more'.repeat(20)}`;
     const reply = JSON.stringify({
-      goal: 'Build ZuriAi.',
+      goal: 'Build ZetaAi.',
       assumptions: ['   ', 'Naira pricing.'],
       questions: [{ question: longQuestion, options: ['', 'Web app', '  ', 'Desktop app'] }],
     });

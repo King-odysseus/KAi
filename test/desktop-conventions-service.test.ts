@@ -90,16 +90,16 @@ describe('convention service', () => {
 
   it('serves the look of a reference project even though only one project shows it', async () => {
     await withService(async ({ service, add }) => {
-      const lofts = await add('zurilofts', { 'src/Home.tsx': NICE_CARDS });
+      const lofts = await add('zetalofts', { 'src/Home.tsx': NICE_CARDS });
       await add('other', { 'package.json': '{}' });
       await service.setReference(lofts, true);
       await service.refresh();
       const briefing = service.briefing();
-      expect(briefing).toContain('Cards use rounded corners (xl), a soft shadow (as in zurilofts)');
+      expect(briefing).toContain('Cards use rounded corners (xl), a soft shadow (as in zetalofts)');
       // Without a reference the same project proves nothing, because a habit needs more than one project.
       await service.setReference(lofts, false);
       await service.refresh();
-      expect(service.briefing()).not.toContain('zurilofts');
+      expect(service.briefing()).not.toContain('zetalofts');
     });
   });
 

@@ -199,7 +199,7 @@ describe('cards from the design', () => {
 });
 
 describe('a document open-pencil renumbered', () => {
-  // What a real Zuri board showed: the ids were handed to other nodes, so 0:24, once Button / Light Danger, is now Button / Danger.
+  // What a real Zeta board showed: the ids were handed to other nodes, so 0:24, once Button / Light Danger, is now Button / Danger.
   const renumbered = [
     { id: '0:24', name: 'Button / Danger', page: 'Components', screen: false },
     { id: '0:16', name: 'Button / Ghost', page: 'Components', screen: false },

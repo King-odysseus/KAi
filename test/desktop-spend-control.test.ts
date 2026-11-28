@@ -74,7 +74,7 @@ describe('naming what a failed project check is about', () => {
       'FAIL the Attach file dialog matches node 0:3779: dark: the dialog width is 1185, the node uses 480',
       'PASS no console errors during load',
       'FAIL smoke: 1 assertion(s) failed',
-      'note: could not remove C:\Temp\zuri-profile-J2gvop: EPERM, Permission denied',
+      'note: could not remove C:\Temp\zeta-profile-J2gvop: EPERM, Permission denied',
     ].join('\n');
     expect(baselineReason(output)).toBe('FAIL the Attach file dialog matches node 0:3779: dark: the dialog width is 1185, the node uses 480');
   });

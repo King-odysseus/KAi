@@ -13,7 +13,7 @@ const T1 = '2026-11-01T10:05:00.000Z';
 function newRun(patch: Partial<CrewRun['config']> = {}): CrewRun {
   const config = crewConfigSchema.parse({ ...createDefaultCrewConfig('claude', 'codex'), ...patch });
   return crewRunSchema.parse({
-    schemaVersion: 1, id: 'run_1', projectId: 'p1', goal: 'Build Zuri Log', status: 'running', config,
+    schemaVersion: 1, id: 'run_1', projectId: 'p1', goal: 'Build Zeta Log', status: 'running', config,
     tasks: [], feed: [], startedAt: T0, updatedAt: T0,
   });
 }
@@ -371,7 +371,7 @@ describe('crew briefs, reports and verdicts', () => {
   it('writes a worker\'s brief from the board and gives read-only roles no permission to edit', () => {
     const run = withTasks(newRun());
     const brief = taskBrief(run, 'schema', 'Payments go through M-Pesa STK push.');
-    expect(brief).toContain('Build Zuri Log');
+    expect(brief).toContain('Build Zeta Log');
     expect(brief).toContain('1. Migrations run cleanly');
     expect(brief).toContain('M-Pesa STK push');
     expect(brief).toContain('Board: 0 accepted');

@@ -18,7 +18,7 @@ const FLOWS = `# Flows
 - Employee presses Download .docx
 `;
 
-const CONTEXT = { projectName: 'ZuriAI', goal: 'An internal AI chat workspace.', hasTokens: true, hasStyleGuide: true, hasStyleReference: true, references: ['mood.png'] };
+const CONTEXT = { projectName: 'ZetaAI', goal: 'An internal AI chat workspace.', hasTokens: true, hasStyleGuide: true, hasStyleReference: true, references: ['mood.png'] };
 
 describe('flow diagram parsing', () => {
   it('reads one journey per heading, with one step per top-level list item', () => {
@@ -107,7 +107,7 @@ describe('pages and the drawing prompts', () => {
   it('writes one small prompt per screen that forbids touching anything else', () => {
     const [signIn] = parsePages(PAGES);
     const prompt = buildPagePrompt(signIn!, CONTEXT);
-    expect(prompt).toContain('draw one screen for "ZuriAI": Sign-in (/sign-in)');
+    expect(prompt).toContain('draw one screen for "ZetaAI": Sign-in (/sign-in)');
     expect(prompt).toContain('States: empty, error.');
     expect(prompt).toContain('Do not change any other page');
     expect(prompt).not.toContain('Dashboard');
@@ -118,7 +118,7 @@ describe('pages and the drawing prompts', () => {
   it('asks for a plain labelled layout, not a finished look, in scaffold mode', () => {
     const [signIn] = parsePages(PAGES);
     const prompt = buildPagePrompt(signIn!, CONTEXT, 'scaffold');
-    expect(prompt).toContain('lay out the structure of one screen for "ZuriAI": Sign-in (/sign-in)');
+    expect(prompt).toContain('lay out the structure of one screen for "ZetaAI": Sign-in (/sign-in)');
     expect(prompt).toContain('This is a scaffold, not a finished design');
     expect(prompt).toContain('grey fill and black text');
     expect(prompt).toContain('Do not change any other page');
