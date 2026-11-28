@@ -2,6 +2,7 @@ import { lenient } from '@kai/contracts';
 import {
   TEAM_ROLE_INFO,
   directProviderPreset,
+  localFirstHelperConnection,
   isBuiltInRole,
   isLocalProvider,
   promptRefineResultSchema,
@@ -119,10 +120,11 @@ export class DesktopPromptGuide {
       this.ports.team(input.projectId),
       this.ports.projectRoot(input.projectId),
     ]);
+    const promptGuide = localFirstHelperConnection(settings, 'studio');
     const context = await loadProjectContext(root, undefined, GUIDE_CONTEXT_CHARS).catch(() => null);
     const prompt = buildPromptGuidePrompt(input, team, context);
     const result = await this.ports.requester.structuredRequest(
-      settings.promptGuide,
+      promptGuide,
       NAMES,
       prompt,
       'kai_prompt_guide',
@@ -136,8 +138,9 @@ export class DesktopPromptGuide {
   /** The Prompt Guide connection when it is ready, otherwise the Direct API one; a reason when neither is. */
   async pickConnection(): Promise<{ connection: AppSettings['promptGuide'] | AppSettings['directApi'] } | { reason: string }> {
     const settings = await this.ports.settings();
-    const guideReadiness = await this.connectionReadiness(settings.promptGuide, 'Prompt Guide');
-    if (guideReadiness.ready) return { connection: settings.promptGuide };
+    const promptGuide = localFirstHelperConnection(settings, 'studio');
+    const guideReadiness = await this.connectionReadiness(promptGuide, 'Prompt Guide');
+    if (guideReadiness.ready) return { connection: promptGuide };
     const directReadiness = await this.connectionReadiness(settings.directApi, 'Direct API');
     if (directReadiness.ready) return { connection: settings.directApi };
     return { reason: guideReadiness.reason ?? directReadiness.reason ?? 'Configure Prompt Guide or Direct API in Settings first.' };

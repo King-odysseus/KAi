@@ -15,7 +15,9 @@ import {
   roleTargetKey,
   splitWorker,
   directProviderPreset,
+  modelHostOf,
   isOwnNetworkApi,
+  type AppSettings,
   type AgentId,
   type AgentRunRequest,
   type AgentRunResult,
@@ -56,8 +58,9 @@ export const ROUNDS_BEFORE_ASKING = 6;
  */
 
 /** A builder that runs on this machine or the home network: the one that needs small steps and a round budget. */
-export function isSmallBuilder(target: RoleTarget | null | undefined): boolean {
-  return target?.execution === 'api' && Boolean(target.api) && isOwnNetworkApi(target.api!);
+export function isSmallBuilder(target: RoleTarget | null | undefined, settings?: AppSettings): boolean {
+  if (target?.execution !== 'api' || !target.api) return false;
+  return settings ? modelHostOf(target.api, settings) !== 'cloud' : isOwnNetworkApi(target.api);
 }
 /**
  * How much of the project's diff goes into one review prompt. Every review is a turn in the conversation, and a diff of
@@ -804,6 +807,7 @@ export class ArchitectCoach {
 // ---------------------------------------------------------------------------------------------------------------------
 
 export interface ArchitectLoopPorts extends ArchitectCoachPorts {
+  settings?(): Promise<AppSettings>;
   cancelAgent(conversationId: string): boolean;
   /** Opens a blank conversation for a task started with none, and shows it in the window. Without it one must be given. */
   openNewConversation?(projectId: string, title: string, ownerWindowId: number): Promise<{ id: string }>;
@@ -1109,7 +1113,7 @@ export class ArchitectLoop {
       // The Implementer must be ready before any planning is paid for.
       let implementer = await this.coach.implementerTarget(context);
       let implementerLabel = this.coach.label(implementer);
-      context.smallBuilder = isSmallBuilder(implementer);
+      context.smallBuilder = isSmallBuilder(implementer, await this.ports.settings?.());
       // The Worker only takes part if it can run now; otherwise the Implementer does the routine steps too, and the log says so.
       const workerChoice = await this.coach.workerTarget(context);
       let worker = workerChoice.target;

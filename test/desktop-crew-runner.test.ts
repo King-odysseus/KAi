@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildReport, createDefaultCrewConfig, crewConfigSchema } from '@kai/contracts';
+import { buildReport, createDefaultCrewConfig, createDefaultSettings, crewConfigSchema } from '@kai/contracts';
 import type { AgentRunRequest, AgentRunResult, CrewConfig, CrewRun } from '@kai/contracts';
 import { crewBatchForLocalResidency, DesktopCrewRunner } from '../apps/desktop/src/main/crew-runner';
 import type { CrewRunnerPorts } from '../apps/desktop/src/main/crew-runner';
@@ -15,13 +15,28 @@ const PLAN = JSON.stringify({
 });
 
 describe('local Crew model residency', () => {
-  it('runs only one task at a time whenever a role uses a local API model', () => {
+  it('recognizes an own gateway role through its Away URL and when the role omits its URL', () => {
+    const config = createDefaultCrewConfig();
+    const roles = config.roles.map((role) => role.id === 'builder'
+      ? { ...role, execution: 'api' as const, api: { provider: 'openai-compatible' as const, model: 'gateway/coding' } }
+      : role);
+    const settings = createDefaultSettings();
+    settings.gatewayOwnHardware = true;
+    settings.gatewayAwayUrl = 'https://relay.example/v1';
+    const tasks = [{ id: 'a', role: 'builder' }, { id: 'b', role: 'builder' }];
+    expect(crewBatchForLocalResidency(tasks[0]!, tasks, roles, false, 2, settings)).toEqual([tasks[0]]);
+  });
+
+  it('runs one local task at a time while allowing cloud tasks to keep their configured parallelism', () => {
     const config = createDefaultCrewConfig();
     const roles = config.roles.map((role) => role.id === 'builder'
       ? { ...role, execution: 'api' as const, api: { provider: 'ollama' as const, model: 'qwen3-coder' } }
-      : role);
-    const tasks = [{ id: 'a', role: 'builder' }, { id: 'b', role: 'builder' }];
-    expect(crewBatchForLocalResidency(tasks[0]!, tasks, roles, false, 2)).toEqual([tasks[0]]);
+      : role.id === 'planner'
+        ? { ...role, execution: 'api' as const, api: { provider: 'openai-compatible' as const, baseUrl: 'https://cloud.example/v1', model: 'hosted-coder' } }
+        : role);
+    const tasks = [{ id: 'a', role: 'planner' }, { id: 'b', role: 'builder' }, { id: 'c', role: 'planner' }];
+    expect(crewBatchForLocalResidency(tasks[0]!, tasks, roles, false, 2)).toEqual([tasks[0], tasks[2]]);
+    expect(crewBatchForLocalResidency(tasks[1]!, tasks.slice(1), roles, false, 2)).toEqual([tasks[1]]);
   });
 });
 

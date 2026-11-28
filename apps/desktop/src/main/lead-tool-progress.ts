@@ -5,8 +5,11 @@ import { isLeadRun } from './lead-run-policy';
 export const LEAD_TOOL_ROUND_LIMIT = 12;
 export const LEAD_FINAL_ANSWER = 'Finish the Lead reply now using the evidence already returned. Do not announce more reading, repeat inspection, execute a Builder task, or claim missing checks passed. Explain the current blocker, recommend a concrete next step or an independent planned task, and ask for a specific decision only when needed. If evidence is incomplete, say exactly what is missing. Keep any proposed Builder task clearly marked.';
 
-export function leadToolRoundLimit(request: AgentRunRequest, otherwise: number): number {
-  return isLeadRun(request) ? Math.min(otherwise, LEAD_TOOL_ROUND_LIMIT) : otherwise;
+/** For a Lead on the person's own hardware that keeps a working memory: it costs nothing and does not forget. */
+export const LEAD_OWN_TOOL_ROUND_LIMIT = 40;
+
+export function leadToolRoundLimit(request: AgentRunRequest, otherwise: number, leadLimit: number = LEAD_TOOL_ROUND_LIMIT): number {
+  return isLeadRun(request) ? Math.min(otherwise, leadLimit) : otherwise;
 }
 
 /** Run-local evidence, separate from provider history so folding cannot erase what was already inspected. */
@@ -34,6 +37,13 @@ export class LeadToolProgress {
       finish: this.repeats >= 2,
       notice: `This unchanged evidence was already read in this Lead reply. Use the returned evidence rather than rereading it.${this.repeats >= 2 ? ` ${LEAD_FINAL_ANSWER}` : ''}`,
     } : { finish: false };
+  }
+
+  /** Starts the evidence again, after the conversation that held it was folded. */
+  forget(): void {
+    this.lines.clear();
+    this.results.clear();
+    this.repeats = 0;
   }
 
   private seen(name: string, input: unknown, output: unknown): boolean {

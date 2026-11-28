@@ -13706,6 +13706,7 @@ button.tool-call-head:hover strong { color: var(--mint); }
 /* Every control fills its own cell and no wider: a native select sizes itself to its longest option and spilled into
    the field beside it. */
 .autopilot-fields input,
+.autopilot-fields textarea,
 .autopilot-fields .kai-select {
   width: 100%;
   min-width: 0;

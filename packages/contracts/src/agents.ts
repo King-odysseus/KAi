@@ -91,6 +91,17 @@ export const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as co
 export const reasoningEffortSchema = z.enum(REASONING_EFFORTS);
 export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;
 
+export const taskScopeSchema = z.object({
+  /** Project-relative paths the guard may allow this task to edit. */
+  allowedFiles: z.array(z.string().trim().min(1).max(2_000).refine((value) => {
+    const normalized = value.replace(/\\/g, '/');
+    return !normalized.startsWith('/') && !/^[a-z]:/i.test(normalized) && !normalized.split('/').includes('..');
+  }, 'Task file paths must stay inside the project.')).max(100),
+  /** The task's verification command; null means no task-specific check was agreed. */
+  checkCommand: z.string().trim().max(1_000).nullable(),
+}).strict();
+export type TaskScope = z.infer<typeof taskScopeSchema>;
+
 export const agentRunRequestSchema = z
   .object({
     conversationId: z.string().min(1),
@@ -134,6 +145,12 @@ export const agentRunRequestSchema = z
     // A short line shown as this run's message in the conversation, when the prompt is a long brief KAI wrote (a crew's
     // task or question to the Lead). The run still receives the full prompt; only what the log shows is shortened.
     displayText: z.string().min(1).max(20_000).optional(),
+    /** Labels a KAI-written continuation in the transcript without changing its model-facing user role. */
+    displaySource: z.enum(['user', 'kai']).optional(),
+    /** Starts from this prompt alone, without the conversation's earlier turns: a second attempt with a clear head. */
+    cleanContext: z.boolean().optional(),
+    /** Files and check agreed for this individual task; the change guard and Auto's finish check hold the run to them. */
+    taskScope: taskScopeSchema.optional(),
     // Which side of the split this run is. The Architect only plans and reviews, changes nothing, and files no lesson.
     splitRole: z.enum(['architect', 'implementer']).optional(),
     /**

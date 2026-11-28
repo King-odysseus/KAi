@@ -7,6 +7,7 @@ import type {
   ArchitectSplit,
   GoalInput,
   RouteMode,
+  TaskScope,
 } from '@kai/contracts';
 
 /**
@@ -116,6 +117,13 @@ export interface AutoStartDraft {
   skills?: string[];
   selectedPaths?: string[];
   contextChips?: ContextChip[];
+  taskScope?: TaskScope;
+}
+
+/** Project-relative task files, one per line; blank lines and duplicate entries are ignored. */
+export function taskScopeForFiles(filesText: string, checkCommand: string): TaskScope | undefined {
+  const allowedFiles = [...new Set(filesText.split(/\r?\n/).map((file) => file.trim()).filter(Boolean))];
+  return allowedFiles.length ? { allowedFiles, checkCommand: checkCommand.trim() || null } : undefined;
 }
 
 /**
@@ -133,6 +141,7 @@ export function buildAutoStartRequest(draft: AutoStartDraft): AutoStartRequest {
     ...(draft.model ? { model: draft.model } : {}),
     route: draft.route,
     autonomy: draft.autonomy,
+    ...(draft.taskScope ? { taskScope: draft.taskScope } : {}),
     checkCommand: settings.checkCommand.trim(),
     maxTurns: settings.maxTurns,
     maxCostUsd: settings.maxCostUsd,

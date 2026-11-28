@@ -7,6 +7,7 @@ import {
   architectRunInputSchema,
   architectSplitActive,
   autoStartInputSchema,
+  createDefaultSettings,
   isPlanningGradeModel,
   isSafeCheckCommand,
   isPlanningGradeTarget,
@@ -1059,6 +1060,17 @@ ${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ ...BRIEF, steps: STEPS })}`;
     expect(isSmallBuilder(KIMI_API)).toBe(false);
     expect(isSmallBuilder(CODEX)).toBe(false);
     expect(isSmallBuilder(null)).toBe(false);
+  });
+
+  it('classifies the saved own gateway by its Away URL, even when a role omits its URL', () => {
+    const settings = createDefaultSettings();
+    settings.gatewayOwnHardware = true;
+    settings.gatewayAwayUrl = 'https://relay.example/v1';
+    const away = { execution: 'api' as const, api: { provider: 'openai-compatible' as const, baseUrl: 'https://relay.example/v1', model: 'gateway/coding' } };
+    const profile = { execution: 'api' as const, api: { provider: 'openai-compatible' as const, model: 'gateway/coding' } };
+    expect(isSmallBuilder(away, settings)).toBe(true);
+    expect(isSmallBuilder(profile, settings)).toBe(true);
+    expect(isSmallBuilder({ ...away, api: { ...away.api, baseUrl: 'https://other.example/v1' } }, settings)).toBe(false);
   });
 
   it('asks the Architect for steps only when the builder is local', () => {

@@ -5,6 +5,7 @@ import {
   buildAutoStartRequest,
   defaultAutoSettings,
   readAutoSettings,
+  taskScopeForFiles,
   writeAutoSettings,
   type AutoSettingsStorage,
 } from '../apps/desktop/src/renderer/src/components/auto-settings';
@@ -73,6 +74,7 @@ describe('auto settings', () => {
       model: 'claude-sonnet-5-5',
       skills: ['open-pencil'],
       selectedPaths: ['src/app.tsx'],
+      taskScope: taskScopeForFiles('src/app.tsx\n\nsrc/app.tsx\n src/app.test.tsx ', ' npm test '),
     });
     expect(request).toEqual({
       conversationId: 'conv-1',
@@ -91,6 +93,7 @@ describe('auto settings', () => {
       minGapSeconds: 2,
       skills: ['open-pencil'],
       selectedPaths: ['src/app.tsx'],
+      taskScope: { allowedFiles: ['src/app.tsx', 'src/app.test.tsx'], checkCommand: 'npm test' },
     });
   });
 
@@ -108,6 +111,7 @@ describe('auto settings', () => {
     expect(request).not.toHaveProperty('model');
     expect(request).not.toHaveProperty('skills');
     expect(request.checkCommand).toBe('');
+    expect(taskScopeForFiles('\n  \n', '')).toBeUndefined();
   });
 
   it('refuses a level that would stop to ask, since nobody is there to answer', () => {

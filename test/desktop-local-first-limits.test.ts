@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createDefaultSettings, modelHostOf, type AgentRunRequest, type BrainEntry } from '../packages/contracts/src';
 import { withGatewayProfile } from '../apps/desktop/src/main/api-connection';
+import { scopeConversationRequest } from '../apps/desktop/src/main/conversation-scope';
 import { buildProjectContext, distinctMemories, namedPaths } from '../apps/desktop/src/main/context-builder';
 import { DesktopDirectProviderRuntime } from '../apps/desktop/src/main/direct-provider-runtime';
 import { capToolOutput, toolOutputLimit } from '../apps/desktop/src/main/tool-output-cap';
@@ -271,6 +272,82 @@ describe('the agent loop on the person\'s own gateway', () => {
     // Four checks and the edits before them; the person said finish.
     expect(round).toBe(8);
     expect(result.output).toContain('Stopping.');
+  }, 60_000);
+
+  async function scripted(calls: Array<{ name: string; arguments: unknown } | undefined>, bodies: Array<{ tools?: unknown[]; messages: Array<{ role: string; content?: string }> }>): Promise<string> {
+    const server = http.createServer((incoming, response) => {
+      let raw = '';
+      incoming.setEncoding('utf8');
+      incoming.on('data', (chunk) => { raw += chunk; });
+      incoming.on('end', () => {
+        bodies.push(JSON.parse(raw) as (typeof bodies)[number]);
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const call = bodies.at(-1)!.tools ? calls[bodies.length - 1] : undefined;
+        if (!call) {
+          response.end('data: {"choices":[{"delta":{"content":"## Next step\\nReviewed."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+          return;
+        }
+        const toolCall = { index: 0, id: `call_${bodies.length}`, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.arguments) } };
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [toolCall] } }] })}\n\ndata: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Test server did not bind.');
+    return `http://127.0.0.1:${address.port}/v1`;
+  }
+
+  it('asks before app code changes in a task about tests, and keeps the file when told no', async () => {
+    const root = project({ 'src/app.js': 'return !value\n' });
+    const bodies: Array<{ tools?: unknown[]; messages: Array<{ role: string; content?: string }> }> = [];
+    const url = await scripted([{ name: 'replace_in_file', arguments: { path: 'src/app.js', old_text: '!value', new_text: 'value == null' } }], bodies);
+    const shown: string[] = [];
+
+    await runtime(url, 'gateway/coding').run(
+      { ...request, prompt: 'Add a test for app.js.' }, root, undefined,
+      (event) => { if (event.type === 'approval.request') shown.push(event.title); },
+      { request: async () => false },
+    );
+
+    expect(shown).toEqual(['This task is about tests, and the model wants to change app code']);
+    expect(fs.readFileSync(path.join(root, 'src/app.js'), 'utf8')).toBe('return !value\n');
+    expect(bodies[1]!.messages.find((message) => message.role === 'tool')!.content).toContain('Change the test instead');
+  }, 30_000);
+
+  it('holds a run to the task’s file list, and says what the list is when told no', async () => {
+    const root = project({ 'src/app.js': 'return !value\n', 'src/other.js': 'return 1\n' });
+    const bodies: Array<{ tools?: unknown[]; messages: Array<{ role: string; content?: string }> }> = [];
+    const url = await scripted([
+      { name: 'replace_in_file', arguments: { path: 'src/app.js', old_text: '!value', new_text: 'value == null' } },
+      { name: 'replace_in_file', arguments: { path: 'src/other.js', old_text: 'return 1', new_text: 'return 2' } },
+    ], bodies);
+    const shown: string[] = [];
+
+    await runtime(url, 'gateway/coding').run(
+      { ...request, prompt: 'Handle a missing value.', taskScope: { allowedFiles: ['src/app.js'], checkCommand: null } }, root, undefined,
+      (event) => { if (event.type === 'approval.request') shown.push(event.title); },
+      { request: async () => false },
+    );
+
+    expect(shown).toEqual(['The model wants to change a file outside this task’s list']);
+    expect(fs.readFileSync(path.join(root, 'src/app.js'), 'utf8')).toBe('return value == null\n');
+    expect(fs.readFileSync(path.join(root, 'src/other.js'), 'utf8')).toBe('return 1\n');
+    expect(bodies[2]!.messages.filter((message) => message.role === 'tool').at(-1)!.content).toContain('This task may change only: src/app.js');
+  }, 30_000);
+
+  it('lets a Lead on your own hardware inspect past 12 steps', async () => {
+    const files = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`src/f${index}.js`, `export const n = ${index};\n`]));
+    const root = project(files);
+    const bodies: Array<{ tools?: unknown[]; messages: Array<{ role: string; content?: string }> }> = [];
+    const url = await scripted(Object.keys(files).map((file) => ({ name: 'read_file', arguments: { path: file } })), bodies);
+    const lead = scopeConversationRequest({ origin: { kind: 'lead', projectId: 'project-a' } }, { ...request, conversationId: 'conv-own-lead', autonomy: 'plan', prompt: 'What next?' });
+
+    const result = await runtime(url, 'gateway/coding').run(lead, root);
+
+    expect(result.status).toBe('completed');
+    expect(bodies).toHaveLength(21);
+    expect(bodies.at(-1)!.messages.filter((message) => message.role === 'tool')).toHaveLength(20);
   }, 60_000);
 
   it('refuses gateway/auto before sending anything', async () => {

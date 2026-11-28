@@ -5,7 +5,7 @@ import { BuilderOutcome } from './BuilderOutcome';
 import { Switch } from './ui/Switch';
 import { AutoSettings } from './AutoSettings';
 import { ComposerRunDetails, ComposerRunLine, useComposerRun } from './ComposerRunLine';
-import { AUTO_WORKING_AUTONOMY, buildAutoStartRequest, readAutoSettings } from './auto-settings';
+import { AUTO_WORKING_AUTONOMY, buildAutoStartRequest, readAutoSettings, taskScopeForFiles } from './auto-settings';
 import { settleWithin } from '../async-deadline';
 import { composerLimitPolicy } from '../cost-visibility';
 import { steerWaitingNotice } from '../run-controls';
@@ -705,6 +705,7 @@ export function WorkspaceView({
   const [stuckNotice, setStuckNotice] = useState<string | null>(null);
   /** Set while Auto is being asked to start, so the composer's send cannot be pressed twice into it. */
   const [startingAuto, setStartingAuto] = useState(false);
+  const [autoTaskFiles, setAutoTaskFiles] = useState('');
   /** Set by the one-click access fix below: send as soon as the new access level has reached this component. */
   const [sendWhenAccessReady, setSendWhenAccessReady] = useState(false);
   const [refiningPrompt, setRefiningPrompt] = useState(false);
@@ -1206,15 +1207,18 @@ export function WorkspaceView({
     setStartingAuto(true);
     setWorkbenchNotice(null);
     try {
+      const autoSettings = readAutoSettings(activeProject.id);
+      const taskScope = taskScopeForFiles(autoTaskFiles, autoSettings.checkCommand);
       const request = buildAutoStartRequest({
         projectId: activeProject.id,
         prompt: text,
-        settings: readAutoSettings(activeProject.id),
+        settings: autoSettings,
         execution: apiRun ? 'api' : 'cli',
         agent: runAgent,
         route: effectiveRoute,
         autonomy: selectedAutonomy,
         ...(activeConversation ? { conversationId: activeConversation.id } : {}),
+        ...(taskScope ? { taskScope } : {}),
         ...(runModel ? { model: runModel } : {}),
         // Auto honours the chosen Architect and Implementer instead of choosing its own.
         ...(architectSplitActive(architect.split) ? { architect: architect.split } : {}),
@@ -1227,6 +1231,7 @@ export function WorkspaceView({
       // Unlike the flags below, this call is not side-effect free: it starts a real Auto session. So the deadline
       // clears the button but says what happened, rather than quietly re-enabling send onto a second session.
       if (!started.settled) setStuckNotice('Auto did not start in time, so the button was released. If a run did start, Stop everything ends it.');
+      else setAutoTaskFiles('');
     } catch (caught) {
       setWorkbenchNotice(messageOf(caught));
     } finally {
@@ -2209,7 +2214,7 @@ export function WorkspaceView({
           onClose={() => setRunDetailsOpen(false)}
         >
           {composerRun.line.who === 'auto' && (
-            <AutoSettings projectId={activeProject?.id ?? null} execution={executionMode} running={composerRun.line.canStop} />
+      <AutoSettings projectId={activeProject?.id ?? null} execution={executionMode} running={composerRun.line.canStop} taskFiles={autoTaskFiles} onTaskFilesChange={setAutoTaskFiles} />
           )}
         </ComposerRunDetails>
       )}
@@ -2995,7 +3000,7 @@ const MessageTurn = memo(function MessageTurn({ turn, brainReady, onSaveToBrain,
   return (
     <article className={`message ${turn.role}${partFirst ? '' : ' continued'}`}>
       {partFirst && <div className="message-role">
-        {turn.role === 'user' ? 'You' : 'KAI'}
+        {turn.displaySource === 'kai' ? 'KAI' : turn.role === 'user' ? 'You' : 'KAI'}
         {turn.role === 'assistant' && brainReady && (
           <UiButton type="button" className="message-action" title="Save this answer to the C1 brain" aria-label="Save to Brain" onClick={() => onSaveToBrain(turn.text)}>
             <BookmarkPlus size={12} /><span>Save to Brain</span>

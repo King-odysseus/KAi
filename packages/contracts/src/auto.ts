@@ -4,6 +4,7 @@ import { contextChipSchema } from './context';
 import { cliModelNameSchema } from './domain';
 import { agentIdSchema, autonomyModeSchema, executionModeSchema, routeModeSchema } from './primitives';
 import { goalInputSchema } from './workbench';
+import { taskScopeSchema } from './agents';
 
 /**
  * Auto mode works one composer task in one conversation, on its own, until the check command passes. It is not the
@@ -79,6 +80,7 @@ export const autoStartInputSchema = z
      * project's test command when one can be found, and nothing to confirm with when there is not.
      */
     checkCommand: z.string().trim().max(1_000).default(''),
+    taskScope: taskScopeSchema.optional(),
     /** Parks for the person after this many turns; zero means no limit, which is the default. */
     maxTurns: z.number().int().min(0).max(500).default(0),
     /** Stops once the run's estimated spend passes this many USD; zero means no limit. */

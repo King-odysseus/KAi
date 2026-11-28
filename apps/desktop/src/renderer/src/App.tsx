@@ -3141,6 +3141,7 @@ export function App(): ReactNode {
             onSaveCredential={(id, value) => saveCredential(id, value)}
             onClearCredential={(id) => clearCredential(id)}
             onListProviderModels={(request) => window.kaiDesktop.listProviderModels(request).then(unwrap)}
+            onProbeModel={(request) => window.kaiDesktop.probeModel(request).then(unwrap)}
             onListBackups={listConfigBackups}
             onCreateBackup={createConfigBackup}
             onRestoreBackup={restoreConfigBackup}

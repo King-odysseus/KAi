@@ -30,6 +30,8 @@ export * from './learning';
 export * from './migrations';
 export * from './model-tiers';
 export * from './model-host';
+export * from './model-probe';
+export * from './local-first';
 export * from './model-pricing';
 export * from './notifications';
 export * from './permission-rules';

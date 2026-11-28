@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { ARCHITECT_STUCK_SENTINEL, DEFAULT_AWAY_POLICY, classifyWork, crewConfigSchema, crewRunSchema, isOwnNetworkApi, phaseReportMarkdown } from '@kai/contracts';
-import type { AgentRunRequest, AgentRunResult, ConversationOrigin, CrewAwayPolicy, CrewRevertPreview, CrewConfig, CrewDesign, CrewRole, CrewRun, CrewTask, CrewTaskDiff } from '@kai/contracts';
+import { ARCHITECT_STUCK_SENTINEL, DEFAULT_AWAY_POLICY, classifyWork, crewConfigSchema, crewRunSchema, isOwnNetworkApi, modelHostOf, phaseReportMarkdown } from '@kai/contracts';
+import type { AgentRunRequest, AgentRunResult, AppSettings, ConversationOrigin, CrewAwayPolicy, CrewRevertPreview, CrewConfig, CrewDesign, CrewRole, CrewRun, CrewTask, CrewTaskDiff } from '@kai/contracts';
 import {
   acceptPhase, addNotes, clearNotes, phaseToPauseAfter, setPauseAfter, openTasks, reopenOpenTasks, addChat, addCheckFix, addSpend, addTasks, continueToNextPhase, decideApproval, isBareContinue, mergeChat, phaseFromFollowUp, requestApprovals, resetForRevert, ruleBlock, isUsageLimit, setTaskCheckpoint, tasksToRebuild, teachBlockers, answerAsk, enforceLimits, failBuild, failBuildSmart, helperChoiceFor, isFinished, parseReview, pickTasks, reviewTask,
   clearSettledAsk, escalatedRole, noteBuild, noteEscalation, shouldEscalate, reassignReadOnlyTasks, resolveStuck, roleAccess, settle, startFollowUp, stuckTask, startTask, uniqueTaskIds, submitTask, subAgentsFor, taskBrief, unfinishedReason, guideCrewRun, offerOptions, awayEligible, applyAwayPick, applyTriage, repeatsFailure, setAway, parkAsk, parkableAsk, queueAsks, askTaskSpend, isConnectionDrop, recordAwayDecision,
@@ -11,6 +11,7 @@ import type { ParallelSession } from './parallel-session';
 import { implementerIsStuck, repeatsItself, stuckReason } from './architect-loop';
 
 export interface CrewRunnerPorts {
+  settings?(): Promise<AppSettings>;
   /** Opens a conversation for the crew's agents. `origin` marks it as the crew's, so the Workspace keeps it out of its tabs. */
   createConversation(projectId: string, title: string, origin?: ConversationOrigin): Promise<{ id: string }>;
   runAgent(request: AgentRunRequest, ownerWindowId: number, options?: { cwd?: string }): Promise<AgentRunResult>;
@@ -77,8 +78,8 @@ export interface CrewStartInput {
 
 /** The reviewer id the per-task project check is recorded under; it is not a role. */
 const CHECK_REVIEWER = 'check';
-function isLocalCrewRole(role: CrewRole): boolean {
-  return role.execution === 'api' && Boolean(role.api && isOwnNetworkApi(role.api));
+function isLocalCrewRole(role: CrewRole, settings?: AppSettings): boolean {
+  return role.execution === 'api' && Boolean(role.api && (settings ? modelHostOf(role.api, settings) !== 'cloud' : isOwnNetworkApi(role.api)));
 }
 
 export function crewBatchForLocalResidency<T extends { role: string }>(
@@ -87,9 +88,16 @@ export function crewBatchForLocalResidency<T extends { role: string }>(
   roles: readonly CrewRole[],
   serialRetry: boolean,
   maxParallelTasks: number,
+  settings?: AppSettings,
 ): T[] {
-  if (serialRetry || roles.some(isLocalCrewRole)) return [next];
-  return ready.filter((task) => roles.find((role) => role.id === task.role)?.kind !== 'designer').slice(0, maxParallelTasks);
+  if (serialRetry) return [next];
+  const roleFor = (task: T): CrewRole | undefined => roles.find((role) => role.id === task.role);
+  const nextRole = roleFor(next);
+  if (nextRole && isLocalCrewRole(nextRole, settings)) return [next];
+  return ready.filter((task) => {
+    const role = roleFor(task);
+    return role?.kind !== 'designer' && Boolean(role) && !isLocalCrewRole(role!, settings);
+  }).slice(0, maxParallelTasks);
 }
 /** The model a role runs on, as a person reads it: "qwen3-coder", "claude opus". */
 function roleModelLabel(role: CrewRole): string {
@@ -112,6 +120,7 @@ interface ActiveRun {
   conversationId: string;
   controller: AbortController;
   run: CrewRun;
+  settings?: AppSettings;
   /** Whether the project's check already failed before the crew changed anything; then it cannot blame a task. */
   baselineFailing?: boolean;
   cancelled: boolean;
@@ -159,6 +168,7 @@ export class DesktopCrewRunner {
   }
 
   async start(input: CrewStartInput, ownerWindowId: number): Promise<CrewRun> {
+    const settings = await this.ports.settings?.();
     const at = this.now().toISOString();
     const runId = `crew_${randomUUID()}`;
     const conversation = await this.ports.createConversation(input.projectId, `Crew: ${input.goal.slice(0, 50)}`, { kind: 'crew', runId });
@@ -179,7 +189,7 @@ export class DesktopCrewRunner {
     let run = teachBlockers(base, learned);
     if (early) run = this.info(run, `Checked the project's commit rules before starting: ${early.note}`);
     if (others.length > 0) run = this.info(run, `${others.length === 1 ? 'Another crew on this project is' : `${others.length} other crews on this project are`} not finished. Two crews changing the same files can undo each other, so finish or stop one first.`);
-    const active = this.attach(run, ownerWindowId, conversation.id);
+    const active = this.attach(run, ownerWindowId, conversation.id, settings);
     await this.commit(active, run);
     active.done = this.drive(active);
     return active.run;
@@ -586,8 +596,8 @@ export class DesktopCrewRunner {
     return run;
   }
 
-  private attach(run: CrewRun, ownerWindowId: number, conversationId: string): ActiveRun {
-    const active: ActiveRun = { ownerWindowId, conversationId, controller: new AbortController(), run, cancelled: false, done: Promise.resolve(), wave: 0, leadDecided: new Set(), autoPhases: 0, serialRetryTasks: run.tasks.filter((task) => task.note.startsWith('Its changes conflicted with another independent task') || task.note.startsWith('Its changes conflicted with another task')).map((task) => task.id), children: new Set() };
+  private attach(run: CrewRun, ownerWindowId: number, conversationId: string, settings?: AppSettings): ActiveRun {
+    const active: ActiveRun = { ownerWindowId, conversationId, controller: new AbortController(), run, settings, cancelled: false, done: Promise.resolve(), wave: 0, leadDecided: new Set(), autoPhases: 0, serialRetryTasks: run.tasks.filter((task) => task.note.startsWith('Its changes conflicted with another independent task') || task.note.startsWith('Its changes conflicted with another task')).map((task) => task.id), children: new Set() };
     this.active.set(run.id, active);
     return active;
   }
@@ -603,7 +613,7 @@ export class DesktopCrewRunner {
     if (next.conversationId) await this.ports.adoptConversation?.(next.conversationId, { kind: 'crew', runId: next.id }).catch(() => undefined);
     // The newest conversation holds the latest work, so it is the one the Chat tab links to.
     const stamped: CrewRun = { ...next, conversationId: conversation.id };
-    const active = this.attach(stamped, ownerWindowId, conversation.id);
+    const active = this.attach(stamped, ownerWindowId, conversation.id, await this.ports.settings?.());
     await this.commit(active, stamped);
     if (stamped.status === 'running' || stamped.status === 'planning') active.done = this.drive(active);
     else this.active.delete(stamped.id);
@@ -862,7 +872,7 @@ export class DesktopCrewRunner {
       const pricey = ready.map((task) => askTaskSpend(run, task.id, this.now().toISOString())).find((item) => item !== null);
       if (pricey) { await this.commit(active, pricey); continue; }
       const roles = run.config.roles;
-      const batch = crewBatchForLocalResidency(next, ready, roles, Boolean(serialRetry), run.config.limits.maxParallelTasks);
+      const batch = crewBatchForLocalResidency(next, ready, roles, Boolean(serialRetry), run.config.limits.maxParallelTasks, active.settings);
       if (batch.length > 1 && !this.ports.worktrees && !active.run.feed.some((item) => item.text.includes('parallel Crew work needs a Git project'))) {
         await this.commit(active, { ...active.run, feed: [...active.run.feed, { id: `feed_${randomUUID()}`, at: this.now().toISOString(), who: 'crew', kind: 'info', text: 'Independent tasks are running one at a time because parallel Crew work needs a Git project with a commit.' }] });
       }
@@ -919,7 +929,7 @@ export class DesktopCrewRunner {
             const stronger = escalatedRole(active.run.config, role);
             if (stronger) { builder = stronger; escalated = true; }
           }
-          tiers.set(task.id, { tier: isLocalCrewRole(builder) ? 'local' : 'cloud', escalated, label: roleModelLabel(builder), attempts: task.round });
+          tiers.set(task.id, { tier: isLocalCrewRole(builder, active.settings) ? 'local' : 'cloud', escalated, label: roleModelLabel(builder), attempts: task.round });
           const result = await this.call(active, builder, taskBrief(active.run, task.id, conventions), { effortFrom: `${task.title}\n${task.description}`, fresh: true, cwd, conversationId, label: `Build: ${task.title}` });
           if (active.cancelled) return;
           if (result.status === 'failed') {
@@ -1133,7 +1143,7 @@ export class DesktopCrewRunner {
         await this.commit(active, noteEscalation(active.run, taskId, roleModelLabel(stronger), attempt - 1, at()));
       }
     }
-    const localBuilder = roleAccess(builder) === 'edit' && isLocalCrewRole(builder);
+    const localBuilder = roleAccess(builder) === 'edit' && isLocalCrewRole(builder, active.settings);
     // A small model is given the code the card names, so it does not spend its turn (and its context) searching for it.
     const attachedCode = localBuilder && this.ports.excerpts
       ? excerptSection(await this.ports.excerpts(active.run.projectId, pathsMentioned(`${task.title}\n${task.description}\n${task.acceptance.join('\n')}`)).catch(() => []))
@@ -1147,7 +1157,7 @@ export class DesktopCrewRunner {
     if (active.cancelled) return;
     let run = addSpend(active.run, taskId, result.costUsd ?? 0, at());
     // Who built it, for the savings line and the card's badge. A designer draws in Open Pencil, which is not a model choice.
-    if (role.kind !== 'designer') run = noteBuild(run, taskId, isLocalCrewRole(builder) ? 'local' : 'cloud', escalated, at());
+    if (role.kind !== 'designer') run = noteBuild(run, taskId, isLocalCrewRole(builder, active.settings) ? 'local' : 'cloud', escalated, at());
     if (result.status === 'failed') {
       await this.recordFailure(active, run, taskId, result.error ?? 'The agent stopped without finishing.');
       return;

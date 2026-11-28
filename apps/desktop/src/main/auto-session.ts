@@ -1,10 +1,12 @@
 import { lenient } from '@kai/contracts';
+import { inScope, WEAKER_TEST_NOTICE } from './change-guard';
 import {
   AUTO_SPLIT_SENTINEL,
   architectSplitActive,
   autoSplitDirectiveSchema,
   type AgentRunRequest,
   type AgentRunResult,
+  type AppSettings,
   type ArchitectBrief,
   type AutonomyMode,
   type RoleTarget,
@@ -94,6 +96,9 @@ export interface AutoWindowPort {
 }
 
 export interface AutoSessionPorts {
+  settings?(): Promise<AppSettings>;
+  /** Whether the working turns run on the person's own models, where a second attempt costs time and no money. */
+  ownHardware?(input: AutoStartInput): Promise<boolean>;
   /** The step file for a local builder: written per stepped brief, ticked per step, its notes read by the Architect. */
   writeSteps?(projectId: string, conversationId: string, brief: ArchitectBrief, task: string): Promise<string>;
   tickStep?(projectId: string, conversationId: string, index: number): Promise<void>;
@@ -154,6 +159,14 @@ interface ActiveAutoRun {
   capability: AutoProviderCapability | null;
   /** What the person said while the run was live; it becomes the next turn's prompt in place of the plan reminder. */
   pendingAnswer: string | null;
+  /** The one clean-context retry has been spent; the next dead end sets the task aside. */
+  retried: boolean;
+  /** The next turn starts without the earlier turns. */
+  cleanNext: boolean;
+  /** Test changes that removed, changed or skipped a check, which a passing check cannot vouch for. */
+  weakened: Set<string>;
+  /** Those the person has already looked at. */
+  accepted: Set<string>;
   /** Set when the Architect / Implementer split is on: the brief being worked from and how the review has gone. */
   architect: {
     /** What the composer showed when the run began, put back on the conversation when it ends. */
@@ -235,6 +248,32 @@ function continuationPrompt(command: string, failure: string): string {
   ].join('');
 }
 
+/** The whole task again, with what went wrong, for a turn that cannot see the earlier ones. */
+function recoveryPrompt(task: string, command: string, why: string, changed: string[]): string {
+  return [
+    'Start this task again with a clear head. An earlier attempt got stuck, and you cannot see its conversation.',
+    `\nThe task:\n${task}`,
+    `\nWhy the earlier attempt stopped: ${why}`,
+    changed.length ? `\nFiles with uncommitted changes, which may be half done: ${changed.slice(0, 30).join(', ')}` : '',
+    command ? `\nIt is finished when \`${command}\` passes. Do not weaken the check or the tests.` : '',
+    '\nRead the files that matter before changing anything, take a different approach, and update the saved plan.',
+    splitProtocol(),
+  ].filter(Boolean).join('\n');
+}
+
+/** Says a task was set aside, once a second attempt has been spent on it. */
+function setAside(active: { retried: boolean }, detail: string): string {
+  return active.retried ? `Set aside: a second attempt with a clean context did not get further. ${detail}` : detail;
+}
+
+/** The weakened-test notices a turn saved since this run began. */
+function weakenedNotes(result: AgentRunResult | null, since: number): string[] {
+  const events = (result?.conversation?.events ?? []) as Array<{ type?: string; message?: string; timestamp?: string }>;
+  return events
+    .filter((event) => event.type === 'notice' && event.message?.startsWith(WEAKER_TEST_NOTICE) && Date.parse(event.timestamp ?? '') >= since)
+    .map((event) => event.message!.slice(WEAKER_TEST_NOTICE.length).trim());
+}
+
 /** Carries one composer task to its check, on its own, switching provider when the CLI's usage window runs out. */
 export class DesktopAutoSession {
   private readonly runs = new Map<string, ActiveAutoRun>();
@@ -272,6 +311,7 @@ export class DesktopAutoSession {
       live.repeatSignature = null;
       live.repeatFiles = null;
       live.repeatCount = 0;
+      live.retried = false;
       live.paused = false;
       live.wake?.();
       this.record(conversation.id, live.ownerWindowId, 'info', 'Your answer will be the next turn.');
@@ -279,7 +319,9 @@ export class DesktopAutoSession {
     }
     // A blank box means the project's own test command, when there is one. With neither, the agent's plan is the
     // only account of the work and nothing confirms it — which is a legitimate way to run, not a reason to refuse.
-    const command = input.checkCommand.trim() || (await this.ports.suggestCheck(input.projectId).catch(() => null)) || '';
+    // The task's own check comes first: it is what was agreed for this piece of work.
+    const command = input.taskScope?.checkCommand?.trim() || input.checkCommand.trim()
+      || (await this.ports.suggestCheck(input.projectId).catch(() => null)) || '';
     let fallbackSaid = false;
     const active: ActiveAutoRun = {
       controller: new AbortController(),
@@ -297,6 +339,10 @@ export class DesktopAutoSession {
       restedMs: 0,
       capability: null,
       pendingAnswer: null,
+      retried: false,
+      cleanNext: false,
+      weakened: new Set(),
+      accepted: new Set(),
       architect: architectSplitActive(input.architect)
         ? {
             composer: { agent: requested.agent, execution: requested.execution, route: requested.route, autonomy: requested.autonomy },
@@ -332,6 +378,10 @@ export class DesktopAutoSession {
     this.record(conversation.id, ownerWindowId, 'info', command
       ? `The agent decides when the task is done; \`${command}\` is run to confirm it.`
       : 'No check command to confirm with, so the agent\'s own plan is the finish.');
+    if (input.taskScope?.allowedFiles.length) {
+      this.record(conversation.id, ownerWindowId, 'info', `Task file scope: ${input.taskScope.allowedFiles.join(', ')}.`);
+      if (input.execution === 'cli') this.record(conversation.id, ownerWindowId, 'warn', 'A CLI agent edits files itself, so KAI cannot hold it to this list. It names anything changed outside it at the end.');
+    }
     if (!active.opened) {
       active.opened = true;
       this.ports.openConversation(ownerWindowId, conversation);
@@ -374,6 +424,7 @@ export class DesktopAutoSession {
       active.repeatSignature = null;
       active.repeatFiles = null;
       active.repeatCount = 0;
+      active.retried = false;
     } else if (active.pauseReason && active.pauseReason !== 'no-fallback') {
       active.acknowledged.add(active.pauseReason);
     }
@@ -424,17 +475,22 @@ export class DesktopAutoSession {
     let first = true;
     let lastStuckReason: string | null = null;
     let prompt = input.prompt;
+    let displaySource: 'user' | 'kai' = 'user';
     let handsOnApprovedPrompt: string | null = null;
     /** The plan is read against the task once per run, not once per turn. */
     let reviewed = false;
     try {
+      // What was already uncommitted, so only this run's changes are held against the task's file list.
+      const changedBefore = input.taskScope?.allowedFiles.length
+        ? new Set(await this.ports.changedFilesFor(input.projectId).catch(() => []))
+        : new Set<string>();
       // With the split on, the Architect plans first and the Implementer works from its brief. Both are checked to be
       // ready before any planning is paid for, so a dead agent fails here with its name on it, not halfway through.
       if (active.architect) prompt = await this.architectPlan(input, conversationId, active);
       for (;;) {
         if (active.controller.signal.aborted) return this.settle(conversationId, owner, 'stopped', 'Auto was stopped.');
         if (active.paused && !active.pendingAnswer) await this.pauseForHuman(conversationId, active, null, 'Paused. Press Resume and Auto carries on from here.');
-        if (active.pendingAnswer) { prompt = active.pendingAnswer; active.pendingAnswer = null; }
+        if (active.pendingAnswer) { prompt = active.pendingAnswer; displaySource = 'user'; active.pendingAnswer = null; }
 
         const cap = this.capReached(input, conversationId, active, deadline);
         if (cap) {
@@ -462,7 +518,9 @@ export class DesktopAutoSession {
         // Said every turn, so a run that has just been resumed or has come back from a limit stops reading as idle.
         this.phase(conversationId, owner, 'working', state.turnCount > 0 ? `Working on the task, turn ${state.turnCount + 1}.` : 'Working on the task.');
 
-        const turn = await this.runTurn(input, conversationId, active, chosen.execution, prompt, first);
+        const clean = active.cleanNext;
+        active.cleanNext = false;
+        const turn = await this.runTurn(input, conversationId, active, chosen.execution, prompt, first, displaySource, clean, startedAt);
         if (active.controller.signal.aborted) return this.settle(conversationId, owner, 'stopped', 'Auto was stopped.');
         if (turn.kind === 'switch') continue;
         if (turn.kind === 'parked') {
@@ -471,6 +529,7 @@ export class DesktopAutoSession {
         }
 
         first = false;
+        displaySource = 'kai';
         state.turnCount += 1;
         if (state.waitReason === 'approval') { state.waitReason = null; state.waitDetail = null; }
 
@@ -483,8 +542,10 @@ export class DesktopAutoSession {
           if (await this.noteFailure(input, active, turnSignature)) continue;
           const turnStepIn = await this.tryStepIn(input, conversationId, active, turnSignature, `The Implementer's turns keep ending in the same error: ${turn.error.slice(0, 300)}`);
           if (turnStepIn) { prompt = turnStepIn; continue; }
-          await this.pauseForHuman(conversationId, active, 'repeated-failure',
-            `The same error came back ${input.maxRepeatedFailures} turns in a row with no files changed, which points at the setup rather than the work: ${turn.error.slice(0, 300)}`);
+          const turnRetry = await this.freshAttempt(input, conversationId, active, command, `its turns kept ending in the same error: ${turn.error.slice(0, 300)}`);
+          if (turnRetry) { prompt = turnRetry; continue; }
+          await this.pauseForHuman(conversationId, active, 'repeated-failure', setAside(active,
+            `The same error came back ${input.maxRepeatedFailures} turns in a row with no files changed, which points at the setup rather than the work: ${turn.error.slice(0, 300)}`));
           continue;
         }
 
@@ -498,8 +559,10 @@ export class DesktopAutoSession {
           // The same blocker twice running means another brief will not help: park on the person instead of looping.
           if (sameStuckReason(reason, lastStuckReason)) {
             lastStuckReason = null;
-            await this.pauseForHuman(conversationId, active, 'repeated-failure',
-              `The Implementer is stuck on the same thing again${reason ? ` (${reason})` : ''}, and another brief is unlikely to change that.`);
+            const stuckRetry = await this.freshAttempt(input, conversationId, active, command, `it was stuck on the same thing twice${reason ? `: ${reason}` : ''}`);
+            if (stuckRetry) { prompt = stuckRetry; continue; }
+            await this.pauseForHuman(conversationId, active, 'repeated-failure', setAside(active,
+              `The Implementer is stuck on the same thing again${reason ? ` (${reason})` : ''}, and another brief is unlikely to change that.`));
             continue;
           }
           lastStuckReason = reason;
@@ -576,8 +639,10 @@ export class DesktopAutoSession {
           if (!(await this.noteFailure(input, active, planSignature))) {
             const planStepIn = await this.tryStepIn(input, conversationId, active, planSignature, `The Implementer keeps coming back with the same plan items open: ${open.map((item) => item.text).join('; ').slice(0, 400)}`);
             if (planStepIn) { prompt = planStepIn; continue; }
-            await this.pauseForHuman(conversationId, active, 'repeated-failure',
-              `The same plan came back unchanged ${input.maxRepeatedFailures} times with no files changed in between, so pushing on is not moving it. Left on the plan: ${open[0]?.text ?? ''}`);
+            const planRetry = await this.freshAttempt(input, conversationId, active, command, `these plan items stayed open and no files changed: ${open.map((item) => item.text).join('; ').slice(0, 400)}`);
+            if (planRetry) { prompt = planRetry; continue; }
+            await this.pauseForHuman(conversationId, active, 'repeated-failure', setAside(active,
+              `The same plan came back unchanged ${input.maxRepeatedFailures} times with no files changed in between, so pushing on is not moving it. Left on the plan: ${open[0]?.text ?? ''}`));
             continue;
           }
           prompt = openPlanReminder(plan);
@@ -590,8 +655,9 @@ export class DesktopAutoSession {
           if (sentBack) { prompt = sentBack; continue; }
           // Nothing to confirm it with, and the plan says the work is done: the agent's own account is the finish.
           // Said plainly rather than dressed up as verification that never happened.
+          if (!(await this.acceptFinish(input, conversationId, active, changedBefore))) continue;
           return this.settle(conversationId, owner, 'finished',
-            `Done: the agent finished the task after ${turns(state.turnCount)}, with no check command to confirm it.`);
+            `Finished, not verified: the agent said the task was done after ${turns(state.turnCount)}, with no check command to confirm it.`);
         }
 
         this.phase(conversationId, owner, 'checking', `Checking with \`${command}\`.`);
@@ -607,6 +673,7 @@ export class DesktopAutoSession {
             .checkCoverage(input.projectId, command, await this.ports.changedFilesFor(input.projectId).catch(() => []))
             .catch(() => null);
           if (coverage) this.record(conversationId, owner, 'info', coverage);
+          if (!(await this.acceptFinish(input, conversationId, active, changedBefore))) continue;
           return this.settle(conversationId, owner, 'finished', `Done: \`${command}\` passed after ${turns(state.turnCount)}.`);
         }
 
@@ -616,8 +683,10 @@ export class DesktopAutoSession {
         if (!(await this.noteFailure(input, active, checkSignature))) {
           const checkStepIn = await this.tryStepIn(input, conversationId, active, checkSignature, `The check \`${command}\` keeps failing the same way: ${check.output.slice(-400)}`);
           if (checkStepIn) { prompt = checkStepIn; continue; }
-          await this.pauseForHuman(conversationId, active, 'repeated-failure',
-            `The check failed the same way ${input.maxRepeatedFailures} times with no files changed in between, so running it again will not help: \`${command}\``);
+          const checkRetry = await this.freshAttempt(input, conversationId, active, command, `the check kept failing the same way. It reported: ${check.output.slice(-TAIL_CHARS)}`);
+          if (checkRetry) { prompt = checkRetry; continue; }
+          await this.pauseForHuman(conversationId, active, 'repeated-failure', setAside(active,
+            `The check failed the same way ${input.maxRepeatedFailures} times with no files changed in between, so running it again will not help: \`${command}\``));
           continue;
         }
         prompt = continuationPrompt(command, failure);
@@ -631,6 +700,46 @@ export class DesktopAutoSession {
     }
   }
 
+  // -- Proof of done, and one way back from a dead end -----------------------------------------------------------
+
+  /**
+   * The last look before a run is called finished. Changes outside the task's file list are named, and a weakened test
+   * is put to the person, because the check that passed may be the one that was weakened. False carries the run on
+   * with what they said.
+   */
+  private async acceptFinish(input: AutoStartInput, conversationId: string, active: ActiveAutoRun, changedBefore: Set<string>): Promise<boolean> {
+    const owner = active.ownerWindowId;
+    const scope = input.taskScope?.allowedFiles ?? [];
+    if (scope.length > 0) {
+      const outside = (await this.ports.changedFilesFor(input.projectId).catch(() => []))
+        .filter((file) => !changedBefore.has(file) && !file.startsWith('.kai/') && !inScope(file, scope));
+      if (outside.length > 0) this.record(conversationId, owner, 'warn', `Changed outside this task's file list, so check these: ${outside.join(', ')}`);
+    }
+    if (active.weakened.size === 0) return true;
+    const found = [...active.weakened].join(' ');
+    for (const note of active.weakened) active.accepted.add(note);
+    active.weakened.clear();
+    await this.pauseForHuman(conversationId, active, null,
+      `Not called done yet: a test was weakened during this run. ${found.slice(0, 380)} Press Resume to accept it, or say what to put back.`);
+    return !active.pendingAnswer && !active.controller.signal.aborted;
+  }
+
+  /**
+   * A second attempt that starts without the earlier turns, which on a small window are often what keeps a model going
+   * round. Once per dead end, and only on the person's own models. Null when there is no attempt left.
+   */
+  private async freshAttempt(input: AutoStartInput, conversationId: string, active: ActiveAutoRun, command: string, why: string): Promise<string | null> {
+    if (active.retried || !(await this.ports.ownHardware?.(input).catch(() => false))) return null;
+    const changed = await this.ports.changedFilesFor(input.projectId).catch(() => []);
+    active.retried = true;
+    active.cleanNext = true;
+    active.repeatSignature = null;
+    active.repeatFiles = null;
+    active.repeatCount = 0;
+    this.record(conversationId, active.ownerWindowId, 'info', 'Stuck, so KAI is trying once more with a clean context.');
+    return recoveryPrompt(input.prompt, command, why, changed);
+  }
+
   // -- The Architect's side ---------------------------------------------------------------------------------------
 
   /** The Architect plans; the Implementer's first prompt is the brief. Throws with the agent's name if either is unavailable. */
@@ -640,7 +749,7 @@ export class DesktopAutoSession {
     const owner = active.ownerWindowId;
     const implementer = await coach.implementerTarget(arch.context);
     // A local builder gets the brief as steps, each its own short turn (see the Architect loop).
-    arch.context.smallBuilder = isSmallBuilder(implementer);
+    arch.context.smallBuilder = isSmallBuilder(implementer, await this.ports.settings?.());
     const architectLabel = coach.label(arch.context.split.architect!);
     this.phase(conversationId, owner, 'working', `The Architect is planning (${architectLabel}).`);
     const planned = await coach.plan(arch.context, input.prompt);
@@ -748,6 +857,9 @@ export class DesktopAutoSession {
     execution: 'cli' | 'api',
     prompt: string,
     first: boolean,
+    displaySource: 'user' | 'kai',
+    clean: boolean,
+    startedAt: number,
   ): Promise<
     | { kind: 'ok'; output: string }
     | { kind: 'failed'; error: string; cancelled?: boolean }
@@ -759,12 +871,13 @@ export class DesktopAutoSession {
       let result: AgentRunResult | null = null;
       let thrown: unknown = null;
       try {
-        result = await this.ports.runAgent(this.request(input, conversationId, prompt, execution, first), active.ownerWindowId);
+        result = await this.ports.runAgent(this.request(input, conversationId, prompt, execution, first, displaySource, clean), active.ownerWindowId);
       } catch (error) {
         if (active.controller.signal.aborted) throw error;
         thrown = error;
       }
       if (result?.costUsd) this.state(conversationId).costUsd += result.costUsd;
+      for (const note of weakenedNotes(result, startedAt)) if (!active.accepted.has(note)) active.weakened.add(note);
 
       // A run the person cancelled is not a failure. Counting it as one fed the repeat detector, and the repeat
       // detector parks the session on a human — so stopping a run made Auto stop and wait to be resumed, which is the
@@ -822,7 +935,7 @@ export class DesktopAutoSession {
     }
   }
 
-  private request(input: AutoStartInput, conversationId: string, prompt: string, execution: 'cli' | 'api', first: boolean): AgentRunRequest {
+  private request(input: AutoStartInput, conversationId: string, prompt: string, execution: 'cli' | 'api', first: boolean, displaySource: 'user' | 'kai', clean: boolean): AgentRunRequest {
     return {
       conversationId,
       prompt,
@@ -835,6 +948,9 @@ export class DesktopAutoSession {
       ...(input.model ? { model: input.model } : {}),
       // What gets filed about this turn names the person's task, not the plan reminder, the failure text or the brief.
       taskText: input.prompt,
+      displaySource,
+      ...(clean ? { cleanContext: true } : {}),
+      ...(input.taskScope ? { taskScope: input.taskScope } : {}),
       ...(architectSplitActive(input.architect) ? { splitRole: 'implementer' as const } : {}),
       // A local builder that is stuck does not stop on its own; at this many rounds it reports and the Architect steps in.
       // The Implementer's own API connection, while it is the one running. After a fall back from a spent CLI window
@@ -843,9 +959,9 @@ export class DesktopAutoSession {
         ? { apiConnection: input.architect.implementer.api }
         : {}),
       // The heavy context belongs to the first turn; later turns are the same task being pushed at.
-      ...(first && input.skills ? { skills: input.skills } : {}),
-      ...(first && input.selectedPaths ? { selectedPaths: input.selectedPaths } : {}),
-      ...(first && input.contextChips ? { contextChips: input.contextChips } : {}),
+      ...((first || clean) && input.skills ? { skills: input.skills } : {}),
+      ...((first || clean) && input.selectedPaths ? { selectedPaths: input.selectedPaths } : {}),
+      ...((first || clean) && input.contextChips ? { contextChips: input.contextChips } : {}),
     };
   }
 

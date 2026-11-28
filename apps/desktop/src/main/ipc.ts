@@ -152,6 +152,9 @@ import type { SecurityFindingsStore } from './security-findings-store';
 import { recordLearningLesson } from './learning-records';
 import type { LearningBudgetGuard, LearningUsageStore } from './learning-usage';
 import { listProviderModels, mergeLocalModels } from './provider-models';
+import { probeModel } from './model-probe';
+import { modelFetch, fetchWithHeaderTimeout } from './model-transport';
+import { resolveGatewayAddress, type GatewayAddress } from './gateway-address';
 import { testSearchSource } from './web-search';
 import { branchedConversation, rewoundConversation } from './conversation-branching';
 import { connectorServer, listConnectorCatalog } from './connector-catalog';
@@ -511,6 +514,23 @@ export function registerIpc(context: IpcContext): IpcRegistry {
       ? { ...merged.catalog, models: merged.catalog.models.filter((model) => model.toLowerCase() !== 'gateway/auto') }
       : merged.catalog;
   });
+  handle(context, 'providers:probe-model', async (request) => {
+    if (!isLocalProvider(request.provider) && request.provider !== 'openai-compatible') {
+      throw new Error('Model probing currently supports local and OpenAI-compatible chat endpoints.');
+    }
+    const settings = await context.settings.load();
+    const connection = { provider: request.provider, baseUrl: request.baseUrl };
+    const host = modelHostOf(connection, settings);
+    const apiKey = await context.credentials.get(request.credentialId);
+    const gateway: GatewayAddress = host === 'own-hardware'
+      ? await resolveGatewayAddress({ ...connection, credentialId: request.credentialId }, settings, apiKey)
+      : { baseUrl: request.baseUrl, label: 'direct' };
+    const modelHost = host;
+    const fetchModel = (url: string, init: RequestInit & { signal: AbortSignal }, options: import('./model-transport').ModelFetchOptions) => modelHost === 'cloud'
+      ? fetchWithHeaderTimeout(url, init, 120_000)
+      : modelFetch(url, init, { ...options, host: modelHost, statusRoot: gateway.statusRoot, apiKey });
+    return probeModel(request, { ...gateway, provider: request.provider, model: request.model, host: modelHost, ...(apiKey ? { apiKey } : {}) }, fetchModel);
+  });
   handle(context, 'catalog:list', async () => listConnectorCatalog());
   handle(context, 'catalog:install', async ({ id }) => {
     const server = connectorServer(id);
@@ -577,7 +597,15 @@ export function registerIpc(context: IpcContext): IpcRegistry {
         );
       }
     }
-    const persistedUpdate = { ...update, gatewayAwayUrl, gatewayCredentialId };
+    const savedHelperChoices = new Set(currentSettings.localFirstHelperChoices);
+    if (update.learningTutor) savedHelperChoices.add('learningTutor');
+    if (update.promptGuide) savedHelperChoices.add('promptGuide');
+    const persistedUpdate = {
+      ...update,
+      gatewayAwayUrl,
+      gatewayCredentialId,
+      localFirstHelperChoices: update.localFirstHelperChoices ?? [...savedHelperChoices],
+    };
     const merged = await context.settings.update((settings) => {
       snapshot.previous = settings;
       return mergeSettingsUpdate(settings, persistedUpdate);
@@ -2162,6 +2190,7 @@ export async function runConversationAgent(
   const now = new Date().toISOString();
   const canResume =
     !request.freshSession &&
+    !request.cleanContext &&
     conversation.activeAgent === request.agent &&
     conversation.route === request.route &&
     (conversation.execution ?? 'cli') === executionMode;
@@ -2177,6 +2206,7 @@ export async function runConversationAgent(
     role: 'user',
     text: request.displayText ?? request.prompt,
     createdAt: now,
+    ...(request.displaySource === 'kai' ? { displaySource: 'kai' as const } : {}),
     ...(request.clientMessageId ? { clientMessageId: request.clientMessageId } : {}),
     ...(checkpoint ? { checkpoint } : {}),
     ...(request.contextChips?.some((chip) => chip.type === 'image' && chip.dataUrl)
@@ -2498,7 +2528,7 @@ ${BRAIN_TOOLS_GUIDANCE}`
   };
   // Each Architect and Implementer step is built from the brief, the task and the corrections, all in its prompt, so it
   // starts clean: the earlier steps' transcript was only ever noise to it, and cost tokens on every round.
-  const stepOnly = executionMode === 'api' && Boolean(request.splitRole) && historyTurns.length > 0;
+  const stepOnly = executionMode === 'api' && Boolean(request.splitRole || request.cleanContext) && historyTurns.length > 0;
   // A local model is slowed by every token it is sent, so it is given the recent turns that fit a budget and reads the
   // rest with read_history. The budget is a share of the size it compacts at, since that is what it can comfortably hold.
   const windowBudget = !leadConversationRun && executionMode === 'api' && !request.splitRole && runProvider && isLocalProvider(runProvider)

@@ -403,6 +403,9 @@ export const appSettingsV1Schema = z
     localModelContext: z.record(z.string().min(1).max(300), z.number().int().positive().max(10_000_000)).default({}),
     // Marks the saved OpenAI-compatible gateway profile as the person's own hardware, independent of Direct API.
     gatewayOwnHardware: z.boolean().default(false),
+    // A new profile may prefer its owned gateway. Older profiles are migrated with this off.
+    localFirst: z.boolean().default(false),
+    localFirstHelperChoices: z.array(z.enum(['learningTutor', 'promptGuide'])).default([]),
     // Gateway Home and Away profile. Away URL and credential survive changes to Direct API.
     gatewayAwayUrl: z.string().url().max(500).refine((url) => !/:1234(?:\/|$)/.test(url), 'LM Studio port 1234 is not a gateway address.').nullable().default(null),
     gatewayCredentialId: z.string().min(1).max(200).nullable().default(null),
@@ -483,6 +486,8 @@ export const conversationTurnSchema = z
   .object({
     id: z.string().min(1),
     role: z.enum(['user', 'assistant']),
+    /** KAI-authored automation continuation, while preserving the user role sent to the model. */
+    displaySource: z.literal('kai').optional(),
     text: z.string(),
     createdAt: timestampSchema,
     clientMessageId: z.string().min(1).max(128).optional(),
@@ -696,6 +701,7 @@ export function createDefaultSettings(): AppSettings {
     windowBounds: null,
     logRetentionEntries: 2000,
     diagnosticsEnabled: true,
+    localFirst: true,
     installedFeatures: [],
     directApi: {
       enabled: true,

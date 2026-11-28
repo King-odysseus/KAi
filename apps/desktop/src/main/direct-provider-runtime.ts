@@ -1,5 +1,5 @@
 import { isLeadRun, toolsForLead, leadToolAllowed } from './lead-run-policy';
-import { LEAD_FINAL_ANSWER, leadToolProgress, leadToolRoundLimit } from './lead-tool-progress';
+import { LEAD_FINAL_ANSWER, LEAD_OWN_TOOL_ROUND_LIMIT, leadToolProgress, leadToolRoundLimit } from './lead-tool-progress';
 import { randomUUID } from 'node:crypto';
 import { trimAnthropicToolResults, trimChatToolResults, trimGeminiToolResults } from './context-trimming';
 import { withBrainTools, type BrainAccess } from './brain-tools';
@@ -10,6 +10,7 @@ import { resolveGatewayAddress } from './gateway-address';
 import { fetchWithHeaderTimeout, modelFetch, ModelHostError, type ModelTiming, type ModelWaitStatus } from './model-transport';
 import { capToolOutput, toolOutputLimit } from './tool-output-cap';
 import { checkProgress } from './check-progress';
+import { changeGuard, weakerTestNotes, WEAKER_TEST_NOTICE } from './change-guard';
 import { CARRIED_FILES_SHARE, ownFoldThreshold, startWorkingMemory, workingMemoryOf } from './working-memory';
 import type {
   AppSettings,
@@ -1660,8 +1661,9 @@ export class DesktopDirectProviderRuntime {
     // after each block the history is compacted and the run carries on in a fresh request.
     const deepSeek = isDeepSeekCapability(capability);
     const segmentLimit = deepSeek ? DEEPSEEK_MAX_TOOL_ROUNDS : Number.POSITIVE_INFINITY;
-    const totalToolRoundLimit = leadToolRoundLimit(request, request.toolRoundLimit ?? this.options.maxToolRounds ?? (deepSeek ? DEEPSEEK_MAX_TOTAL_TOOL_ROUNDS : MAX_TOTAL_TOOL_ROUNDS));
-    const providerRoundLimit = totalToolRoundLimit + PROVIDER_ROUND_HEADROOM;
+    const askedRoundLimit = request.toolRoundLimit ?? this.options.maxToolRounds ?? (deepSeek ? DEEPSEEK_MAX_TOTAL_TOOL_ROUNDS : MAX_TOTAL_TOOL_ROUNDS);
+    let totalToolRoundLimit = leadToolRoundLimit(request, askedRoundLimit);
+    let providerRoundLimit = totalToolRoundLimit + PROVIDER_ROUND_HEADROOM;
     let segmentRounds = 0;
     let segmentStart = messages.length;
     let forceFinalAnswer = false;
@@ -1676,10 +1678,15 @@ export class DesktopDirectProviderRuntime {
     let lastContextTokens = 0;
     // A run on the person's own hardware, with a window KAI knows, folds against that window and keeps a working
     // memory, so what it has read survives the fold. Folding turned off in Settings leaves the history alone.
-    const ownWindow = toolRuntime.outputLimit && compactAt > 0 && !isLeadRun(request)
+    const ownWindow = toolRuntime.outputLimit && compactAt > 0
       ? modelContextFor(loadedSettings ?? {}, capability.model)
       : undefined;
     const memory = ownWindow ? startWorkingMemory(toolRuntime) : undefined;
+    // A Lead that can fold without losing what it read has room to inspect properly before it answers.
+    if (memory && isLeadRun(request)) {
+      totalToolRoundLimit = leadToolRoundLimit(request, askedRoundLimit, LEAD_OWN_TOOL_ROUND_LIMIT);
+      providerRoundLimit = totalToolRoundLimit + PROVIDER_ROUND_HEADROOM;
+    }
     const baseLength = messages.length;
     /** What the model's own hardware served from its prompt cache, when it says. */
     let cachedInputTokens: number | undefined;
@@ -1872,7 +1879,7 @@ export class DesktopDirectProviderRuntime {
         }
         if (visualParts.length) messages.push({ role: 'user', content: visualParts });
         segmentRounds += 1;
-        const leadNeedsAnswer = isLeadRun(request) && (toolRuntime.guard.wrapUpRequested || toolRounds >= totalToolRoundLimit || segmentRounds >= segmentLimit || shouldCompactRun(messages, segmentStart, compactAt, lastContextTokens, fixedTokens()));
+        const leadNeedsAnswer = isLeadRun(request) && (toolRuntime.guard.wrapUpRequested || toolRounds >= totalToolRoundLimit || segmentRounds >= segmentLimit || (!memory && shouldCompactRun(messages, segmentStart, compactAt, lastContextTokens, fixedTokens())));
         if (!forceFinalAnswer && leadNeedsAnswer) {
           // Keep the actual evidence for the answer. A 200-character tool summary caused Lead to reread it all.
           forceFinalAnswer = true;
@@ -1904,6 +1911,8 @@ export class DesktopDirectProviderRuntime {
             // The memory holds the whole run so far, so it replaces every earlier fold as well.
             messages.length = baseLength;
             messages.push({ role: 'user', content: continuationMessage(`${summary}${planNote}`, request) });
+            // What the fold did not carry may be read again without counting as repeating itself.
+            if (isLeadRun(request)) leadToolProgress(toolRuntime).forget();
             emit(noticeEvent(request, 'Compacted this run: it was close to the model\'s window, so the earlier steps became a working memory with the files in use, and it carried on.'));
           } else {
             const summary = compactChatToolHistory(messages.slice(segmentStart)) + planNote;
@@ -3604,6 +3613,48 @@ async function executeToolCalls(
         continue;
       }
     }
+    // A change outside the task's file list, or to app code in a task about tests, is put to the person whatever the
+    // access level, once per file. The list was written by the person, so it holds on any model.
+    const taskFiles = request.taskScope?.allowedFiles ?? [];
+    const guard = toolRuntime.outputLimit || taskFiles.length > 0
+      ? changeGuard(toolRuntime, request.taskText ?? request.prompt, taskFiles)
+      : undefined;
+    const unagreed = policy.decision === 'allow' ? guard?.unagreedChanges(name, argumentsValue) ?? [] : [];
+    if (guard && unagreed.length > 0) {
+      const question: DirectApiApprovalRequest = {
+        requestId: `approval_${randomUUID()}`,
+        tool: name,
+        title: guard.scoped
+          ? 'The model wants to change a file outside this task’s list'
+          : 'This task is about tests, and the model wants to change app code',
+        detail: `Allow changes to ${unagreed.join(', ')} for the rest of this run?\n\n${truncate(JSON.stringify(argumentsValue, null, 2), MAX_APPROVAL_DETAIL)}`,
+        risk: 'medium',
+      };
+      emit({
+        schemaVersion: 1,
+        id: eventId(),
+        taskId: request.conversationId,
+        timestamp: nowIso(),
+        agent: request.agent,
+        type: 'approval.request',
+        requestId: question.requestId,
+        tool: name,
+        title: question.title,
+        detail: question.detail,
+        risk: question.risk,
+      });
+      const approved = approvals ? await approvals.request(question) : false;
+      if (!approved) {
+        const reason = guard.scoped
+          ? `The person did not allow changing ${unagreed.join(', ')}. This task may change only: ${taskFiles.join(', ')}. Work inside those, or say why another file is needed and stop.`
+          : `The person did not allow changing ${unagreed.join(', ')} in this task. Change the test instead. If the app code is really wrong, say what is wrong and stop.`;
+        toolRuntime.guard.noteToolOutcome(false);
+        emit(toolCallEvent(request, name, 'failed', argumentsValue, { error: reason, blocked: true, blockedBy: 'user' }, callId));
+        results.push(formatOutput(callId, { error: reason }));
+        continue;
+      }
+      guard.allow(unagreed);
+    }
     if (policy.decision === 'ask') {
       const approvalRequest: DirectApiApprovalRequest = {
         requestId: `approval_${randomUUID()}`,
@@ -3710,6 +3761,17 @@ async function executeToolCalls(
           kaiNotice: answer === 'wrap-up' ? verdict.notice : `${verdict.notice} Carrying on because you asked: try a different approach.`,
         };
       }
+    }
+    // Said to the person and to the model: a check that disappears should never do so quietly.
+    const weaker = toolRuntime.outputLimit && execution.changedFile?.diff
+      ? weakerTestNotes(execution.changedFile.path, execution.changedFile.diff)
+      : [];
+    if (weaker.length > 0) {
+      emit(noticeEvent(request, `${WEAKER_TEST_NOTICE} ${weaker.join(' ')}`.slice(0, 1_500)));
+      execution.output = {
+        ...(asRecord(execution.output) ?? { result: execution.output }),
+        kaiNotice: `This change removed, changed or skipped a check: ${weaker.join(' ')} Keep it only if the app's real behaviour requires it, and say why in your answer. Otherwise restore it.`.slice(0, 1_500),
+      };
     }
     emit(toolCallEvent(request, name, execution.ok ? 'completed' : 'failed', argumentsValue, execution.output, callId));
     if (execution.changedFile) {

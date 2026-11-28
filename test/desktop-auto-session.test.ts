@@ -35,6 +35,7 @@ function conversation(id: string, title = 'A task'): ConversationRecord {
 interface Harness {
   session: DesktopAutoSession;
   prompts: string[];
+  requests: AgentRunRequest[];
   executions: Array<'cli' | 'api' | undefined>;
   announced: AutoStatus[];
   opened: string[];
@@ -60,6 +61,7 @@ function harness(options: {
   coverage?: string | null;
 } = {}): Harness {
   const prompts: string[] = [];
+  const requests: AgentRunRequest[] = [];
   const executions: Array<'cli' | 'api' | undefined> = [];
   const announced: AutoStatus[] = [];
   const opened: string[] = [];
@@ -81,6 +83,7 @@ function harness(options: {
     },
     runAgent: async (request) => {
       agentCalls += 1;
+      requests.push(request);
       prompts.push(request.prompt);
       executions.push(request.execution);
       const outcome = options.agent?.(agentCalls, request) ?? {};
@@ -115,7 +118,7 @@ function harness(options: {
   const windows = memoryWindows();
   return {
     session: new DesktopAutoSession(ports, windows),
-    prompts, executions, announced, opened, openedTabs, saved, windows, ports,
+    prompts, requests, executions, announced, opened, openedTabs, saved, windows, ports,
     reviewCalls: () => reviewCalls,
   };
 }
@@ -180,6 +183,14 @@ describe('desktop auto session', () => {
     expect(h.prompts).toHaveLength(1);
   });
 
+  it('carries a task scope to the Auto run request', async () => {
+    const h = harness();
+    await start(h, { taskScope: { allowedFiles: ['src/parser.ts'], checkCommand: 'npm test -- parser' } });
+    await settled(h);
+    expect(h.requests[0].taskScope).toEqual({ allowedFiles: ['src/parser.ts'], checkCommand: 'npm test -- parser' });
+    expect(h.session.status(CONVERSATION)?.log.some((entry) => entry.text.includes('Task file scope: src/parser.ts'))).toBe(true);
+  });
+
   it('runs without a check command, and finishes when the agent has nothing left on its plan', async () => {
     // Nothing to confirm with is a way to run, not a reason to refuse: the agent's own account is then the finish.
     const h = harness({ suggestCheck: null });
@@ -206,6 +217,7 @@ describe('desktop auto session', () => {
     // The continuation hands the model its own outstanding item back rather than restating the task.
     expect(h.prompts[1]).toContain('Wire the parser');
     expect(h.prompts[1]).toContain('outstanding');
+    expect(h.requests[1].displaySource).toBe('kai');
     // The check confirms the finish rather than causing it: it ran once, after the plan was done.
     expect(checks).toBe(1);
   });
@@ -505,5 +517,86 @@ describe('desktop auto session', () => {
     // Uncapped by default: a productive run is not cut off by a round number, so the panel has no fraction to draw.
     expect(final).toMatchObject({ conversationId: CONVERSATION, projectId: 'p1', maxTurns: 0, activeProvider: 'cli' });
     expect(final.startedAt).not.toBeNull();
+  });
+});
+
+describe('auto mode proof of done and recovery', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('confirms with the task’s own check before the one in the settings', async () => {
+    const h = harness();
+    await start(h, { checkCommand: 'npm test', taskScope: { allowedFiles: [], checkCommand: 'npm test -- parser' } });
+    const final = await settled(h);
+    expect(final.checkCommand).toBe('npm test -- parser');
+    expect(final.message).toContain('`npm test -- parser` passed');
+  });
+
+  it('says a run with nothing to confirm it is not verified', async () => {
+    const h = harness({ suggestCheck: null });
+    await start(h, { checkCommand: '' });
+    expect((await settled(h)).message).toContain('Finished, not verified');
+  });
+
+  it('tries once more with a clean context on your own models, then sets the task aside', async () => {
+    const h = harness({ check: () => false });
+    h.ports.ownHardware = async () => true;
+    await start(h, { execution: 'api' });
+    const parked = await settled(h);
+    expect(parked.phase).toBe('waiting-for-you');
+    expect(parked.waitDetail).toContain('Set aside');
+    const clean = h.requests.filter((request) => request.cleanContext);
+    expect(clean).toHaveLength(1);
+    // The turn that cannot see the earlier ones is told the task, the reason and the check again.
+    expect(clean[0].prompt).toContain('Make the failing test pass.');
+    expect(clean[0].prompt).toContain('the check kept failing');
+    expect(clean[0].prompt).toContain('`npm test` passes');
+    await h.session.stop(CONVERSATION);
+  });
+
+  it('does not spend a second attempt on a paid model', async () => {
+    const h = harness({ check: () => false });
+    await start(h);
+    const parked = await settled(h);
+    expect(parked.phase).toBe('waiting-for-you');
+    expect(parked.waitDetail).not.toContain('Set aside');
+    expect(h.requests.some((request) => request.cleanContext)).toBe(false);
+    await h.session.stop(CONVERSATION);
+  });
+
+  const weakened = () => ({
+    conversation: {
+      events: [{ id: 'n1', type: 'notice', timestamp: new Date().toISOString(), message: 'KAI noticed a test change to check: src/a.test.js: fewer assertions.' }],
+    } as never,
+  });
+
+  it('does not call a run done when a test was weakened until the person has looked', async () => {
+    const h = harness({ agent: weakened });
+    await start(h);
+    const parked = await settled(h);
+    expect(parked.phase).toBe('waiting-for-you');
+    expect(parked.waitDetail).toContain('src/a.test.js');
+    h.session.resume(CONVERSATION);
+    const final = await settled(h);
+    expect(final.phase).toBe('finished');
+    expect(h.prompts).toHaveLength(1);
+  });
+
+  it('carries on with what the person says about a weakened test, and does not ask about it twice', async () => {
+    const h = harness({ agent: weakened });
+    await start(h);
+    await settled(h);
+    await start(h, { prompt: 'Put the assertion back.' });
+    const final = await settled(h);
+    expect(final.phase).toBe('finished');
+    expect(h.prompts[1]).toBe('Put the assertion back.');
+  });
+
+  it('names changes made outside the task’s file list, leaving out what was already changed', async () => {
+    let looks = 0;
+    const h = harness({ changedFiles: () => (looks++ === 0 ? ['notes.md'] : ['notes.md', 'src/parser.ts', 'src/other.ts']) });
+    await start(h, { taskScope: { allowedFiles: ['src/parser.ts'], checkCommand: 'npm test' } });
+    const final = await settled(h);
+    expect(final.log.find((entry) => entry.text.startsWith('Changed outside'))?.text).toMatch(/: src\/other\.ts$/);
   });
 });

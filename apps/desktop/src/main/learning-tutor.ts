@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { jsonrepair } from 'jsonrepair';
 import {
   directProviderPreset,
+  localFirstHelperConnection,
   isLocalProvider,
   LOCAL_PROVIDER_PLACEHOLDER_KEY,
   learningExplainBackGradeSchema,
@@ -291,7 +292,7 @@ export class DesktopLearningTutor {
 
   async readiness(): Promise<LearningReadiness> {
     const settings = await this.settings.load();
-    const learningTutor = settings.learningTutor;
+    const learningTutor = localFirstHelperConnection(settings, 'learn');
     const preset = directProviderPreset(learningTutor.provider);
     const supported = true;
     const credentialStored = Boolean(await this.credentials.has?.(learningTutor.credentialId));
@@ -327,7 +328,7 @@ export class DesktopLearningTutor {
   /** Interactive KAI product help, using the user's separate Learning Tutor connection. */
   async answerKaiGuideDetailed(question: string, conversationContext = ''): Promise<{ response: SetupGuideAnswer; usage: LearningProviderUsage }> {
     const settings = await this.settings.load();
-    const provider = await this.connectionConfiguration(settings.learningTutor, { feature: 'KAI Guide', card: 'Learning Tutor' });
+    const provider = await this.connectionConfiguration(localFirstHelperConnection(settings, 'learn'), { feature: 'KAI Guide', card: 'Learning Tutor' });
     const system = [
       'You are KAI Guide, a patient in-app tutor who teaches people how to use the KAI local desktop coding workbench.',
       'Answer questions about KAI clearly for a beginner. Keep the answer focused, explain unfamiliar terms, and give concrete navigation or setup instructions.',
@@ -476,7 +477,7 @@ export class DesktopLearningTutor {
 
   private async providerConfiguration(): Promise<LearningProviderConfiguration> {
     const settings = await this.settings.load();
-    return this.connectionConfiguration(settings.learningTutor, { feature: 'Learning Mode', card: 'Learning Tutor' });
+    return this.connectionConfiguration(localFirstHelperConnection(settings, 'learn'), { feature: 'Learning Mode', card: 'Learning Tutor' });
   }
 
   private async connectionConfiguration(connection: ProviderConnection, names: { feature: string; card: string }): Promise<LearningProviderConfiguration> {

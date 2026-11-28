@@ -3,6 +3,7 @@ import {
   appSettingsV1Schema,
   cognitive1McpTools,
   conversationRecordV1Schema,
+  conversationTurnSchema,
   createDefaultSettings,
   DIRECT_PROVIDER_ORDER,
   directProviderPreset,
@@ -27,6 +28,7 @@ describe('desktop contracts', () => {
     expect(settings.theme).toBe('code');
     expect(settings.directApi).toMatchObject({ enabled: true, provider: 'openai', model: 'gpt-6-astra' });
     expect(settings.learningTutor).toMatchObject({ enabled: true, provider: 'openai', model: 'gpt-6-astra' });
+    expect(settings.localFirst).toBe(true);
     expect(settings.editor).toEqual({
       autoSave: true,
       autoSaveDelayMs: 1_000,
@@ -172,7 +174,14 @@ describe('desktop contracts', () => {
       baseUrl: 'https://openrouter.ai/api/v1',
       credentialId: 'provider.openrouter',
     })).toMatchObject({ provider: 'openrouter' });
+    expect(parseIpcInput('providers:probe-model', {
+      provider: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1', credentialId: 'provider.lmstudio', model: 'qwen3-coder',
+    })).toEqual({ provider: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1', credentialId: 'provider.lmstudio', model: 'qwen3-coder' });
+    expect(() => parseIpcInput('providers:probe-model', { provider: 'lmstudio', baseUrl: 'not a URL', credentialId: 'x', model: '' })).toThrow();
     expect(parseIpcInput('settings:update', { theme: 'light' })).toEqual({ theme: 'light' });
+    expect(parseIpcInput('settings:update', { localFirst: true })).toEqual({ localFirst: true });
+    expect(parseIpcInput('settings:update', { localFirstHelperChoices: ['learningTutor'] })).toEqual({ localFirstHelperChoices: ['learningTutor'] });
+    expect(() => parseIpcInput('settings:update', { localFirstHelperChoices: ['unknown'] })).toThrow();
     expect(parseIpcInput('settings:update', { gatewayOwnHardware: true })).toEqual({ gatewayOwnHardware: true });
     expect(parseIpcInput('settings:update', { gatewayAwayUrl: 'https://relay.example/v1', gatewayCredentialId: 'provider.gateway' })).toEqual({ gatewayAwayUrl: 'https://relay.example/v1', gatewayCredentialId: 'provider.gateway' });
     expect(parseIpcInput('settings:update', { gatewayHomeUrl: 'http://192.168.68.52:8000/v1' })).toEqual({ gatewayHomeUrl: 'http://192.168.68.52:8000/v1' });
@@ -227,7 +236,20 @@ describe('desktop contracts', () => {
       execution: 'api',
       route: 'direct',
       autonomy: 'ask',
-    })).toMatchObject({ execution: 'api' });
+      displaySource: 'kai',
+      taskScope: { allowedFiles: ['src/parser.ts'], checkCommand: 'npm test -- parser' },
+    })).toMatchObject({ execution: 'api', displaySource: 'kai', taskScope: { allowedFiles: ['src/parser.ts'] } });
+    expect(() => parseIpcInput('agents:run', {
+      conversationId: 'conv-1', prompt: 'Inspect', agent: 'codex', route: 'direct', autonomy: 'ask',
+      taskScope: { allowedFiles: ['../outside.ts'], checkCommand: null },
+    })).toThrow();
+    expect(parseIpcInput('auto:start', {
+      projectId: 'project-1', prompt: 'Inspect', agent: 'codex', route: 'direct', autonomy: 'ask',
+      taskScope: { allowedFiles: ['src/parser.ts'], checkCommand: 'npm test -- parser' },
+    })).toMatchObject({ taskScope: { allowedFiles: ['src/parser.ts'], checkCommand: 'npm test -- parser' } });
+    expect(conversationTurnSchema.parse({
+      id: 'turn-kai', role: 'user', text: 'Continue the plan.', createdAt: new Date().toISOString(), displaySource: 'kai',
+    })).toMatchObject({ role: 'user', displaySource: 'kai' });
     expect(parseIpcInput('conversations:compact', { conversationId: 'conv-1' })).toEqual({
       conversationId: 'conv-1',
     });
@@ -451,11 +473,15 @@ describe('desktop contracts', () => {
       baseUrl: 'https://api.deepseek.com',
       credentialId: 'provider.deepseek',
     });
+    expect(migrated.localFirst).toBe(false);
+    expect(migrated.localFirstHelperChoices).toContain('learningTutor');
 
     const completeLegacy = { ...createDefaultSettings(), directApi: migrated.directApi } as Record<string, unknown>;
     delete completeLegacy.learningTutor;
+    delete completeLegacy.localFirstHelperChoices;
     expect(appSettingsV1Schema.safeParse(completeLegacy).success).toBe(false);
     expect(migrateSettings(completeLegacy).learningTutor).toEqual(migrated.learningTutor);
+    expect(migrateSettings(completeLegacy).localFirstHelperChoices).toContain('promptGuide');
   });
 
   it('normalizes legacy stdio MCP settings and accepts remote HTTP MCP settings', () => {

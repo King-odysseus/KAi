@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { app, BrowserWindow, dialog, protocol, screen, session, shell } from 'electron';
 import { MOCKUP_CSP, MOCKUP_SCHEME, serveMockup } from './mockup-server';
-import { DIRECT_PROVIDER_ORDER, cliApiKeyCredentialId, KAI_TERMINAL_CREDENTIAL_ID, KAI_WINDOW_CREDENTIAL_ID, OPENPENCIL_CREDENTIAL_ID, OPENPENCIL_ENDPOINT, OPENPENCIL_MCP_SERVER_ID, PLAYWRIGHT_MCP_SERVER_ID, directProviderPreset, isLocalProvider, migrateDeepSeekModel, type AgentRunRequest, type ConversationOrigin, type ConversationRecord, type PersistedEvent, type PlaywrightViewportStatus, type RemoteWindowSummary } from '@kai/contracts';
+import { resolveApiConnection, withGatewayProfile } from './api-connection';
+import { DIRECT_PROVIDER_ORDER, cliApiKeyCredentialId, KAI_TERMINAL_CREDENTIAL_ID, KAI_WINDOW_CREDENTIAL_ID, OPENPENCIL_CREDENTIAL_ID, OPENPENCIL_ENDPOINT, OPENPENCIL_MCP_SERVER_ID, PLAYWRIGHT_MCP_SERVER_ID, directProviderPreset, isLocalProvider, migrateDeepSeekModel, type AgentRunRequest, type ConversationOrigin, type ConversationRecord, type PersistedEvent, type PlaywrightViewportStatus, type RemoteWindowSummary, architectSplitActive, modelHostOf } from '@kai/contracts';
 import { ConversationStore, NodeFileSystem, RedactedLogger, SettingsService } from '@kai/runtime';
 import { Cognitive1Client } from './cognitive1-client';
 import { cliApiKeyEnvironment, cliProxyEnvironment, DesktopAgentRuntime } from './agent-runtime';
@@ -1084,6 +1085,7 @@ async function startApplication(): Promise<void> {
   /** What each crew was last notified about, so one question or finish raises one notification, not one per save. */
   const crewNotified = new Map<string, string>();
   crewRunner = new DesktopCrewRunner({
+    settings: () => settings.load(),
     design: {
       status: crewDesignStatus,
       ensureRunning: () => ipcContext!.studio.openPencilEnsure(),
@@ -1594,6 +1596,7 @@ async function startApplication(): Promise<void> {
     await conversations.save({ ...conversation, activeAgent: composer.agent, execution: composer.execution, route: composer.route, autonomy: composer.autonomy });
   };
   const architectPorts = {
+    settings: () => settings.load(),
     runAgent: (request: AgentRunRequest, ownerWindowId: number) => runConversationAgent(ipcContext!, request, ownerWindowId),
     cancelAgent: (conversationId: string) => cancelConversationRun(ipcContext!, conversationId),
     // The brief's check command, once it has passed the safe-command test. Recorded like any other verification run.
@@ -1679,6 +1682,14 @@ async function startApplication(): Promise<void> {
   };
 
   auto = new DesktopAutoSession({
+    settings: () => settings.load(),
+    ownHardware: async (input) => {
+      if (input.execution !== 'api' || input.route === 'proxy') return false;
+      const current = await settings.load();
+      const chosen = architectSplitActive(input.architect) ? input.architect.implementer.api : undefined;
+      const connection = chosen ? resolveApiConnection(current.directApi, withGatewayProfile(current, chosen)) : current.directApi;
+      return isLocalProvider(connection.provider) || modelHostOf(connection, current) === 'own-hardware';
+    },
     writeSteps: async (projectId, conversationId, brief, task) => writeStepFile(await projectRootFor(projectId), conversationId, brief, task),
     tickStep: async (projectId, conversationId, index) => tickStepInFile(await projectRootFor(projectId), conversationId, index),
     stepNotes: async (projectId, conversationId) => readStepNotes(await projectRootFor(projectId), conversationId),

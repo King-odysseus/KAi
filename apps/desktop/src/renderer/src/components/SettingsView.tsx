@@ -11,8 +11,8 @@ import { ProjectAutomation } from './AutomationSettings';
 import { SaveToBrainDialog } from './SaveToBrain';
 import { changedGroups, SETTINGS_GROUP_NAMES, updateForGroups, type SettingsGroup } from './settings-groups';
 import { ThemeColors } from './ThemeColors';
-import { ACCESS_LEVELS, capabilityBundleSchema, CLI_MODEL_SUGGESTIONS, cliApiKeyCredentialId, DIRECT_PROVIDER_ORDER, EXPERIENCE_PROFILES, experienceProfile, KAI_TERMINAL_MCP_SERVER_ID, KAI_WINDOW_MCP_SERVER_ID, OPENPENCIL_MCP_SERVER_ID, PLAYWRIGHT_MCP_SERVER_ID, WORK_LEVELS, WORK_LEVEL_LABEL, THEME_MODES, WEB_SEARCH_SOURCES, WEB_SEARCH_SOURCE_LABEL, directProviderPreset, isLocalProvider, localProviderGuide, nativeSearchProvider, pickLocalModel, searchCredentialId, gatewayContextFor } from '@kai/contracts';
-import type { AgentConfigImportPreview, AppSettings, ConnectorCatalogEntry, MemoryImprovementSuggestion, ProjectAutomation as ProjectAutomationSettings, ConfigBackup, CredentialStatus, DataLocation, LogEntry, ProviderModelCatalog, ServiceState, SettingsUpdate, WebSearchTestResult } from '@kai/contracts';
+import { ACCESS_LEVELS, capabilityBundleSchema, CLI_MODEL_SUGGESTIONS, cliApiKeyCredentialId, DIRECT_PROVIDER_ORDER, EXPERIENCE_PROFILES, experienceProfile, KAI_TERMINAL_MCP_SERVER_ID, KAI_WINDOW_MCP_SERVER_ID, OPENPENCIL_MCP_SERVER_ID, PLAYWRIGHT_MCP_SERVER_ID, WORK_LEVELS, WORK_LEVEL_LABEL, THEME_MODES, WEB_SEARCH_SOURCES, WEB_SEARCH_SOURCE_LABEL, directProviderPreset, isLocalProvider, localProviderGuide, nativeSearchProvider, pickLocalModel, searchCredentialId, gatewayContextFor, modelProbeGate } from '@kai/contracts';
+import type { AgentConfigImportPreview, AppSettings, ConnectorCatalogEntry, MemoryImprovementSuggestion, ProjectAutomation as ProjectAutomationSettings, ConfigBackup, CredentialStatus, DataLocation, LogEntry, ModelProbeInput, ModelProbeResult, ProviderModelCatalog, ServiceState, SettingsUpdate, WebSearchTestResult } from '@kai/contracts';
 import { confirmDialog } from './AppDialog';
 import { ModelField } from './ModelField';
 import { ShortcutEditor } from './ShortcutSheet';
@@ -70,7 +70,7 @@ const SERVICE_STATES: Record<ServiceState['status'], string> = {
   not_configured: 'Off',
 };
 
-export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, projectAutomation, onSaveProjectAutomation, settings, credentialStatus, dataLocations, logs, busy, services, onSave, onImportBrain, onSaveCredential, onClearCredential, onListProviderModels, onListBackups, onCreateBackup, onRestoreBackup, onDeleteBackup, onControlService, destination }: { activeProject: { id: string; name: string } | null; projectTeam: AppSettings['agentTeam'] | null; onSaveProjectTeam: (team: AppSettings['agentTeam'] | null) => Promise<boolean>; projectAutomation: ProjectAutomationSettings | null; onSaveProjectAutomation: (automation: ProjectAutomationSettings | null) => Promise<boolean>; settings: AppSettings; credentialStatus: CredentialStatus; dataLocations: DataLocation[]; logs: LogEntry[]; busy: boolean; services: ServiceState[]; onSave: (update: SettingsUpdate) => Promise<boolean>; onImportBrain: () => void; onSaveCredential: (id: string, value: string) => Promise<boolean>; onClearCredential: (id: string) => Promise<boolean>; onListProviderModels: (request: { provider: AppSettings['directApi']['provider']; baseUrl: string; credentialId: string }) => Promise<ProviderModelCatalog>; onListBackups: () => Promise<ConfigBackup[]>; onCreateBackup: (name?: string) => Promise<ConfigBackup>; onRestoreBackup: (id: string) => Promise<void>; onDeleteBackup: (id: string) => Promise<void>; onControlService: (kind: 'cognitive1' | 'universalProxy', action: 'start' | 'restart') => void; destination?: { category: SettingsCategoryId; nonce: number } | null }): ReactNode {
+export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, projectAutomation, onSaveProjectAutomation, settings, credentialStatus, dataLocations, logs, busy, services, onSave, onImportBrain, onSaveCredential, onClearCredential, onListProviderModels, onProbeModel, onListBackups, onCreateBackup, onRestoreBackup, onDeleteBackup, onControlService, destination }: { activeProject: { id: string; name: string } | null; projectTeam: AppSettings['agentTeam'] | null; onSaveProjectTeam: (team: AppSettings['agentTeam'] | null) => Promise<boolean>; projectAutomation: ProjectAutomationSettings | null; onSaveProjectAutomation: (automation: ProjectAutomationSettings | null) => Promise<boolean>; settings: AppSettings; credentialStatus: CredentialStatus; dataLocations: DataLocation[]; logs: LogEntry[]; busy: boolean; services: ServiceState[]; onSave: (update: SettingsUpdate) => Promise<boolean>; onImportBrain: () => void; onSaveCredential: (id: string, value: string) => Promise<boolean>; onClearCredential: (id: string) => Promise<boolean>; onListProviderModels: (request: { provider: AppSettings['directApi']['provider']; baseUrl: string; credentialId: string }) => Promise<ProviderModelCatalog>; onProbeModel: (request: ModelProbeInput) => Promise<ModelProbeResult>; onListBackups: () => Promise<ConfigBackup[]>; onCreateBackup: (name?: string) => Promise<ConfigBackup>; onRestoreBackup: (id: string) => Promise<void>; onDeleteBackup: (id: string) => Promise<void>; onControlService: (kind: 'cognitive1' | 'universalProxy', action: 'start' | 'restart') => void; destination?: { category: SettingsCategoryId; nonce: number } | null }): ReactNode {
   const [draft, setDraft] = useState(settings);
   const [credentialId, setCredentialId] = useState('provider.openai');
   const [credentialValue, setCredentialValue] = useState('');
@@ -84,6 +84,8 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
   const [providerModels, setProviderModels] = useState<Record<ProviderScope, ProviderModelCatalog | null>>({ direct: null, learning: null, guide: null });
   const [refreshingModels, setRefreshingModels] = useState<ProviderScope | null>(null);
   const [modelFeedback, setModelFeedback] = useState<Record<ProviderScope, SettingsFeedback | null>>({ direct: null, learning: null, guide: null });
+  const [modelProbeResults, setModelProbeResults] = useState<Record<ProviderScope, ModelProbeResult | null>>({ direct: null, learning: null, guide: null });
+  const [modelProbeBusy, setModelProbeBusy] = useState<ProviderScope | null>(null);
   const [credentialFeedback, setCredentialFeedback] = useState<Record<FeedbackScope, SettingsFeedback | null>>({ direct: null, learning: null, guide: null, generic: null, overwatch: null, search: null, cli: null });
   const [backups, setBackups] = useState<ConfigBackup[]>([]);
   const [backupName, setBackupName] = useState('');
@@ -259,6 +261,18 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
   const setCliApiKey = (agent: AppSettings['defaultAgent'], use: boolean): void => {
     setDraft((current) => ({ ...current, cliApiKeys: { ...current.cliApiKeys, [agent]: use } }));
   };
+
+  async function runModelProbe(scope: ProviderScope): Promise<void> {
+    const connection = scope === 'direct' ? draft.directApi : scope === 'learning' ? draft.learningTutor : draft.promptGuide;
+    setModelProbeBusy(scope);
+    setModelProbeResults((current) => ({ ...current, [scope]: null }));
+    try {
+      const result = await onProbeModel({ provider: connection.provider, baseUrl: connection.baseUrl, credentialId: connection.credentialId, model: connection.model });
+      setModelProbeResults((current) => ({ ...current, [scope]: result }));
+    } catch (error) {
+      setCardFeedback((current) => ({ ...current, [`probe-${scope}`]: { kind: 'error', message: messageOf(error) } }));
+    } finally { setModelProbeBusy(null); }
+  }
   const setTierModel = (agent: AppSettings['defaultAgent'], level: (typeof WORK_LEVELS)[number], value: string): void => {
     setDraft((current) => {
       const tier = { ...current.autoModel.tiers[agent] };
@@ -597,14 +611,14 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
   }
 
   /** The Save button for one card. It stays disabled until that card actually changes something. */
-  function cardSave(feedbackKey: string, label: string, groups: readonly SettingsGroup[]): ReactNode {
+  function cardSave(feedbackKey: string, label: string, groups: readonly SettingsGroup[], roleGateFailed = false): ReactNode {
     const pending = cardFeedback[feedbackKey]?.kind === 'pending';
     return (
       <>
         <UiButton
           type="button"
           className={`primary-button align-end card-save ${isDirty(groups) ? 'dirty' : ''}`}
-          disabled={busy || !isDirty(groups) || pending || (groups.includes('shortcuts') && shortcutConflictList.length > 0)}
+          disabled={busy || !isDirty(groups) || pending || roleGateFailed || (groups.includes('shortcuts') && shortcutConflictList.length > 0)}
           onClick={() => void saveGroups(groups, feedbackKey)}
         >
           <Check size={16} />
@@ -722,6 +736,10 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
               );
             })}
             <FeedbackMessage feedback={credentialFeedback.cli} />
+          </div>
+          <div className="settings-subsection">
+            <div className="settings-subsection-title"><span>Local-first routing</span></div>
+            <NotificationToggle label="Prefer my owned gateway for unset local-first roles" hint="Workspace, Lead, Studio, Learn, and Crew use the shared route policy when enabled. Saved provider and model choices stay in control. Configure and enable your owned gateway in Direct API settings." checked={draft.localFirst} onChange={(localFirst) => setDraft({ ...draft, localFirst })} />
           </div>
           <div className="settings-subsection">
             <div className="settings-subsection-title"><span>Auto model</span></div>
@@ -954,7 +972,7 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
           credentialStored={credentialStatus.ids.includes(draft.learningTutor.credentialId)}
           credentialFeedback={credentialFeedback.learning}
           busy={busy}
-          saveSlot={cardSave('learningTutor', 'Save Learning Tutor settings', ['learningTutor'])}
+          saveSlot={cardSave('learningTutor', 'Save Learning Tutor settings', ['learningTutor'], modelProbeResults.learning?.model === draft.learningTutor.model && !modelProbeGate(modelProbeResults.learning, ['structured-output']).allowed)}
           onEnabledChange={(enabled) => setDraft({ ...draft, learningTutor: { ...draft.learningTutor, enabled } })}
           onProviderChange={(provider) => updateLearningProvider(provider)}
           onModelChange={(model) => setDraft({ ...draft, learningTutor: { ...draft.learningTutor, model } })}
@@ -965,6 +983,10 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
           onSaveKey={() => void saveProviderKey('learning')}
           onClearKey={() => void clearProviderCredential('learning')}
           vaultAvailable={credentialStatus.available}
+          onProbeModel={() => void runModelProbe('learning')}
+          probeResult={modelProbeResults.learning}
+          probing={modelProbeBusy === 'learning'}
+          probeError={cardFeedback['probe-learning'] ?? null}
         />
 
         <AgentConfigImportCard />
@@ -988,7 +1010,7 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
           credentialStored={credentialStatus.ids.includes(draft.promptGuide.credentialId)}
           credentialFeedback={credentialFeedback.guide}
           busy={busy}
-          saveSlot={cardSave('promptGuide', 'Save Prompt Guide settings', ['promptGuide'])}
+          saveSlot={cardSave('promptGuide', 'Save Prompt Guide settings', ['promptGuide'], modelProbeResults.guide?.model === draft.promptGuide.model && !modelProbeGate(modelProbeResults.guide, ['structured-output']).allowed)}
           onEnabledChange={(enabled) => setDraft({ ...draft, promptGuide: { ...draft.promptGuide, enabled } })}
           onProviderChange={(provider) => updateLearningProvider(provider, 'guide')}
           onModelChange={(model) => setDraft({ ...draft, promptGuide: { ...draft.promptGuide, model } })}
@@ -999,6 +1021,10 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
           onSaveKey={() => void saveProviderKey('guide')}
           onClearKey={() => void clearProviderCredential('guide')}
           vaultAvailable={credentialStatus.available}
+          onProbeModel={() => void runModelProbe('guide')}
+          probeResult={modelProbeResults.guide}
+          probing={modelProbeBusy === 'guide'}
+          probeError={cardFeedback['probe-guide'] ?? null}
         />
 
         <ProviderConnectionSection
@@ -1020,7 +1046,7 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
           credentialStored={credentialStatus.ids.includes(draft.directApi.credentialId)}
           credentialFeedback={credentialFeedback.direct}
           busy={busy}
-          saveSlot={cardSave('directApi', 'Save Direct API settings', ['directApi'])}
+          saveSlot={cardSave('directApi', 'Save Direct API settings', ['directApi'], modelProbeResults.direct?.model === draft.directApi.model && !modelProbeGate(modelProbeResults.direct, ['tools']).allowed)}
           onEnabledChange={(enabled) => setDraft({ ...draft, directApi: { ...draft.directApi, enabled } })}
           onProviderChange={(provider) => updateDirectProvider(provider)}
           onModelChange={(model) => setDraft({ ...draft, directApi: { ...draft.directApi, model } })}
@@ -1031,6 +1057,10 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
           onSaveKey={() => void saveProviderKey('direct')}
           onClearKey={() => void clearProviderCredential('direct')}
           vaultAvailable={credentialStatus.available}
+          onProbeModel={() => void runModelProbe('direct')}
+          probeResult={modelProbeResults.direct}
+          probing={modelProbeBusy === 'direct'}
+          probeError={cardFeedback['probe-direct'] ?? null}
         />
 
         <section className="settings-section span-two" aria-label="Model context windows">
@@ -1624,6 +1654,10 @@ function ProviderConnectionSection({
   onRefreshModels,
   onSaveKey,
   onClearKey,
+  onProbeModel,
+  probeResult,
+  probing,
+  probeError,
 }: {
   title: string;
   icon: ReactNode;
@@ -1654,9 +1688,19 @@ function ProviderConnectionSection({
   onRefreshModels: () => void;
   onSaveKey: () => void;
   onClearKey: () => void;
+  onProbeModel: () => void;
+  probeResult: ModelProbeResult | null;
+  probing: boolean;
+  probeError: SettingsFeedback | null;
 }): ReactNode {
   const preset = directProviderPreset(provider);
   const local = isLocalProvider(provider);
+  const probeSupported = local || provider === 'openai-compatible';
+  const capabilityGate = probeResult ? {
+    tools: modelProbeGate(probeResult, ['tools']),
+    structured: modelProbeGate(probeResult, ['structured-output']),
+    images: modelProbeGate(probeResult, ['images']),
+  } : null;
   return (
     <section className="settings-section">
       <div className="section-title">{icon}<span>{title}</span></div>
@@ -1668,6 +1712,18 @@ function ProviderConnectionSection({
         <TextField label="Base URL" value={baseUrl} onChange={onBaseUrlChange} />
         <TextField label="Credential ID" value={credentialId} onChange={onCredentialIdChange} />
       </div>
+      {probeSupported && <div className="button-row align-start">
+        <UiButton type="button" className="secondary-button" disabled={busy || probing || !model.trim()} onClick={onProbeModel}>
+          <Play size={14} />
+          <span>{probing ? 'Testing model capabilities' : `Test ${model || 'model'}`}</span>
+        </UiButton>
+        {probeResult && <span className="settings-note">20k timing prompt: {probeResult.checks.timing.passed ? `${(probeResult.checks.timing.durationMs ?? 0).toLocaleString()} ms` : probeResult.checks.timing.reason}</span>}
+      </div>}
+      {probeError && <FeedbackMessage feedback={probeError} />}
+      {probeResult && capabilityGate && <div className="settings-note" role="status">
+        <p>Capability gates · {capabilityGate.tools.allowed ? 'Tools ready' : `Tools unavailable: ${capabilityGate.tools.reason}`} · {capabilityGate.structured.allowed ? 'Structured output ready' : `Structured output unavailable: ${capabilityGate.structured.reason}`} · {capabilityGate.images.allowed ? 'Images ready' : `Images unavailable: ${capabilityGate.images.reason}`}</p>
+        <p>Probe checks: tool call {probeResult.checks.toolCall.passed ? 'passed' : `failed — ${probeResult.checks.toolCall.reason}`} · follow-up {probeResult.checks.toolFollowUp.passed ? 'passed' : `failed — ${probeResult.checks.toolFollowUp.reason}`} · JSON schema {probeResult.checks.jsonSchema.passed ? 'passed' : `failed — ${probeResult.checks.jsonSchema.reason}`} · image {probeResult.checks.image.passed ? 'passed' : `failed — ${probeResult.checks.image.reason}`}</p>
+      </div>}
       <div className="button-row align-start">
         <UiButton type="button" className="secondary-button" disabled={busy || refreshingModels} onClick={onRefreshModels}>
           <RefreshCw size={15} className={refreshingModels ? 'spin' : undefined} />

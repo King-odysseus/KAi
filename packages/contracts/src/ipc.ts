@@ -4,6 +4,7 @@ import { leadEditInputSchema, leadEditDecisionSchema } from './lead-edits';
 import { composerQueueAddInputSchema, composerQueueClaimInputSchema, composerQueueConversationInputSchema, composerQueueHoldInputSchema, composerQueueSchema, composerQueueUpdateInputSchema, type ComposerQueue, type QueuedPrompt } from './composer-queue';
 import { promptPresetDeleteInputSchema, promptPresetSaveInputSchema, type PromptPresetList } from './prompt-presets';
 import { autoModelSettingsSchema } from './model-tiers';
+import { modelProbeInputSchema, modelProbeResultSchema, type ModelProbeInput, type ModelProbeResult } from './model-probe';
 import {
   interviewAnswerInputSchema,
   interviewCorrectionInputSchema,
@@ -492,6 +493,7 @@ export const ipcChannels = [
   'settings:get',
   'settings:update',
   'providers:list-models',
+  'providers:probe-model',
   'web-search:test',
   'catalog:list',
   'catalog:install',
@@ -872,6 +874,8 @@ export const ipcInputSchemas = {
       logRetentionEntries: z.number().int().min(100).max(100_000).optional(),
       diagnosticsEnabled: z.boolean().optional(),
       gatewayOwnHardware: z.boolean().optional(),
+      localFirst: z.boolean().optional(),
+      localFirstHelperChoices: z.array(z.enum(['learningTutor', 'promptGuide'])).optional(),
       // The whole map is sent, so clearing a model's override removes it.
       modelContextOverride: z.record(z.string().min(1).max(300), z.number().int().positive().max(10_000_000)).optional(),
       gatewayAwayUrl: z.string().url().max(500).refine((url) => !/:1234(?:\/|$)/.test(url), 'LM Studio port 1234 is not a gateway address.').nullable().optional(),
@@ -936,6 +940,7 @@ export const ipcInputSchemas = {
       credentialId: z.string().min(1),
     })
     .strict(),
+  'providers:probe-model': modelProbeInputSchema,
   'web-search:test': z
     .object({
       source: webSearchSourceSchema,
@@ -1389,6 +1394,7 @@ export const proxyClaudeResetResponseSchema = proxyClaudeResetResultSchema;
 export const proxyClaudeSettingsResponseSchema = proxyClaudeSettingsResultSchema;
 export const proxyLiveEventResponseSchema = proxyLiveEventSchema;
 export const agentCapabilitiesResponseSchema = z.array(agentCapabilitySchema);
+export const modelProbeResponseSchema = modelProbeResultSchema;
 export const memoryImprovementSuggestionsResponseSchema = z.array(memoryImprovementSuggestionSchema);
 export const agentRunResponseSchema = agentRunResultSchema;
 export const agentCancelResponseSchema = z.boolean();
@@ -1514,6 +1520,8 @@ export interface SettingsUpdate {
   mcpServers?: AppSettings['mcpServers'];
   directApi?: Partial<AppSettings['directApi']>;
   gatewayOwnHardware?: AppSettings['gatewayOwnHardware'];
+  localFirst?: AppSettings['localFirst'];
+  localFirstHelperChoices?: AppSettings['localFirstHelperChoices'];
   gatewayAwayUrl?: AppSettings['gatewayAwayUrl'];
   gatewayCredentialId?: AppSettings['gatewayCredentialId'];
   gatewayHomeUrl?: AppSettings['gatewayHomeUrl'];
@@ -1983,6 +1991,7 @@ export interface KaiDesktopBridge {
   agentCapabilities(): Promise<IpcResponse<AgentCapability[]>>;
   directApiCapability(): Promise<IpcResponse<DirectApiCapability>>;
   listProviderModels(request: { provider: AppSettings['directApi']['provider']; baseUrl: string; credentialId: string }): Promise<IpcResponse<ProviderModelCatalog>>;
+  probeModel(request: ModelProbeInput): Promise<IpcResponse<ModelProbeResult>>;
   testWebSearch(request: { source: WebSearchSource; endpoint: string; credentialId: string }): Promise<IpcResponse<WebSearchTestResult>>;
   listConnectorCatalog(): Promise<IpcResponse<ConnectorCatalogEntry[]>>;
   installConnector(id: string): Promise<IpcResponse<McpServerSettings>>;

@@ -44,10 +44,18 @@ export function migrateSettings(input: unknown): AppSettings {
   const explicitLearningTutor = learningTutorSettingsSchema.safeParse(root.learningTutor);
   const parsedV1 = appSettingsV1Schema.safeParse(input);
   if (parsedV1.success) {
-    if (explicitLearningTutor.success) return parsedV1.data;
+    const hasChoiceHistory = Array.isArray(root.localFirstHelperChoices);
+    const migratedHelperChoices = hasChoiceHistory
+      ? parsedV1.data.localFirstHelperChoices
+      : [
+        ...(root.learningTutor || (!explicitLearningTutor.success && root.directApi) ? ['learningTutor' as const] : []),
+        ...(root.promptGuide ? ['promptGuide' as const] : []),
+      ];
+    if (explicitLearningTutor.success) return { ...parsedV1.data, localFirstHelperChoices: migratedHelperChoices };
     const directApi = directApiSettingsSchema.safeParse(root.directApi);
     return appSettingsV1Schema.parse({
       ...parsedV1.data,
+      localFirstHelperChoices: migratedHelperChoices,
       learningTutor: directApi.success
         ? { ...directApi.data, enabled: true }
         : defaults.learningTutor,
@@ -66,6 +74,14 @@ export function migrateSettings(input: unknown): AppSettings {
     defaultAgent: migrateAgent(legacy.defaultAgent),
     defaultRoute: legacy.defaultRoute === 'proxy' ? 'proxy' : 'direct',
     defaultAutonomy: migrateAutonomy(legacy.defaultAutonomy),
+    // Existing profiles keep their previous provider defaults unless the person opts in.
+    localFirst: typeof legacy.localFirst === 'boolean' ? legacy.localFirst : false,
+    localFirstHelperChoices: Array.isArray(legacy.localFirstHelperChoices)
+      ? legacy.localFirstHelperChoices
+      : [
+        ...(legacy.learningTutor || (directApi.success && !learningTutor.success) ? ['learningTutor' as const] : []),
+        ...(legacy.promptGuide ? ['promptGuide' as const] : []),
+      ],
     // Any theme this build knows, not the three it knew when this was written: the list is checked rather than
     // spelled out here, so adding a theme cannot leave a settings file from it silently reset to dark.
     theme: THEME_MODES.some((item) => item.id === legacy.theme) ? legacy.theme as z.infer<typeof themeModeSchema> : 'dark',

@@ -10,6 +10,8 @@ interface Props {
   execution: ExecutionMode;
   /** True while an Auto run is going, when none of these are what the run in flight is using. */
   running: boolean;
+  taskFiles: string;
+  onTaskFilesChange: (files: string) => void;
 }
 
 /**
@@ -23,7 +25,7 @@ interface Props {
  * It never had a launcher and still does not: the task goes in the composer and the composer's send starts the run,
  * so the same text cannot have two places to start from.
  */
-export function AutoSettings({ projectId, execution, running }: Props): ReactNode {
+export function AutoSettings({ projectId, execution, running, taskFiles, onTaskFilesChange }: Props): ReactNode {
   const [settings, setSettings] = useState<AutoSettings>(() => readAutoSettings(projectId));
   const update = (change: Partial<AutoSettings>): void => {
     setSettings((current) => {
@@ -44,6 +46,11 @@ export function AutoSettings({ projectId, execution, running }: Props): ReactNod
         <p className="studio-note">These are what the next run starts with. The one in flight is using what it started with.</p>
       ) : (
         <div className="autopilot-fields">
+          <label className="autopilot-field-wide">
+            <span>Files this task may change</span>
+            <textarea aria-label="Files this task may change" rows={3} value={taskFiles} onChange={(event) => onTaskFilesChange(event.currentTarget.value)} placeholder="One project-relative path per line" />
+            <small>Optional. Folders work too. A Direct API run asks before changing anything else; a CLI agent is not held to the list, and KAI names what it changed outside it.</small>
+          </label>
           <label>
             <span>Check command</span>
             <UiTextInput value={settings.checkCommand} onChange={(event) => update({ checkCommand: event.target.value })} placeholder="Blank: the project's test command, when it has one" />

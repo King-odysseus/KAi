@@ -16,7 +16,11 @@ import { outlineFile } from './repo-map';
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_READ_LINES = 400;
-const MAX_SEARCH_FILES = 2_000;
+/** How many files one listing looks at, and how many one search opens. Reaching either is said in the result. */
+const MAX_LIST_WALK_FILES = 30_000;
+const MAX_SEARCH_FILES = 8_000;
+/** Folders walked after everything else, so that if a limit is reached it is these that are left out. */
+const LATE_DIRECTORY = /^\.|^(?:tmp|temp)(?:[-_.]|$)/i;
 const MAX_SEARCH_RESULTS = 50;
 const MAX_LIST_RESULTS = 500;
 const MAX_WRITE_TEXT = 400_000;
@@ -42,6 +46,39 @@ const IGNORED_DIRECTORIES = new Set([
   'out',
   'release',
 ]);
+
+/** Argument names a model sends in the other style, against the ones the tools declare. */
+const ARGUMENT_ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ['startLine', 'start_line'],
+  ['endLine', 'end_line'],
+  ['oldText', 'old_text'],
+  ['newText', 'new_text'],
+  ['replaceAll', 'replace_all'],
+  ['maxResults', 'max_results'],
+  ['timeoutMs', 'timeout_ms'],
+  ['maxChars', 'max_chars'],
+];
+const LINE_ARGUMENTS = new Set(['start_line', 'end_line']);
+
+/**
+ * read_file answers with `startLine` and `endLine`, so a model asks with them, and was refused: in one run eight times
+ * running for the same file. The declared name wins when both are given, and a line number sent as text is a number.
+ */
+export function withDeclaredNames(input: unknown): unknown {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
+  const record: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+  for (const [alias, declared] of ARGUMENT_ALIASES) {
+    if (!(alias in record)) continue;
+    if (!(declared in record)) record[declared] = record[alias];
+    delete record[alias];
+  }
+  for (const key of LINE_ARGUMENTS) {
+    const value = record[key];
+    if (typeof value === 'string' && /^\s*\d+\s*$/.test(value)) record[key] = Number(value);
+  }
+  if (Array.isArray(record.edits)) record.edits = record.edits.map(withDeclaredNames);
+  return record;
+}
 
 const outlineInputSchema = z.object({ path: z.string().min(1) }).strict();
 
@@ -623,7 +660,8 @@ export class DesktopProjectToolRuntime {
     return result;
   }
 
-  private async executeTool(name: string, rawInput: unknown, signal?: AbortSignal): Promise<ProjectToolExecution> {
+  private async executeTool(name: string, sent: unknown, signal?: AbortSignal): Promise<ProjectToolExecution> {
+    const rawInput = withDeclaredNames(sent);
     try {
       if (name === 'view_image') return await this.viewImage(deleteFileInputSchema.parse(rawInput));
       if (name === 'read_file') return await this.readFile(readFileInputSchema.parse(rawInput));
@@ -790,7 +828,8 @@ export class DesktopProjectToolRuntime {
     }
     const globPattern = input.glob ? globToRegExp(input.glob) : undefined;
     const root = await this.projectRoot();
-    const candidates = stat.isDirectory() ? await this.collectTextFiles(target) : [target];
+    const walked = stat.isDirectory() ? await this.collectTextFiles(target, MAX_SEARCH_FILES) : { files: [target], stopped: false };
+    const candidates = walked.files;
     const files = globPattern
       ? candidates.filter((file) => globPattern.test(normalizeRelative(path.relative(root, file))))
       : candidates;
@@ -824,7 +863,8 @@ export class DesktopProjectToolRuntime {
       output: {
         query: input.query,
         matches,
-        truncated: matches.length >= maxResults,
+        truncated: walked.stopped || matches.length >= maxResults,
+        ...(walked.stopped ? { kaiNotice: `Only the first ${MAX_SEARCH_FILES} files were searched. Give a folder as path to search inside it.` } : {}),
       },
     };
   }
@@ -836,15 +876,19 @@ export class DesktopProjectToolRuntime {
     if (stat.size > MAX_EDIT_FILE_BYTES) throw new Error(`${input.path} is too large to edit safely.`);
     const root = await this.projectRoot();
     const opened = await readProjectFile(root, input.path);
-    const content = opened.content;
-    const occurrences = countOccurrences(content, input.old_text);
+    // Matched with one kind of line ending. A model writes plain new lines, so in a file with Windows endings no
+    // text of more than one line was ever found. The file is written back with the endings it had.
+    const content = withPlainNewlines(opened.content);
+    const oldText = withPlainNewlines(input.old_text);
+    const newText = withPlainNewlines(input.new_text);
+    const occurrences = countOccurrences(content, oldText);
     if (occurrences === 0) throw new Error(`The exact old_text was not found in ${input.path}.`);
     if (!input.replace_all && occurrences !== 1) {
       throw new Error(`The exact old_text occurs ${occurrences} times in ${input.path}; make it unique or set replace_all.`);
     }
     const next = input.replace_all
-      ? content.split(input.old_text).join(input.new_text)
-      : content.replace(input.old_text, () => input.new_text);
+      ? content.split(oldText).join(newText)
+      : content.replace(oldText, () => newText);
     await writeProjectFile(root, input.path, next, { expectedHash: opened.hash, eol: opened.eol, bom: opened.bom });
     return {
       ok: true,
@@ -890,11 +934,22 @@ export class DesktopProjectToolRuntime {
     if (!(await fs.stat(target)).isDirectory()) throw new Error(`${input.path} is not a directory.`);
     const pattern = input.pattern ? globToRegExp(input.pattern) : undefined;
     const limit = input.max_results ?? 200;
-    const all = (await this.collectTextFiles(target))
+    // A pattern that begins with folders is looked for in them, not by walking the whole project first.
+    const under = await this.patternFolder(target, root, input.pattern);
+    const walked = await this.collectTextFiles(under, MAX_LIST_WALK_FILES);
+    const all = walked.files
       .map((file) => normalizeRelative(path.relative(root, file)))
       .filter((file) => !pattern || pattern.test(file))
       .sort();
-    return { ok: true, output: { files: all.slice(0, limit), total: all.length, truncated: all.length > limit } };
+    return {
+      ok: true,
+      output: {
+        files: all.slice(0, limit),
+        total: all.length,
+        truncated: walked.stopped || all.length > limit,
+        ...(walked.stopped ? { kaiNotice: `Only the first ${MAX_LIST_WALK_FILES} files were looked at, so this list may be incomplete. Give a folder as path to search inside it.` } : {}),
+      },
+    };
   }
 
   private async multiEdit(input: z.infer<typeof multiEditInputSchema>): Promise<ProjectToolExecution> {
@@ -904,15 +959,17 @@ export class DesktopProjectToolRuntime {
     if (stat.size > MAX_EDIT_FILE_BYTES) throw new Error(`${input.path} is too large to edit safely.`);
     const root = await this.projectRoot();
     const opened = await readProjectFile(root, input.path);
-    let content = opened.content;
+    let content = withPlainNewlines(opened.content);
     let replacements = 0;
     for (const [index, edit] of input.edits.entries()) {
-      const occurrences = countOccurrences(content, edit.old_text);
+      const oldText = withPlainNewlines(edit.old_text);
+      const newText = withPlainNewlines(edit.new_text);
+      const occurrences = countOccurrences(content, oldText);
       if (occurrences === 0) throw new Error(`Edit ${index + 1}: the exact old_text was not found in ${input.path}. No edits were applied.`);
       if (!edit.replace_all && occurrences !== 1) {
         throw new Error(`Edit ${index + 1}: old_text occurs ${occurrences} times in ${input.path}; make it unique or set replace_all. No edits were applied.`);
       }
-      content = edit.replace_all ? content.split(edit.old_text).join(edit.new_text) : content.replace(edit.old_text, () => edit.new_text);
+      content = edit.replace_all ? content.split(oldText).join(newText) : content.replace(oldText, () => newText);
       replacements += edit.replace_all ? occurrences : 1;
     }
     await writeProjectFile(root, input.path, content, { expectedHash: opened.hash, eol: opened.eol, bom: opened.bom });
@@ -923,7 +980,7 @@ export class DesktopProjectToolRuntime {
         path: normalizeRelative(input.path),
         action: 'edited',
         summary: `Applied ${input.edits.length} edit(s) to ${input.path}.`,
-        diff: unifiedDiff(normalizeRelative(input.path), opened.content, content),
+        diff: unifiedDiff(normalizeRelative(input.path), withPlainNewlines(opened.content), content),
       },
     };
   }
@@ -1128,25 +1185,50 @@ export class DesktopProjectToolRuntime {
     });
   }
 
-  private async collectTextFiles(root: string): Promise<string[]> {
+  /** The folder a glob's leading plain segments name, when it exists inside the listed folder; else that folder. */
+  private async patternFolder(target: string, root: string, pattern: string | undefined): Promise<string> {
+    const segments = (pattern ?? '').replace(/\\/g, '/').split('/').slice(0, -1);
+    const plain: string[] = [];
+    for (const segment of segments) {
+      if (!segment || segment === '.' || segment === '..' || /[*?{}[\]]/.test(segment)) break;
+      plain.push(segment);
+    }
+    if (plain.length === 0) return target;
+    try {
+      // Patterns are matched against project-relative paths, so the folder is read from the project root.
+      const folder = await this.resolveInsideProject(plain.join('/'), true);
+      const inside = path.relative(target, folder);
+      if (inside.startsWith('..') || path.isAbsolute(inside) || !(await fs.stat(folder)).isDirectory()) return target;
+      return path.relative(root, folder).split(path.sep).some((part) => IGNORED_DIRECTORIES.has(part)) ? target : folder;
+    } catch {
+      return target;
+    }
+  }
+
+  /** The files under a folder, nearest first, and whether the limit stopped the walk before the end. */
+  private async collectTextFiles(root: string, limit: number): Promise<{ files: string[]; stopped: boolean }> {
     const files: string[] = [];
     const pending = [root];
-    while (pending.length > 0 && files.length < MAX_SEARCH_FILES) {
-      const directory = pending.pop();
-      if (!directory) break;
+    const late: string[] = [];
+    let next = 0;
+    while (next < pending.length || late.length > 0) {
+      const directory = next < pending.length ? pending[next++]! : late.shift()!;
       const entries = await fs.readdir(directory, { withFileTypes: true });
       for (const entry of entries) {
-        if (files.length >= MAX_SEARCH_FILES) break;
         if (entry.isSymbolicLink()) continue;
         const fullPath = path.join(directory, entry.name);
         if (entry.isDirectory()) {
-          if (!IGNORED_DIRECTORIES.has(entry.name)) pending.push(fullPath);
+          if (IGNORED_DIRECTORIES.has(entry.name)) continue;
+          // Everything inside a late folder is late too.
+          if (LATE_DIRECTORY.test(entry.name) || directory.split(path.sep).slice(root.split(path.sep).length).some((part) => LATE_DIRECTORY.test(part))) late.push(fullPath);
+          else pending.push(fullPath);
         } else if (entry.isFile()) {
+          if (files.length >= limit) return { files, stopped: true };
           files.push(fullPath);
         }
       }
     }
-    return files;
+    return { files, stopped: false };
   }
 
   private async resolveInsideProject(requestedPath: string, mustExist: boolean): Promise<string> {
@@ -1326,6 +1408,10 @@ export function globToRegExp(glob: string): RegExp {
 
 function looksBinary(content: string): boolean {
   return content.slice(0, 4_096).includes('\u0000');
+}
+
+function withPlainNewlines(text: string): string {
+  return text.replace(/\r\n/g, '\n');
 }
 
 function countOccurrences(content: string, needle: string): number {
