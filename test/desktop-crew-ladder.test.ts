@@ -167,7 +167,7 @@ describe('a gateway on the home network is a local builder', () => {
   };
 
   it('counts a gateway at a private address as local, so it gets small cards and the ladder', () => {
-    const config = withGateway('http://192.168.68.70:8000/v1');
+    const config = withGateway('http://192.168.1.30:8000/v1');
     const builder = config.roles.find((role) => role.id === 'builder')!;
     expect(isLocalRole(builder)).toBe(true);
     expect(shouldEscalate(config, builder, 3)).toBe(true);

@@ -35,13 +35,13 @@ describe('gateway ownership and addressing', () => {
     vi.stubGlobal('fetch', fetch);
     const address = await resolveGatewayAddress(
       { provider: 'openai-compatible', baseUrl: 'https://relay.example/v1' },
-      { ...createDefaultSettings(), gatewayOwnHardware: true, gatewayHomeUrl: 'http://192.168.68.52:8000/v1', directApi: { ...createDefaultSettings().directApi, provider: 'openai-compatible', baseUrl: 'https://relay.example/v1' } },
+      { ...createDefaultSettings(), gatewayOwnHardware: true, gatewayHomeUrl: 'http://192.168.1.20:8000/v1', directApi: { ...createDefaultSettings().directApi, provider: 'openai-compatible', baseUrl: 'https://relay.example/v1' } },
       'should-not-be-sent',
     );
-    expect(address).toEqual({ baseUrl: 'http://192.168.68.52:8000/v1', label: 'home', statusRoot: 'http://192.168.68.52:8000' });
+    expect(address).toEqual({ baseUrl: 'http://192.168.1.20:8000/v1', label: 'home', statusRoot: 'http://192.168.1.20:8000' });
     expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
-      'http://192.168.68.52:8000/v1/models',
-      'http://192.168.68.52:8000/api/routing/queue/',
+      'http://192.168.1.20:8000/v1/models',
+      'http://192.168.1.20:8000/api/routing/queue/',
     ]);
   });
 
@@ -60,7 +60,7 @@ describe('gateway ownership and addressing', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
     const address = await resolveGatewayAddress(
       { provider: 'openai-compatible', baseUrl: 'https://relay.example/v1' },
-      { ...createDefaultSettings(), gatewayOwnHardware: true, gatewayHomeUrl: 'http://192.168.68.52:8000/v1', directApi: { ...createDefaultSettings().directApi, provider: 'openai-compatible', baseUrl: 'https://relay.example/v1' } },
+      { ...createDefaultSettings(), gatewayOwnHardware: true, gatewayHomeUrl: 'http://192.168.1.20:8000/v1', directApi: { ...createDefaultSettings().directApi, provider: 'openai-compatible', baseUrl: 'https://relay.example/v1' } },
     );
     expect(address).toEqual({ baseUrl: 'https://relay.example/v1', label: 'away' });
   });

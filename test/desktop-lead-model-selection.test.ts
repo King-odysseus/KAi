@@ -75,7 +75,7 @@ describe('Lead model selection', () => {
       ...apiSettings,
       gatewayOwnHardware: true,
       gatewayAwayUrl: 'https://relay.example/v1',
-      gatewayHomeUrl: 'http://192.168.68.52:8000/v1',
+      gatewayHomeUrl: 'http://192.168.1.20:8000/v1',
       gatewayCredentialId: 'provider.gateway',
       directApi: { provider: 'deepseek' as ProviderId, credentialId: 'provider.deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-v4-pro' },
     };

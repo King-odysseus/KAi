@@ -11,7 +11,7 @@ describe('guard rails for a task about tests', () => {
 
   it('tells test files from app files', () => {
     for (const file of ['a/b.test.tsx', 'a/b.spec.js', 'test/a.ts', 'src/__tests__/a.js', 'tasks/test_models.py']) expect(isTestPath(file)).toBe(true);
-    for (const file of ['src/components/WorkScopeSelector.jsx', 'desktop/main/ipc/index.ts', 'src/latest/a.ts']) expect(isTestPath(file)).toBe(false);
+    for (const file of ['src/components/FilterPicker.jsx', 'app/main/channels/index.ts', 'src/latest/a.ts']) expect(isTestPath(file)).toBe(false);
   });
 
   it('asks about app code, once per file, and leaves tests alone', () => {
@@ -26,9 +26,9 @@ describe('guard rails for a task about tests', () => {
 
   it('sees an app file edited in place by a shell command', () => {
     const guard = new ChangeGuard(true);
-    expect(guard.unagreedChanges('run_command', { command: 'sed -i "152a export * from x" desktop/main/ipc/index.ts' })).toEqual(['desktop/main/ipc/index.ts']);
+    expect(guard.unagreedChanges('run_command', { command: 'sed -i "152a export * from x" app/main/channels/index.ts' })).toEqual(['app/main/channels/index.ts']);
     expect(guard.unagreedChanges('run_command', { command: "sed -i 's/a/b/' src/a.test.js" })).toEqual([]);
-    expect(guard.unagreedChanges('run_command', { command: "sed -n '150,154p' desktop/main/ipc/index.ts" })).toEqual([]);
+    expect(guard.unagreedChanges('run_command', { command: "sed -n '150,154p' app/main/channels/index.ts" })).toEqual([]);
     expect(guard.unagreedChanges('run_command', { command: 'npx vitest run src/a.test.js' })).toEqual([]);
   });
 
@@ -55,7 +55,7 @@ describe('guard rails for a task about tests', () => {
   });
 
   it('says when a test lost a check or was skipped', () => {
-    const lost = '@@ -1,3 +1,2 @@\n-    expect(taskMatchesScope({ project_id: 0 }, \'operations\')).toBe(false)\n   other()';
+    const lost = '@@ -1,3 +1,2 @@\n-    expect(matchesFilter({ group_id: 0 }, \'archived\')).toBe(false)\n   other()';
     expect(weakerTestNotes('src/a.test.js', lost).join(' ')).toContain('fewer assertion');
     expect(weakerTestNotes('src/a.test.js', "@@ -1 +1 @@\n-it('x', () => {\n+it.skip('x', () => {").join(' ')).toContain('skipped');
     expect(weakerTestNotes('src/a.js', lost)).toEqual([]);

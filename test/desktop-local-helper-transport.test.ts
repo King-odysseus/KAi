@@ -15,7 +15,7 @@ describe('local helper model transport', () => {
   it('waits past the shortened helper timeout on own hardware through modelFetch', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('Authentication credentials were not provided', { status: 401 })));
     transport.fetch.mockResolvedValue(new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }), { status: 200 }));
-    const settings = { ...createDefaultSettings(), gatewayOwnHardware: true, gatewayAwayUrl: 'https://relay.example/v1', gatewayCredentialId: 'provider.custom', gatewayHomeUrl: 'http://192.168.68.52:8000/v1', directApi: { ...createDefaultSettings().directApi, provider: 'openai-compatible' as const, baseUrl: 'https://relay.example/v1', credentialId: 'provider.custom' } };
+    const settings = { ...createDefaultSettings(), gatewayOwnHardware: true, gatewayAwayUrl: 'https://relay.example/v1', gatewayCredentialId: 'provider.custom', gatewayHomeUrl: 'http://192.168.1.20:8000/v1', directApi: { ...createDefaultSettings().directApi, provider: 'openai-compatible' as const, baseUrl: 'https://relay.example/v1', credentialId: 'provider.custom' } };
     const onModelStatus = vi.fn();
     const tutor = new DesktopLearningTutor(
       { load: async () => settings },
@@ -41,14 +41,14 @@ describe('local helper model transport', () => {
     expect(transport.fetch).toHaveBeenCalledOnce();
     expect(transport.fetch.mock.calls[0]?.[2]).toMatchObject({ host: 'own-hardware' });
     expect(transport.fetch.mock.calls[0]?.[2]?.onStatus).toBe(onModelStatus);
-    expect(transport.fetch.mock.calls[0]?.[0]).toBe('http://192.168.68.52:8000/v1/chat/completions');
-    expect(transport.fetch.mock.calls[0]?.[2]).toMatchObject({ host: 'own-hardware', statusRoot: 'http://192.168.68.52:8000', apiKey: 'gateway-key' });
+    expect(transport.fetch.mock.calls[0]?.[0]).toBe('http://192.168.1.20:8000/v1/chat/completions');
+    expect(transport.fetch.mock.calls[0]?.[2]).toMatchObject({ host: 'own-hardware', statusRoot: 'http://192.168.1.20:8000', apiKey: 'gateway-key' });
   });
 
   it('routes image helper calls to gateway/vision', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('Authentication credentials were not provided', { status: 401 })));
     transport.fetch.mockResolvedValue(new Response(JSON.stringify({ choices: [{ message: { content: 'A quiet, warm palette.' } }] }), { status: 200 }));
-    const settings = { ...createDefaultSettings(), gatewayOwnHardware: true, gatewayAwayUrl: 'https://relay.example/v1', gatewayCredentialId: 'provider.custom', gatewayHomeUrl: 'http://192.168.68.52:8000/v1', directApi: { ...createDefaultSettings().directApi, provider: 'openai-compatible' as const, baseUrl: 'https://relay.example/v1', credentialId: 'provider.custom' } };
+    const settings = { ...createDefaultSettings(), gatewayOwnHardware: true, gatewayAwayUrl: 'https://relay.example/v1', gatewayCredentialId: 'provider.custom', gatewayHomeUrl: 'http://192.168.1.20:8000/v1', directApi: { ...createDefaultSettings().directApi, provider: 'openai-compatible' as const, baseUrl: 'https://relay.example/v1', credentialId: 'provider.custom' } };
     const tutor = new DesktopLearningTutor({ load: async () => settings }, { isAvailable: () => true, get: async () => 'gateway-key' }, async () => 'unused');
     await tutor.describeImages(
       { enabled: true, provider: 'openai-compatible', model: 'gateway/general', baseUrl: 'https://relay.example/v1', credentialId: 'provider.custom' },

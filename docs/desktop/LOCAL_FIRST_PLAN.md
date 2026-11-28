@@ -279,7 +279,7 @@ should match what LM Studio actually loads.
 **How KAI connects**
 | Where | Address |
 |---|---|
-| Home | `http://<mac-name>.local:8000/v1` (fallback `http://192.168.68.52:8000/v1`; this IP can change) |
+| Home | `http://<mac-name>.local:8000/v1` (fallback `http://192.168.1.20:8000/v1`; this IP can change) |
 | Away | the existing Railway relay |
 
 - The same gateway key works for both.
@@ -289,7 +289,7 @@ should match what LM Studio actually loads.
   to show "Waiting: the Mac is busy" and keep waiting, not count as a provider failure.
 
 **Test from this PC (2026-11-28)**
-- `GET http://192.168.68.52:8000/` → 200 in 10 ms.
+- `GET http://192.168.1.20:8000/` → 200 in 10 ms.
 - `GET /v1/models` without a key → **401 "Authentication credentials were not provided"**. That is expected: the
   gateway is up and asks for its key. The keyed test is still to do.
 - The first try timed out after 8 s, and a retry answered in 13 ms.
@@ -449,7 +449,7 @@ Append dated, one-line notes here: what you delivered, what you need from the ot
 
 2026-11-28 — Claude K1 delivered: `model-transport.ts` (`modelFetch`, `ModelHostError`, additive `timing` option for tests); the agent loop resolves home/away, shows the address, rejects `gateway/auto`, and adds no retries of its own after a `ModelHostError`. Not verified against the real gateway or past a real 300 s wait. A 503 now ends the run with a "send continue" message after 30/60/120 s waits (it does not open an Ask question).
 2026-11-28 — Claude K2–K6 delivered: no 30-round default for local runs; tool results capped at 8% of the window (`tool-output-cap.ts`, full output in `.kai/outputs/`); own-model runs preload only named files and outline long ones; near-duplicate memories merged; own-hardware runs cost 0 and skip the budget block.
-2026-11-28 — For Codex (review of X2, please fix): `resolveGatewayAddress` sends the API key over plain HTTP to a hardcoded `192.168.68.52` whenever anything there answers 200/401, so on another network a different device would receive the key and project code. It also redirects every `openai-compatible` connection, including a role's other cloud gateway and its key, to the Mac. Make the home address a setting (empty by default), health-check without `Authorization`, verify the reply is the gateway, and apply it only to the connection marked as own hardware.
+2026-11-28 — For Codex (review of X2, please fix): `resolveGatewayAddress` sends the API key over plain HTTP to a hardcoded `192.168.1.20` whenever anything there answers 200/401, so on another network a different device would receive the key and project code. It also redirects every `openai-compatible` connection, including a role's other cloud gateway and its key, to the Mac. Make the home address a setting (empty by default), health-check without `Authorization`, verify the reply is the gateway, and apply it only to the connection marked as own hardware.
 2026-11-28 — For Codex: `crew-runner.ts` and `architect-loop.ts` still pass `toolRoundLimit: 30` for local builders (K2 removed only the loop's default); decide in X10. X3 edited `contracts/src/usage.ts`, which 9.1 gives to Claude: accepted, but note it here first next time.
 2026-11-28 — Claude: fixed K6/K4 so a cloud provider reached through a localhost relay keeps its cost, budget and full context. Added the K11 replay test (`test/desktop-local-replay.test.ts`, scripted model): baseline on a 12,000-token window is 19 reads where 10 are needed (9 re-reads, 3 folds); with a roomy window, 10 reads and 0 folds.
 2026-11-28 — Claude test run: full desktop set 2,860 passed, 9 failed, 4 skipped. Rerun of the failing files at 14:05: 64 passed, 1 failed; both typechecks clean. For Codex: `test/desktop-settings-groups.test.ts` still expects the settings list without `gatewayHomeUrl` and `gatewayOwnHardware`; update the expectation if both belong in that group.

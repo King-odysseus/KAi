@@ -184,8 +184,8 @@ describe('defaultLocalBuilder', () => {
   });
 
   it('takes a gateway on the home network as the person\'s own, whatever the provider is called', () => {
-    const gateway = defaultLocalBuilder({ directApi: { enabled: true, provider: 'openai-compatible', model: 'gateway/coding', baseUrl: 'http://192.168.68.70:8000/v1', credentialId: 'provider.custom' } as never, savedLocalModels: {} });
-    expect(gateway).toEqual({ execution: 'api', api: { provider: 'openai-compatible', baseUrl: 'http://192.168.68.70:8000/v1', model: 'gateway/coding' } });
+    const gateway = defaultLocalBuilder({ directApi: { enabled: true, provider: 'openai-compatible', model: 'gateway/coding', baseUrl: 'http://192.168.1.30:8000/v1', credentialId: 'provider.custom' } as never, savedLocalModels: {} });
+    expect(gateway).toEqual({ execution: 'api', api: { provider: 'openai-compatible', baseUrl: 'http://192.168.1.30:8000/v1', model: 'gateway/coding' } });
   });
 
   it('does not take a gateway on the public internet as local', () => {
@@ -514,7 +514,7 @@ describe('mergePlanProgress', () => {
 
 describe('the models a step can be built with', () => {
   const gateway = {
-    directApi: { enabled: true, provider: 'openai-compatible', model: 'gateway/coding', baseUrl: 'http://192.168.68.70:8000/v1', credentialId: 'provider.custom' },
+    directApi: { enabled: true, provider: 'openai-compatible', model: 'gateway/coding', baseUrl: 'http://192.168.1.30:8000/v1', credentialId: 'provider.custom' },
     savedLocalModels: { 'openai-compatible': ['gateway/auto', 'gateway/coding', 'gateway/general', 'gateway/research'] },
   } as never;
   const agents = [{ id: 'codex', displayName: 'Codex', available: true }, { id: 'claude', displayName: 'Claude', available: true }, { id: 'qwen', displayName: 'Qwen Code', available: false }] as never;
@@ -544,14 +544,14 @@ describe('the models a step can be built with', () => {
   it('gives every choice the address and model it needs, and a value that names it', async () => {
     const { stepModelChoices } = await import('../apps/desktop/src/renderer/src/components/guided-build-engine');
     const choices = stepModelChoices({ settings: gateway, agents });
-    expect(choices[1]!.target).toEqual({ execution: 'api', api: { provider: 'openai-compatible', model: 'gateway/auto', baseUrl: 'http://192.168.68.70:8000/v1', credentialId: 'provider.custom' } });
+    expect(choices[1]!.target).toEqual({ execution: 'api', api: { provider: 'openai-compatible', model: 'gateway/auto', baseUrl: 'http://192.168.1.30:8000/v1', credentialId: 'provider.custom' } });
     expect(new Set(choices.map((choice) => choice.value)).size).toBe(choices.length);
     expect(choices[0]!.value).toBe('pick:0');
   });
 
   it('labels a gateway on the network as such, and this computer as this computer', async () => {
     const { describeRole } = await import('../apps/desktop/src/renderer/src/components/guided-build-engine');
-    expect(describeRole({ execution: 'api', api: { provider: 'openai-compatible', model: 'gateway/coding', baseUrl: 'http://192.168.68.70:8000/v1' } })).toEqual({ label: 'gateway/coding (on your network)', local: true });
+    expect(describeRole({ execution: 'api', api: { provider: 'openai-compatible', model: 'gateway/coding', baseUrl: 'http://192.168.1.30:8000/v1' } })).toEqual({ label: 'gateway/coding (on your network)', local: true });
     expect(describeRole({ execution: 'api', api: { provider: 'ollama', model: 'qwen3-coder' } })).toEqual({ label: 'qwen3-coder (on this computer)', local: true });
     expect(describeRole({ execution: 'api', api: { provider: 'lmstudio', model: 'x', baseUrl: 'http://localhost:1234/v1' } }).label).toBe('x (on this computer)');
     expect(describeRole({ execution: 'api', api: { provider: 'openai-compatible', model: 'x', baseUrl: 'https://gateway.example.com/v1' } }).local).toBe(false);

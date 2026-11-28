@@ -1117,7 +1117,7 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
               </label>
               <label className="settings-field">
                 <span>Home gateway address</span>
-                <UiTextInput aria-label="Home gateway address" value={draft.gatewayHomeUrl ?? ''} placeholder="http://192.168.68.52:8000/v1" onChange={(event) => setDraft({ ...draft, gatewayHomeUrl: event.currentTarget.value.trim() || null })} />
+                <UiTextInput aria-label="Home gateway address" value={draft.gatewayHomeUrl ?? ''} placeholder="http://192.168.1.20:8000/v1" onChange={(event) => setDraft({ ...draft, gatewayHomeUrl: event.currentTarget.value.trim() || null })} />
               </label>
               <p className="settings-note span-two">Learning Tutor and Prompt Guide keep their own provider settings. To move a helper to this hardware, select OpenAI-compatible and gateway/general in that helper’s settings. Its cloud provider remains available to select again.</p>
             </>}

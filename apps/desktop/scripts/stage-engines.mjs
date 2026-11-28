@@ -77,7 +77,8 @@ try {
       .filter(Boolean);
     await writeFile(
       path.join(destinationRoot, 'KAI_ENGINE_MANIFEST.json'),
-      `${JSON.stringify({ ...engine, sourceCommit, dirtyFiles, sourceRoot, stagedAt: new Date().toISOString() }, null, 2)}\n`,
+      // Ships inside the installer, so it carries no folder paths or file names from the machine that built it.
+      `${JSON.stringify({ ...engine, sourceCommit, uncommittedFiles: dirtyFiles.length, stagedAt: new Date().toISOString() }, null, 2)}\n`,
       'utf8',
     );
     process.stdout.write(`Prepared ${engine.packageName} ${engine.version} from ${sourceRoot}\n`);
