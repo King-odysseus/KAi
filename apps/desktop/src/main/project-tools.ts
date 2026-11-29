@@ -15,6 +15,7 @@ import { WEB_TOOLS, WebToolRuntime, webFetchToolInputSchema, webSearchToolInputS
 import { outlineFile } from './repo-map';
 import { closestRegion, matchLines, parseNotice } from './edit-feedback';
 import { findDefinitions, findUsages } from './code-symbols';
+import { hidesFailure } from './check-progress';
 import { buildGuard } from './build-guard';
 import { pushBlockEnv } from './build-safety';
 
@@ -629,7 +630,10 @@ export class DesktopProjectToolRuntime {
   /** The built-in tools this run may offer: the fixed project tools plus the web tools that are configured. */
   toolDefinitions(): readonly unknown[] {
     const all = [...projectToolDefinitions, ...webToolDefinitionsFor(this.web?.availability() ?? { search: false, fetch: false })];
-    return this.toolFilter ? all.filter((definition) => this.toolFilter!.has((definition as { name: string }).name)) : all;
+    const offered = this.toolFilter ? all.filter((definition) => this.toolFilter!.has((definition as { name: string }).name)) : all;
+    // A model that is not told the shell writes Windows commands into Git Bash, and reads their failures as its own.
+    const shell = shellNote();
+    return shell ? offered.map((definition) => ((definition as { name: string }).name === 'run_command' ? { ...(definition as object), description: `${(definition as { description: string }).description} ${shell}` } : definition)) : offered;
   }
 
   policy(name: string, autonomy: AutonomyMode): ProjectToolPolicy {
@@ -956,6 +960,7 @@ export class DesktopProjectToolRuntime {
     const content = withPlainNewlines(opened.content);
     const oldText = withPlainNewlines(input.old_text);
     const newText = withPlainNewlines(input.new_text);
+    if (oldText === newText) throw new Error(SAME_TEXT);
     const occurrences = countOccurrences(content, oldText);
     if (occurrences === 0) throw new Error(`The exact old_text was not found in ${input.path}.${this.editHint(() => closestRegion(content, oldText))}`);
     if (!input.replace_all && occurrences !== 1) {
@@ -1042,6 +1047,7 @@ export class DesktopProjectToolRuntime {
     for (const [index, edit] of input.edits.entries()) {
       const oldText = withPlainNewlines(edit.old_text);
       const newText = withPlainNewlines(edit.new_text);
+      if (oldText === newText) throw new Error(`Edit ${index + 1}: ${SAME_TEXT} No edits were applied.`);
       const occurrences = countOccurrences(content, oldText);
       if (occurrences === 0) throw new Error(`Edit ${index + 1}: the exact old_text was not found in ${input.path}. No edits were applied.${this.editHint(() => closestRegion(content, oldText))}`);
       if (!edit.replace_all && occurrences !== 1) {
@@ -1082,6 +1088,7 @@ export class DesktopProjectToolRuntime {
       const opened = await readProjectFile(root, input.path);
       if (opened.hash !== expectedHash) throw new FileConflictError(`${input.path} changed while the agent was preparing its edit.`);
       before = opened.content;
+      if (withPlainNewlines(before) === withPlainNewlines(input.content)) throw new Error(`${input.path} already holds exactly this content, so nothing would change.`);
       await writeProjectFile(root, input.path, input.content, { expectedHash: opened.hash, eol: opened.eol, bom: opened.bom });
     } else {
       await fs.mkdir(path.dirname(target), { recursive: true });
@@ -1233,6 +1240,13 @@ export class DesktopProjectToolRuntime {
         return { ok: false, output: { ...output, timedOut: true, error: `Command timed out after ${input.timeout_ms ?? DEFAULT_COMMAND_TIMEOUT_MS}ms.` } };
       }
       const silent = this.outputLimit && result.code === 0 && !stdout.trim() && !stderr.trim();
+      const printed = `${stdout}\n${stderr}`;
+      if (hidesFailure(input.command, result.code, printed)) {
+        return { ok: true, output: { ...output, hiddenFailure: true, kaiNotice: 'This FAILED, although the exit code is 0: the pipe or second command hides the real result. The output shows failing tests or errors.' } };
+      }
+      if (result.code !== 0 && shellNote() && WINDOWS_COMMAND_FAILURE.test(printed)) {
+        return { ok: false, output: { ...output, kaiNotice: shellNote() } };
+      }
       return { ok: result.code === 0, output: silent ? { ...output, note: silentCommandNote(input.command) } : output };
     } catch (error) {
       if (cancellationRequested) return commandFailure('Command was cancelled.', stdout, stderr, undefined);
@@ -1454,6 +1468,18 @@ export function backgroundServerOptions(
  * Takes the platform rather than reading `process.platform` directly so `backgroundServerOptions`, which is
  * already written to be tested against a platform other than the one the tests actually run on, stays that way.
  */
+/** What a Windows command leaves behind when it is run in Git Bash. */
+const WINDOWS_COMMAND_FAILURE = /FINDSTR:|\btype: [^\n]+: not found|\b(?:findstr|dir|copy|del): [^\n]*(?:command not found|No such file or directory)|is not recognized as an internal or external command/i;
+const SAME_TEXT = 'old_text and new_text are identical, so nothing would change. Read the lines again and write what should be different.';
+
+/** What a model needs to know about the shell its commands run in. Nothing on systems where the usual shell is used. */
+export function shellNote(platform: NodeJS.Platform = process.platform): string {
+  if (platform !== 'win32') return '';
+  return findGitBash()
+    ? 'This is Windows, but the shell is Git Bash: use Unix commands (grep, cat, sed, tail) and forward slashes in paths. Windows commands such as type, findstr and dir /s do not work. You are already in the project folder.'
+    : 'The shell is the Windows command prompt (cmd.exe): use Windows commands.';
+}
+
 function agentShell(platform: NodeJS.Platform = process.platform): string | true {
   if (platform !== 'win32') return true;
   return findGitBash() ?? true;

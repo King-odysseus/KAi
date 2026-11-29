@@ -98,7 +98,7 @@ import { buildProjectContext, namedPaths } from './context-builder';
 import { resolveApiConnection, withGatewayProfile } from './api-connection';
 import type { DesktopDirectProviderRuntime, DirectApiApprovalPort, DirectApiApprovalRequest } from './direct-provider-runtime';
 import { awaitsTheUser } from './direct-provider-runtime';
-import { applyExecutionRulesToRequest, buildExecutionRulesBriefing, compactRules, injectRulesIntoProjects, plainDashes, RULES_MARKER, shouldCarryRules, withAutopilotException, withBuildException, withCrewException, withCrewReadOnlyException } from './execution-rules';
+import { applyExecutionRulesToRequest, buildExecutionRulesBriefing, compactRules, injectRulesIntoProjects, plainDashes, RULES_MARKER, instructionsForTask, shouldCarryRules, withAutopilotException, withBuildException, withCrewException, withCrewReadOnlyException } from './execution-rules';
 import type { DesktopExecutionRules } from './execution-rules';
 import type { DesktopMcpRuntime } from './mcp-runtime';
 import type { Cognitive1Client } from './cognitive1-client';
@@ -963,9 +963,9 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'build:send', async (input, request) => context.buildWithMe!.send(input, request.ownerWindowId));
   handle(context, 'build:approve-brief', async (input, request) => context.buildWithMe!.approveBrief(input, request.ownerWindowId));
   handle(context, 'build:approve-tasks', async (input, request) => context.buildWithMe!.approveTasks(input, request.ownerWindowId));
-  handle(context, 'build:continue', async ({ projectId, pace }, request) => context.buildWithMe!.continue(projectId, request.ownerWindowId, pace));
+  handle(context, 'build:continue', async ({ projectId, pace, help }, request) => context.buildWithMe!.continue(projectId, request.ownerWindowId, pace, help));
   handle(context, 'build:pace', async ({ projectId, pace, access }) => context.buildWithMe!.setPace(projectId, pace, access));
-  handle(context, 'build:task', async ({ projectId, taskId, action, change }, request) => context.buildWithMe!.taskAction(projectId, taskId, action, request.ownerWindowId, change));
+  handle(context, 'build:task', async ({ projectId, taskId, action, change, help }, request) => context.buildWithMe!.taskAction(projectId, taskId, action, request.ownerWindowId, change, help));
   handle(context, 'build:stop', async ({ projectId }) => context.buildWithMe!.stop(projectId));
   handle(context, 'build:reset', async ({ projectId }) => context.buildWithMe!.reset(projectId));
   handle(context, 'architect:run', async (input, request) => context.architect.start(input, request.ownerWindowId));
@@ -2198,6 +2198,10 @@ export async function runConversationAgent(
   }
   // A model on the person's own hardware gets the short form, after any exception has been added to the rules.
   if (ownModelRun) authoritativeRules = compactRules(authoritativeRules);
+  // One piece of a build (a task, its planning, review or advice) also leaves out what only matters to a whole
+  // session, on any model reached directly: a cloud model pays for every line of it in time and money.
+  const buildTaskRun = request.execution === 'api' && (request.focusedContext === true || conversation.origin?.kind === 'build');
+  if (buildTaskRun) authoritativeRules = instructionsForTask(authoritativeRules);
   const rulesBriefing = buildExecutionRulesBriefing(authoritativeRules);
 
   const executionMode = request.execution ?? 'cli';
@@ -2419,7 +2423,8 @@ export async function runConversationAgent(
     ...(approval.options ? { options: [...approval.options], ...(approval.allowFreeText ? { allowFreeText: true } : {}) } : {}),
   });
   const approvals: DirectApiApprovalPort = {
-    request: (approval) => options.unattended ? Promise.resolve(false) : fullAccessGrants.answers(conversation.id, approval) ? Promise.resolve(true) : new Promise<boolean>((resolve) => {
+    // In a build's try, a question about the run going in circles ends the try: help or the report comes next.
+    request: (approval) => approval.runQuestion && buildGuard.trying(conversation.id) ? (buildGuard.stick(conversation.id, approval.title), Promise.resolve(false)) : options.unattended ? Promise.resolve(false) : fullAccessGrants.answers(conversation.id, approval) ? Promise.resolve(true) : new Promise<boolean>((resolve) => {
       context.pendingApprovals.set(approval.requestId, {
         conversationId: conversation.id,
         ownerWindowId,
@@ -2458,8 +2463,9 @@ export async function runConversationAgent(
         // What was recalled, said on the run. The event type has existed all along and was never emitted, so a run
         // gave no sign of whether it had memory behind it — including when it had none because the brain was slow.
         (summary) => memoryEvents.push(memoryEvent(conversation.id, request.agent, 'recall', summary)),
-        coachRepoMapMaxCharacters,
-        ownModelRun,
+        buildTaskRun ? (request.focusedContext ? BUILD_PLAN_MAP_CHARACTERS : BUILD_TASK_MAP_CHARACTERS) : coachRepoMapMaxCharacters,
+        ownModelRun || buildTaskRun,
+        buildTaskRun,
       )
     : await buildConversationContext(
         context,
@@ -3275,6 +3281,11 @@ async function prepareMemorySession(
 /** A preloaded file longer than this is outlined for a model on the person's own hardware. */
 const LEAN_FILE_CHARACTERS = 6_000;
 
+/** A task names its files and can look up definitions, so its map of the project is short. */
+const BUILD_TASK_MAP_CHARACTERS = 8_000;
+/** Planning and judging look wider than one task does. */
+const BUILD_PLAN_MAP_CHARACTERS = 16_000;
+
 async function buildConversationContext(
   context: IpcContext,
   projectPath: string,
@@ -3293,8 +3304,12 @@ async function buildConversationContext(
   repoMapMaxCharacters?: number,
   /** For a model on the person's own hardware: only the files this request names, with large ones as outlines. */
   lean = false,
+  /** One task of a build: its brief and the code matter, not what was remembered from other work. */
+  task = false,
 ) {
-  const recall = await recallScopedMemories(context, projectPath, projectName, prompt, budget);
+  const recall: Awaited<ReturnType<typeof recallScopedMemories>> = task
+    ? { memories: [], note: 'A build task starts without recalled memories; the model can look them up.', skipped: false }
+    : await recallScopedMemories(context, projectPath, projectName, prompt, budget);
   onRecall?.(recall.skipped
     ? SKIPPED_MEMORY_NOTE
     : recall.memories.length === 0
@@ -3303,7 +3318,7 @@ async function buildConversationContext(
   const filesInPlay = [...new Set([...changedFilePaths(conversation), ...selectedPaths])];
   // What KAI's own runs already did here, chosen by the files this one is about. Read from the scores every scored
   // run writes, so it works with the brain stopped and never leaves the machine.
-  const history = await context.runScores.list()
+  const history = task ? null : await context.runScores.list()
     .then((runs) => buildHistoryNote({ runs, files: filesInPlay, projectId, now: Date.now() }))
     .catch(() => null);
   const designProfile = await context.designProfiles.briefing(projectPath, prompt, filesInPlay);
@@ -3323,10 +3338,11 @@ async function buildConversationContext(
     includeRepoMap,
     ...(repoMapMaxCharacters ? { repoMapMaxCharacters } : {}),
     ...(history ? { history } : {}),
+    ...(task ? { forTask: instructionsForTask } : {}),
   });
   // What KAI has learned about this project leads, on the turns that carry the outline: it is the part an agent would
   // otherwise spend its first minutes working out for itself.
-  const learned = includeRepoMap ? await knowledgeBriefing(projectPath, undefined, prompt).catch(() => '') : '';
+  const learned = includeRepoMap && !task ? await knowledgeBriefing(projectPath, undefined, prompt).catch(() => '') : '';
   // Both come after the project context, which is what stays the same from one message to the next; see renderContext.
   const withKnowledge = learned ? { ...projectContext, text: `${projectContext.text}\n\n${learned}` } : projectContext;
   if (!compaction) return withKnowledge;
@@ -3349,7 +3365,9 @@ function fullAccessExecutionBriefing(executionMode: ExecutionMode, terminalTools
     'The user explicitly selected Full access for this run. You may edit project files, run shell commands, and, when the user explicitly asks, commit and push changes without requesting an additional confirmation.',
     'Complete the requested workflow yourself. Do not stop after a command error merely to give the user instructions when a safe retry or equivalent command can be run.',
     terminalTools
-      ? 'Write each command in the syntax of the shell you run it in.'
+      ? usesGitBash
+        ? 'This is Windows. Your `run_command` tool runs in Git Bash, not cmd.exe or PowerShell: use Unix commands (grep, cat, tail) and forward slashes there. In a KAI terminal session, write in the syntax of the shell that session runs.'
+        : 'Write each command in the syntax of the shell you run it in.'
       : usesGitBash
         ? 'This is Windows, but your commands run through Git Bash, not cmd.exe or PowerShell. Write ordinary POSIX/Unix-style commands — pipes, `grep`, `tail`, `&&`, `$(...)` all work normally; do not switch to PowerShell syntax.'
         : windows

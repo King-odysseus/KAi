@@ -118,6 +118,24 @@ describe('Build with me', () => {
     expect(worked).toHaveLength(2);
   });
 
+  it('goes on with the helpers chosen on the screen, not the ones it was approved with', async () => {
+    const { service, worked, until } = await setup([agreed, tasks]);
+    await service.send({ projectId: 'p1', text: 'An owner page', mode: 'own', cloud: null }, 1);
+    await until((item) => item.session!.planning === null);
+    await service.approveBrief({ projectId: 'p1', brief }, 1);
+    let view = await until((item) => item.session!.step === 'tasks' && item.session!.planning === null);
+    await service.approveTasks({ projectId: 'p1', tasks: view.session!.tasks, mode: 'own', cloud: null, pace: 'between' }, 1);
+    view = await until((item) => item.queue?.state === 'paused');
+    expect(view.queue!.settings.rescue).toBeNull();
+
+    await service.continue('p1', 1, 'through', { mode: 'own-with-cloud', cloud, maxHelpUsd: 3 });
+    view = await until((item) => item.queue?.state === 'finished');
+    expect(view.session).toMatchObject({ mode: 'own-with-cloud', maxHelpUsd: 3 });
+    expect(view.queue!.settings).toMatchObject({ rescue: { apiConnection: { model: 'cloud-model' } }, reviewer: { apiConnection: { model: 'cloud-model' } }, maxHelpUsd: 3 });
+    // The Worker stays on your own hardware.
+    expect(worked.at(-1)).toMatchObject({ apiConnection: { model: 'gateway/coding' } });
+  });
+
   it('sends nothing to the cloud on the gateway-only setting', async () => {
     const { service, asked, worked, until } = await setup([agreed, tasks]);
     await service.send({ projectId: 'p1', text: 'An owner page', mode: 'own', cloud }, 1);

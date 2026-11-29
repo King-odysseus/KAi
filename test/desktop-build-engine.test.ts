@@ -3,7 +3,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { AgentRunRequest, RoleRun, TaskQueue } from '@kai/contracts';
-import { BuildGuard } from '../apps/desktop/src/main/build-guard';
+import { BuildGuard, EDITS_BEFORE_HELP, EDITS_BEFORE_STUCK, SAME_FAILURES_BEFORE_HELP } from '../apps/desktop/src/main/build-guard';
+import { CheckProgress } from '../apps/desktop/src/main/check-progress';
+import { notifyRepeatDetected } from '../apps/desktop/src/main/repeat-watch';
 import { BRIEF_MARK, buildHelper } from '../apps/desktop/src/main/build-helper';
 import { DesktopTaskQueue, type TaskQueuePorts } from '../apps/desktop/src/main/task-queue';
 
@@ -116,7 +118,7 @@ describe('the build engine', () => {
     let reviews = 0;
     const { run, service, settle } = await setup([passes], queue({ unattended: true, reviewer: worker }, [task('t1', ['src/a.ts']), task('t2', ['src/a.ts']), task('t3', ['src/c.ts'])]), {
       review: async () => (++reviews <= 2 ? objects() : { verdict: 'pass', summary: 'ok', problems: [], model: 'small', costUsd: 0 }),
-      checkpoint: points(), restore,
+      checkpoint: points(), restore, changes: async () => [{ path: 'src/a.ts', diff: '+x' }],
     });
     const done = await run();
     expect(done.tasks.map((item) => item.state)).toEqual(['needs-look', 'set-aside', 'passed']);
@@ -163,6 +165,52 @@ describe('the build engine', () => {
     expect(restore).not.toHaveBeenCalled();
   });
 
+  it('does not pay for a review when nothing changed', async () => {
+    const review = vi.fn(async () => ({ verdict: 'pass' as const, summary: 'ok', problems: [], model: 'big', costUsd: 0.1 }));
+    const { run } = await setup([passes], queue({ reviewer: cloud }), { review, checkpoint: points(), changes: async () => [] });
+    expect((await run()).tasks[0]).toMatchObject({ state: 'passed', review: null, reason: expect.stringContaining('nothing to review') });
+    expect(review).not.toHaveBeenCalled();
+  });
+
+  it('runs a test-only task itself, and calls a model only when it fails, with what the check printed', async () => {
+    const suite = { ...task('t1'), instructions: 'Run the entire Django test suite and fix any regression.' };
+    const marked = { ...task('t2'), onlyCheck: true };
+    let looks = 0;
+    const { run, asked } = await setup([passes], queue({}, [suite, marked]), { check: async () => (++looks === 1 ? { passed: true, output: 'ok' } : { passed: false, output: 'AssertionError: 3 != 4' }) });
+    const done = await run();
+    expect(done.tasks.map((item) => item.state)).toEqual(['passed', 'passed']);
+    expect(done.tasks[0]!.checkNote).toContain('no model was needed');
+    expect(asked()).toHaveLength(1);
+    expect(asked()[0]!.prompt).toContain('AssertionError: 3 != 4');
+  });
+
+  it('shows what it is waiting on, and lets a slow review be skipped', async () => {
+    let started = '';
+    const cancel = vi.fn();
+    const { service, state, settle } = await setup([passes], queue({ reviewer: cloud }), {
+      cancel, review: (work) => { work.onConversation?.('review1'); started = 'review1'; return new Promise(() => undefined); },
+    });
+    await service.approve('q1', 1);
+    await vi.waitFor(() => expect(started).toBe('review1'), { timeout: 10_000 });
+    expect((await state()).tasks[0]!.busyWith).toMatchObject({ kind: 'review', label: 'big is reviewing the changes' });
+    await service.skipReview('q1');
+    const done = await settle();
+    expect(done.tasks[0]).toMatchObject({ state: 'passed', busyWith: null, review: { verdict: 'unavailable', summary: 'Skipped by you.' } });
+    expect(cancel).toHaveBeenCalledWith('review1');
+    await expect(service.skipReview('q1')).rejects.toThrow('no review');
+  });
+
+  it('carries on with cloud help for as long as it is needed when no limit is set', async () => {
+    const review = vi.fn(async () => ({ verdict: 'pass' as const, summary: 'ok', problems: [], model: 'big', costUsd: 500 }));
+    const { run, asked } = await setup([fails, fails, passes, passes, passes], queue({ reviewer: cloud, rescue: cloud, maxHelpUsd: null }, [task('t1'), task('t2')]), { advise, review });
+    const done = await run();
+    expect(done.state).toBe('finished');
+    expect(review).toHaveBeenCalledTimes(2);
+    expect(done.helpUsd).toBeGreaterThan(1_000);
+    // The takeover is given no limit of its own.
+    expect(asked()[2]).toMatchObject({ agent: 'codex', maxCostUsd: 0 });
+  });
+
   it('will not run on its own, or undo, when no copy of the project can be made', async () => {
     const alone = await setup([passes], queue({ unattended: true }), { checkpoint: async () => null });
     const parked = await alone.run();
@@ -195,6 +243,71 @@ describe('the build engine', () => {
     expect(review.mock.calls.map((call) => (call as unknown as [unknown, unknown, number])[2]).map((value) => value.toFixed(2))).toEqual(['0.50', '0.20']);
     expect(done.reviewUsd).toBeCloseTo(0.6);
     expect(done.tasks[2]!.review).toMatchObject({ verdict: 'unavailable' });
+  });
+
+  it('looks for circling sooner while help can still follow, and not once the helper is working', async () => {
+    const rules: Array<{ trying?: boolean; helped?: boolean }> = [];
+    const { run } = await setup([fails, fails, passes], queue({ rescue: cloud, maxHelpUsd: 5 }), { advise, guard: (_id, value) => { if (value.trying) rules.push(value); } });
+    await run();
+    expect(rules.map((value) => value.helped)).toEqual([true, true, false]);
+
+    const guard = new BuildGuard();
+    guard.set('c', { unattended: false, checkCommand: 'npm test', trying: true, helped: true });
+    for (let edit = 1; edit < EDITS_BEFORE_HELP; edit += 1) guard.noteEdit('c', 'a.ts');
+    expect(guard.stuck('c')).toBeNull();
+    guard.noteEdit('c', 'a.ts');
+    expect(guard.stuck('c')).toContain(`${EDITS_BEFORE_HELP} times`);
+
+    const progress = new CheckProgress();
+    const failure = { exitCode: 1, stdout: 'FAIL a.test.js' };
+    const see = () => progress.observe('run_command', { command: 'npm test' }, failure, SAME_FAILURES_BEFORE_HELP).kind;
+    expect([see(), see(), see()]).toEqual(['ok', 'warn', 'stuck']);
+  });
+
+  it('ends a try that goes round in circles on one file, and gets cloud advice', async () => {
+    const guard = new BuildGuard();
+    const looping = new Set<string>();
+    const { run, auto, asked } = await setup([fails, passes], queue({ rescue: cloud, maxHelpUsd: 1 }), {
+      guard: (id, rules) => guard.set(id, rules),
+      stuck: (id) => guard.stuck(id),
+      check: async () => ({ passed: false, output: 'Unable to find the field' }),
+      advise,
+    });
+    const started = auto.start.getMockImplementation()!;
+    // The first try never ends by itself: it only rewrites the same test file, as the real run did.
+    auto.start.mockImplementationOnce(async (input: unknown) => {
+      await started(input);
+      const id = (input as { conversationId: string }).conversationId;
+      looping.add(id);
+      for (let edit = 0; edit < EDITS_BEFORE_STUCK; edit += 1) guard.noteEdit(id, 'src/SettingsView.test.jsx');
+    });
+    auto.isRunning.mockImplementation((id: string) => looping.has(id));
+    auto.stop.mockImplementation(async (id: string) => { looping.delete(id); return null; });
+    const done = await run();
+    expect(auto.stop).toHaveBeenCalledWith('conv1');
+    expect(asked()[1]!.prompt).toContain('Rename it in both places.');
+    expect(done.tasks[0]).toMatchObject({ state: 'passed', help: [{ kind: 'advice' }] });
+  });
+
+  it('takes a try that was only polishing finished work as passed', async () => {
+    let live = true;
+    const { run, auto } = await setup([passes], queue(), { stuck: () => 'it changed a file 10 times', check: async () => ({ passed: true, output: 'ok' }) });
+    auto.isRunning.mockImplementation(() => live);
+    auto.stop.mockImplementation(async () => { live = false; return null; });
+    expect((await run()).tasks[0]!.state).toBe('passed');
+  });
+
+  it('gives a build approved without help the helpers and the branch chosen now', async () => {
+    let branch = 'main';
+    const { service, run, settle, asked } = await setup([fails, passes], queue({ apiConnection: undefined }), {
+      advise, startBranch: async () => { branch = 'kai/build-old'; return { branch }; }, currentBranch: async () => branch,
+    });
+    expect((await run()).state).toBe('parked');
+    await service.configure('q1', { ...cloud, model: 'other', reviewer: null, rescue: cloud, maxHelpUsd: 1, ownBranch: 'Old build' });
+    await service.approve('q1', 1);
+    const done = await settle();
+    expect(done).toMatchObject({ state: 'finished', branch: 'kai/build-old', settings: { agent: 'codex', model: 'other', rescue: { model: 'big' } } });
+    expect(asked().at(-1)).toMatchObject({ agent: 'codex', model: 'other' });
   });
 
   it('stops everything when a commit appears during a task', async () => {
@@ -272,6 +385,24 @@ describe('the build rules', () => {
       expect(guard.judge(id, 'task', { prompt: 'x' })?.decision).toBe('deny');
     }
     expect(guard.judge('watched', 'mcp_github_list_commits', {})).toBeNull();
+  });
+
+  it('notices going in circles only while a try is under way', () => {
+    const tries = new BuildGuard();
+    tries.set('c', { unattended: false, checkCommand: 'npm test', trying: true });
+    for (let edit = 1; edit < EDITS_BEFORE_STUCK; edit += 1) tries.noteEdit('c', 'a.ts');
+    tries.noteEdit('c', 'b.ts');
+    expect(tries.stuck('c')).toBeNull();
+    notifyRepeatDetected('c');
+    expect(tries.stuck('c')).toContain('same paragraph');
+    // A new try starts clean, and a chat after the try is left to the person.
+    tries.set('c', { unattended: false, checkCommand: 'npm test', trying: true });
+    expect(tries.stuck('c')).toBeNull();
+    tries.set('c', { unattended: false, checkCommand: 'npm test' });
+    for (let edit = 0; edit < EDITS_BEFORE_STUCK * 2; edit += 1) tries.noteEdit('c', 'a.ts');
+    notifyRepeatDetected('c');
+    tries.stick('c', 'anything');
+    expect(tries.stuck('c')).toBeNull();
   });
 
   it('asks before destroying when someone is there, refuses when nobody is, and leaves other runs alone', () => {

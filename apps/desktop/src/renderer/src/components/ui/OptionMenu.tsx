@@ -6,6 +6,8 @@ import { UiButton } from '../UiButton';
 export interface OptionMenuOption<T extends string> {
   value: T;
   label: string;
+  /** A shorter name for the closed button, when the full label is only needed in the list. */
+  triggerLabel?: string;
   /** A line under the label that says what the choice does. */
   description?: string;
   /** A heading above the first option that names this group; later options with the same group sit under it. */
@@ -140,7 +142,7 @@ export function OptionMenu<T extends string>({ ariaLabel, className = '', disabl
         title={title}
       >
         {icon}
-        <span className="max-w-[9rem] truncate">{labelPrefix ? `${labelPrefix}: ` : ''}{selectedOption?.label ?? value}</span>
+        <span className="max-w-[9rem] truncate">{labelPrefix ? `${labelPrefix}: ` : ''}{selectedOption?.triggerLabel ?? selectedOption?.label ?? value}</span>
         <ChevronDown size={11} className={`shrink-0 transition-transform ${open ? 'rotate-180 text-[var(--accent)]' : ''}`} aria-hidden="true" />
       </UiButton>
       {open && createPortal((

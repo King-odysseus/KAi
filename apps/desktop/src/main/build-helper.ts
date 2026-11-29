@@ -33,12 +33,13 @@ export function buildHelper(ports: BuildHelperPorts): Required<Pick<TaskQueuePor
   /** One read-only call, with one chance to put an unreadable reply right. */
   const consult = async <T>(work: TaskWork, role: RoleRun, budgetUsd: number, title: string, prompt: string, read: (output: string) => T): Promise<{ value: T; costUsd: number | null }> => {
     const conversationId = await ports.createConversation(work.projectId, `${title}: ${work.task.title}`.slice(0, 64));
+    work.onConversation?.(conversationId);
     let spent: number | null = null;
     const ask = async (text: string, toolRoundLimit: number): Promise<string> => {
       const left = budgetUsd - (spent ?? 0);
       const result = await ports.ask({
-        conversationId, prompt: text.slice(0, 20_000), ...role, autonomy: 'plan', freshSession: true, toolRoundLimit,
-        ...(left > 0 ? { maxCostUsd: Math.min(100, Math.max(0.01, left)) } : {}),
+        conversationId, prompt: text.slice(0, 20_000), ...role, autonomy: 'plan', freshSession: true, toolRoundLimit, focusedContext: true,
+        ...(Number.isFinite(left) && left > 0 ? { maxCostUsd: Math.min(100, Math.max(0.01, left)) } : {}),
       }, work.ownerWindowId);
       if (result.costUsd !== undefined) spent = (spent ?? 0) + result.costUsd;
       if (result.status !== 'completed' || !result.output.trim()) throw new Error(result.error || 'The model did not finish its reply.');

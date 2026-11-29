@@ -161,10 +161,37 @@ Worker cannot be stopped command by command. The report does not list commands t
 | It still fails | The cloud model takes over that task, within the spending limit |
 | That fails too | KAI explains, says what the cloud model thinks is wrong, and offers: try again with a changed check or note, skip it, or undo it |
 
-- The default limit for cloud help is $1 a build and can be changed on the screen. Every step in shows its cost.
+- A try that goes round in circles is ended, so help can start: with cloud help ready, the same file changed six times
+  or the same failure three times (ten and four without it), or repeated replies. If the check passes at that moment,
+  the task counts as passed.
+- Continuing or retrying a build uses the helpers chosen on the screen at that moment, and the screen says whether
+  cloud help is on.
+- The default limit for cloud help is $1 a build. On the screen any amount can be typed, or no limit chosen. Every step
+  in shows its cost.
   Reviews may use up to half of it, so some is left for a task that gets stuck. A command-line agent that reports no
   cost is not held back by the limit.
 - "Gateway only" never calls it.
+
+**Why a model on your own hardware went round in circles (found 2026-11-29, fixed)**
+
+A run took 222 steps and 34 minutes and was still stuck on one test. Mostly KAI gave it wrong or missing feedback:
+
+- It was not told that commands run in Git Bash, and used Windows commands.
+- Test commands piped into `tail` or `grep` reported success when tests failed, so repeated failures went unnoticed.
+- An edit that replaced text with the same text reported success.
+- A build task carried notes and memories from other work, filled its window, and forgot what it had tried.
+
+Now the shell is said, a failure hidden by a pipe counts, an edit that changes nothing is refused, a build task on own
+hardware starts with far shorter instructions, and the failing check and past changes survive when memory is
+compressed. Still to test: whether sampling settings or passing the model's reasoning back reduces repetition.
+
+**What the first real cloud build showed (2026-11-29, fixed)**
+
+A model was started and a review paid for on a task that needed no change, and the screen showed nothing while the
+review ran for about four minutes. Now a task with nothing changed is not reviewed; a task that only runs a test suite
+is run by KAI, with a model only if it fails; checks, advice and reviews are shown with a timer, and a review can be
+skipped; and cloud planning, tasks, reviews and advice are sent the same short context as a task on own hardware.
+None of the build feature has yet been rehearsed end to end in the installed app.
 
 **T1. Trust (built)**
 

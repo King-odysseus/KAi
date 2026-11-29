@@ -41,6 +41,8 @@ export const buildTaskSchema = z.object({
   instructions: z.string().trim().min(1).max(8_000),
   files: z.array(projectPath).max(30),
   check: z.string().trim().max(1_000),
+  /** The task only runs its check, such as a whole test suite, and needs a model only if that fails. */
+  onlyCheck: z.boolean().optional(),
 }).strict();
 export type BuildTask = z.infer<typeof buildTaskSchema>;
 
@@ -68,7 +70,7 @@ export const buildSessionSchema = z.object({
   tasks: z.array(buildTaskSchema).max(30),
   queueId: z.string().min(1).nullable(),
   /** The most cloud help may cost in one build, in US dollars. */
-  maxHelpUsd: z.number().min(0).max(1_000).optional(),
+  maxHelpUsd: z.number().min(0).nullable().optional(),
   /** The conversation the Planner is working in right now, while it is. */
   planning: z.string().min(1).nullable(),
   error: z.string().max(2_000).nullable(),
@@ -84,7 +86,10 @@ export interface BuildView {
 
 const projectId = z.string().min(1);
 export const buildProjectInputSchema = z.object({ projectId }).strict();
-export const buildContinueInputSchema = z.object({ projectId, pace: z.enum(BUILD_PACES).optional() }).strict();
+/** Who does the work and who helps, as chosen on the screen when a build is told to go on. */
+export const buildHelpChoiceSchema = z.object({ mode: z.enum(BUILD_MODES), cloud: roleTargetSchema.nullable(), maxHelpUsd: z.number().min(0).nullable().optional() }).strict();
+export type BuildHelpChoice = z.infer<typeof buildHelpChoiceSchema>;
+export const buildContinueInputSchema = z.object({ projectId, pace: z.enum(BUILD_PACES).optional(), help: buildHelpChoiceSchema.optional() }).strict();
 export const buildPaceInputSchema = z.object({ projectId, pace: z.enum(BUILD_PACES), access: z.enum(BUILD_ACCESS).optional() }).strict();
 export const buildSendInputSchema = z.object({
   projectId,
@@ -100,13 +105,13 @@ export const buildApproveTasksInputSchema = z.object({
   cloud: roleTargetSchema.nullable(),
   pace: z.enum(BUILD_PACES),
   access: z.enum(BUILD_ACCESS).optional(),
-  maxHelpUsd: z.number().min(0).max(1_000).optional(),
+  maxHelpUsd: z.number().min(0).nullable().optional(),
 }).strict();
 /**
  * retry: try a task again. skip: leave it and go on. undo: put its files back as they were before it.
- * accept: take work the review objected to. bring-back: restore work that was put back.
+ * accept: take work the review objected to. bring-back: restore work that was put back. skip-review: stop waiting for a review.
  */
-export const BUILD_TASK_ACTIONS = ['retry', 'skip', 'undo', 'accept', 'bring-back'] as const;
+export const BUILD_TASK_ACTIONS = ['retry', 'skip', 'undo', 'accept', 'bring-back', 'skip-review'] as const;
 export type BuildTaskAction = (typeof BUILD_TASK_ACTIONS)[number];
 /** What the person alters before a task is tried again: its check, or something to add to it. */
 export const buildTaskChangeSchema = z.object({
@@ -114,7 +119,7 @@ export const buildTaskChangeSchema = z.object({
   note: z.string().trim().min(1).max(2_000).optional(),
 }).strict();
 export type BuildTaskChange = z.infer<typeof buildTaskChangeSchema>;
-export const buildTaskActionInputSchema = z.object({ projectId, taskId: z.string().min(1), action: z.enum(BUILD_TASK_ACTIONS), change: buildTaskChangeSchema.optional() }).strict();
+export const buildTaskActionInputSchema = z.object({ projectId, taskId: z.string().min(1), action: z.enum(BUILD_TASK_ACTIONS), change: buildTaskChangeSchema.optional(), help: buildHelpChoiceSchema.optional() }).strict();
 export type BuildSendInput = z.infer<typeof buildSendInputSchema>;
 export type BuildApproveBriefInput = z.infer<typeof buildApproveBriefInputSchema>;
 export type BuildApproveTasksInput = z.infer<typeof buildApproveTasksInputSchema>;

@@ -9,6 +9,7 @@ import {
   type AppSettings,
   type BuildApproveBriefInput,
   type BuildApproveTasksInput,
+  type BuildHelpChoice,
   type BuildMessage,
   type BuildPace,
   type BuildAccess,
@@ -36,7 +37,7 @@ export interface BuildWithMePorts {
   cancel(conversationId: string): void;
   /** Gives or takes back full access for a task that is already running. */
   setFullAccess?(conversationId: string, full: boolean): void;
-  queue: Pick<DesktopTaskQueue, 'read' | 'save' | 'approve' | 'stop' | 'setPace' | 'retry' | 'skip' | 'undo' | 'accept' | 'bringBack'>;
+  queue: Pick<DesktopTaskQueue, 'read' | 'save' | 'approve' | 'stop' | 'setPace' | 'retry' | 'skip' | 'undo' | 'accept' | 'bringBack' | 'configure' | 'skipReview'>;
   now?(): string;
 }
 
@@ -91,7 +92,7 @@ export class DesktopBuildWithMe {
     // After a build, the next message starts the next piece of work. The brief stays: it is the project's memory.
     if (session.step === 'build' || session.step === 'report') {
       // The Planner is told which of the last build's checks could not show anything, so it does not write them again.
-      const weak = view.queue?.tasks.filter((task) => task.checkNote).map((task) => `“${task.title}” (${task.checkCommand})`) ?? [];
+      const weak = view.queue?.tasks.filter((task) => task.checkNote?.startsWith('This check already passed')).map((task) => `“${task.title}” (${task.checkCommand})`) ?? [];
       const messages = weak.length ? said(session.messages, 'kai', `These checks passed before any work was done, so they showed nothing: ${weak.join(', ')}.`, this.now()) : session.messages;
       session = { ...session, messages, step: 'describe', tasks: [], questions: [], queueId: null };
     }
@@ -133,7 +134,7 @@ export class DesktopBuildWithMe {
         ...runWith(roles.worker),
         ...paceSettings(input.pace, input.access ?? session.access),
         ...helpSettings(input.mode, roles),
-        maxHelpUsd: input.maxHelpUsd ?? session.maxHelpUsd ?? DEFAULT_HELP_USD,
+        maxHelpUsd: chosenLimit(input.maxHelpUsd, session.maxHelpUsd),
         ownBranch: session.brief.title.slice(0, 200),
       },
       tasks: input.tasks.map((task) => ({
@@ -142,6 +143,7 @@ export class DesktopBuildWithMe {
         instructions: `${task.instructions}${BRIEF_MARK}${brief}`.slice(0, 20_000),
         allowedFiles: task.files,
         checkCommand: task.check,
+        ...(task.onlyCheck === undefined ? {} : { onlyCheck: task.onlyCheck }),
         state: 'pending' as const,
         reason: null,
         conversationId: null,
@@ -152,31 +154,55 @@ export class DesktopBuildWithMe {
     const saved = await this.ports.queue.save(queue);
     // If it cannot start (another queue is running in this project), the list stays here to be approved later.
     await this.ports.queue.approve(saved.id, ownerWindowId);
-    await this.write({ ...session, step: 'build', mode: input.mode, cloud: input.cloud, pace: input.pace, access: input.access ?? session.access, maxHelpUsd: input.maxHelpUsd ?? session.maxHelpUsd, tasks: input.tasks, queueId: saved.id, error: null });
+    await this.write({ ...session, step: 'build', mode: input.mode, cloud: input.cloud, pace: input.pace, access: input.access ?? session.access, maxHelpUsd: input.maxHelpUsd === undefined ? session.maxHelpUsd : input.maxHelpUsd, tasks: input.tasks, queueId: saved.id, error: null });
     return this.read(input.projectId);
   }
 
   /** Goes on after a pause, or tries again from the first task that has not passed. */
-  async continue(projectId: string, ownerWindowId: number, pace?: BuildPace): Promise<BuildView> {
+  async continue(projectId: string, ownerWindowId: number, pace?: BuildPace, help?: BuildHelpChoice): Promise<BuildView> {
     const { session, queue } = await this.read(projectId);
     if (!session?.queueId || !queue) throw new Error('There is no build to continue.');
     if (pace) await this.ports.queue.setPace(session.queueId, paceSettings(pace, session.access));
+    const chosen = await this.useHelp(session, help);
     await this.ports.queue.approve(session.queueId, ownerWindowId);
-    await this.write({ ...session, step: 'build', pace: pace ?? session.pace, error: null });
+    await this.write({ ...chosen, step: 'build', pace: pace ?? session.pace, error: null });
     return this.read(projectId);
   }
 
   /** Tries a task again, leaves it out, takes it, puts its files back or brings them back. */
-  async taskAction(projectId: string, taskId: string, action: BuildTaskAction, ownerWindowId: number, change?: BuildTaskChange): Promise<BuildView> {
-    const { session } = await this.read(projectId);
+  async taskAction(projectId: string, taskId: string, action: BuildTaskAction, ownerWindowId: number, change?: BuildTaskChange, help?: BuildHelpChoice): Promise<BuildView> {
+    let { session } = await this.read(projectId);
     if (!session?.queueId) throw new Error('There is no build here.');
-    if (action === 'retry') await this.ports.queue.retry(session.queueId, taskId, ownerWindowId, change);
-    else if (action === 'skip') await this.ports.queue.skip(session.queueId, taskId);
-    else if (action === 'undo') await this.ports.queue.undo(session.queueId, taskId);
-    else if (action === 'accept') await this.ports.queue.accept(session.queueId, taskId);
-    else await this.ports.queue.bringBack(session.queueId, taskId);
+    // Asked while the build runs, and changes nothing about the session.
+    if (action === 'skip-review') {
+      await this.ports.queue.skipReview(session.queueId);
+      return this.read(projectId);
+    }
+    if (action === 'retry') {
+      session = await this.useHelp(session, help);
+      await this.ports.queue.retry(session.queueId!, taskId, ownerWindowId, change);
+    }
+    else if (action === 'skip') await this.ports.queue.skip(session.queueId!, taskId);
+    else if (action === 'undo') await this.ports.queue.undo(session.queueId!, taskId);
+    else if (action === 'accept') await this.ports.queue.accept(session.queueId!, taskId);
+    else await this.ports.queue.bringBack(session.queueId!, taskId);
     await this.write({ ...session, step: 'build', error: null });
     return this.read(projectId);
+  }
+
+  /** Gives a build that is about to go on the helpers chosen now, and returns the session that says so. */
+  private async useHelp(session: BuildSession, help?: BuildHelpChoice): Promise<BuildSession> {
+    const mode = help?.mode ?? session.mode;
+    const cloud = help ? help.cloud : session.cloud;
+    const maxHelpUsd = help?.maxHelpUsd === undefined ? session.maxHelpUsd : help.maxHelpUsd;
+    const roles = await this.roles(mode, cloud);
+    await this.ports.queue.configure(session.queueId!, {
+      ...runWith(roles.worker),
+      ...helpSettings(mode, roles),
+      maxHelpUsd: chosenLimit(maxHelpUsd),
+      ownBranch: session.brief?.title.slice(0, 200),
+    });
+    return { ...session, mode, cloud, maxHelpUsd };
   }
 
   async setPace(projectId: string, pace: BuildPace, access?: BuildAccess): Promise<BuildView> {
@@ -235,7 +261,7 @@ export class DesktopBuildWithMe {
     const conversationId = session.planning!;
     const current = (): boolean => this.planning.get(session.projectId) === conversationId;
     const ask = async (prompt: string, toolRoundLimit: number = READ_ROUNDS[stage]): Promise<string> => {
-      const result = await this.ports.ask({ conversationId, prompt, ...runWith(roles.planner), autonomy: 'plan', freshSession: true, toolRoundLimit }, ownerWindowId);
+      const result = await this.ports.ask({ conversationId, prompt, ...runWith(roles.planner), autonomy: 'plan', freshSession: true, toolRoundLimit, focusedContext: true }, ownerWindowId);
       if (result.status !== 'completed' || !result.output.trim()) throw new Error(result.error || 'The Planner did not finish its reply.');
       return result.output;
     };
@@ -310,6 +336,12 @@ const paceSettings = (pace: BuildPace, access: BuildAccess): { autonomy: 'ask' |
   pauseBetween: pace === 'watch' || pace === 'between',
   unattended: pace === 'overnight',
 });
+
+/** The first limit that was chosen, where null is the choice of no limit; else the usual one. */
+function chosenLimit(...choices: Array<number | null | undefined>): number | null {
+  const chosen = choices.find((value) => value !== undefined);
+  return chosen === undefined ? DEFAULT_HELP_USD : chosen;
+}
 
 /**
  * Who reads a task's changes and who steps in when it keeps failing. On your own hardware a fresh run of the same model

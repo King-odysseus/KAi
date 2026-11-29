@@ -1,4 +1,11 @@
 import { buildCommandRisk, unsavedExisting } from './build-safety';
+import { onRepeatDetected } from './repeat-watch';
+
+/** One file changed this many times in a single try is a model rewriting its way round a problem. */
+export const EDITS_BEFORE_STUCK = 10;
+/** With cloud help ready to take the next step, waiting longer only wastes time, so both signs count sooner. */
+export const EDITS_BEFORE_HELP = 6;
+export const SAME_FAILURES_BEFORE_HELP = 3;
 
 /** Words in an outside tool's name that mean it changes a repository or a running service. */
 const PUBLISHING_WORDS = new Set(['push', 'publish', 'deploy', 'redeploy', 'release', 'merge', 'commit']);
@@ -22,6 +29,10 @@ export interface BuildRules {
   unattended: boolean;
   /** The task's agreed check, which runs without being asked about. */
   checkCommand: string;
+  /** A try at the task is under way, so going round in circles ends it. */
+  trying?: boolean;
+  /** Cloud help is ready to step in if this try ends. */
+  helped?: boolean;
 }
 
 export type BuildVerdict = { decision: 'deny'; reason: string } | { decision: 'ask'; reason: string } | { decision: 'allow' } | null;
@@ -36,7 +47,42 @@ const COMMAND_TOOLS: Record<string, string> = { run_command: 'command', terminal
 export class BuildGuard {
   private readonly runs = new Map<string, BuildRules>();
 
-  set(conversationId: string, rules: BuildRules): void { this.runs.set(conversationId, rules); }
+  /** Why a try is going round in circles. */
+  private readonly circling = new Map<string, string>();
+  private readonly edits = new Map<string, Map<string, number>>();
+  private readonly listening = new Map<string, () => void>();
+
+  set(conversationId: string, rules: BuildRules): void {
+    this.listening.get(conversationId)?.();
+    this.listening.delete(conversationId);
+    this.runs.set(conversationId, rules);
+    if (!rules.trying) return;
+    this.circling.delete(conversationId);
+    this.edits.delete(conversationId);
+    // The watch on a run's words only ever warned. In a build there is somewhere to go from here.
+    this.listening.set(conversationId, onRepeatDetected(conversationId, () => this.stick(conversationId, 'it kept writing the same paragraph')));
+  }
+
+  trying(conversationId: string): boolean { return this.runs.get(conversationId)?.trying === true; }
+
+  /** True while a try is under way that cloud help can follow. */
+  helped(conversationId: string): boolean { return this.trying(conversationId) && this.runs.get(conversationId)?.helped === true; }
+
+  /** Marks a try as going round in circles. The first reason found is the one kept. */
+  stick(conversationId: string, reason: string): void {
+    if (this.trying(conversationId) && !this.circling.has(conversationId)) this.circling.set(conversationId, reason);
+  }
+
+  stuck(conversationId: string): string | null { return this.circling.get(conversationId) ?? null; }
+
+  /** Counts a change to a file: a check that fails differently each time shows up only as the same file changed again. */
+  noteEdit(conversationId: string, file: string): void {
+    if (!this.trying(conversationId)) return;
+    const files = this.edits.get(conversationId) ?? new Map<string, number>();
+    const count = (files.get(file) ?? 0) + 1;
+    this.edits.set(conversationId, files.set(file, count));
+    if (count >= (this.helped(conversationId) ? EDITS_BEFORE_HELP : EDITS_BEFORE_STUCK)) this.stick(conversationId, `it changed ${file} ${count} times`);
+  }
 
   rules(conversationId: string): BuildRules | undefined { return this.runs.get(conversationId); }
 

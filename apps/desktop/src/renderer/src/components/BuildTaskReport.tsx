@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { BuildTaskAction, BuildTaskChange, TaskQueueTask } from '@kai/contracts';
 import { ArchiveRestore, Check, Circle, CircleAlert, CircleSlash, ExternalLink, Eye, LoaderCircle, RotateCcw, SkipForward, Undo2 } from 'lucide-react';
 import { confirmDialog } from './AppDialog';
@@ -19,6 +19,17 @@ function StateIcon({ state }: { state: TaskQueueTask['state'] }): ReactNode {
   if (state === 'skipped') return <CircleSlash size={16} aria-label={label} />;
   if (state === 'undone') return <Undo2 size={16} aria-label={label} />;
   return <Circle size={16} aria-label={label} />;
+}
+
+/** How long something has been going on, counting up once a second. */
+export function Since({ iso }: { iso: string }): ReactNode {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1_000));
+  return <>{seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`}</>;
 }
 
 /** What a cloud model thinks is wrong, from its latest advice. */
@@ -49,6 +60,8 @@ export function BuildTaskReport({ task, index, running = false, busy = false, on
   const judging = task.state === 'needs-look';
   const canUndo = !running && Boolean(task.checkpoint) && task.state !== 'undone' && task.state !== 'running' && task.state !== 'pending';
   const canBringBack = !running && Boolean(task.savedWork) && (unresolved || judging);
+  const helping = task.state === 'running' ? task.help?.at(-1)?.kind : undefined;
+  const stateName = helping === 'takeover' ? 'Cloud model is doing it' : helping === 'advice' ? 'Building with cloud advice' : STATE_NAMES[task.state];
   const note = task.reason ?? (task.checkNote && task.state === 'passed' ? 'Check this one: its check could not show much.' : null);
   const undo = async (): Promise<void> => {
     if (await confirmUndo(task.title)) onAction(task.id, 'undo');
@@ -58,8 +71,9 @@ export function BuildTaskReport({ task, index, running = false, busy = false, on
       <StateIcon state={task.state} />
       <button type="button" className="bwm-task-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         <span>{index + 1}. {task.title}</span>
-        <small className={task.state === 'running' || task.state === 'parked' || judging ? 'bwm-waiting' : undefined}>{STATE_NAMES[task.state]}{note ? ` · ${note}` : ''}</small>
+        <small className={task.state === 'running' || task.state === 'parked' || judging ? 'bwm-waiting' : undefined}>{stateName}{task.busyWith ? <> · {task.busyWith.label} · <Since iso={task.busyWith.since} /></> : note ? ` · ${note}` : ''}</small>
       </button>
+      {task.busyWith?.kind === 'review' && <UiButton type="button" className="secondary-button" disabled={busy} title="Stop waiting. The task is judged by its check alone." onClick={() => onAction(task.id, 'skip-review')}><SkipForward size={13} /> Skip review</UiButton>}
       {task.conversationId && <UiButton type="button" className="link-button" onClick={() => onOpenConversation(task.conversationId!)}><ExternalLink size={13} /> {task.state === 'running' ? 'Watch it work' : 'Open'}</UiButton>}
     </div>
     {open && <div className="bwm-task-report-body">

@@ -1,9 +1,9 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { createDefaultSettings, runsOnOwnHardware, type PersistedEvent, type TaskQueue } from '@kai/contracts';
+import { createDefaultSettings, parseIpcInput, runsOnOwnHardware, type PersistedEvent, type TaskQueue } from '@kai/contracts';
 import { activityLine, elapsed } from '../apps/desktop/src/renderer/src/components/use-run-activity';
-import { answersText, briefOfDraft, cloudChoices, cloudKey } from '../apps/desktop/src/renderer/src/components/build-with-me';
+import { answersText, briefOfDraft, cloudChoices, cloudKey, helpLimitOptions, limitCannotCount, typedAmount } from '../apps/desktop/src/renderer/src/components/build-with-me';
 import { QueueCard, TasksCard } from '../apps/desktop/src/renderer/src/components/BuildWithMeSteps';
 
 const task = { title: 'Add the field', instructions: 'Add it.', files: [], check: '' };
@@ -17,6 +17,18 @@ const queue = (state: TaskQueue['state'], second: 'pending' | 'parked'): TaskQue
 const queueCard = (value: TaskQueue, report: boolean) => renderToStaticMarkup(createElement(QueueCard, { queue: value, report, busy: false, onContinue: nothing, onAction: nothing, onOpenConversation: nothing, onReviewChanges: nothing }));
 
 describe('the Build with me screen', () => {
+  it('takes any spending limit, and says when one cannot be counted', () => {
+    expect(helpLimitOptions('250').map((option) => option.value)).toEqual(['1', '3', '10', '25', '250', 'none', 'other']);
+    expect(helpLimitOptions('none').map((option) => option.value)).toEqual(['1', '3', '10', '25', 'none', 'other']);
+    expect(parseIpcInput('build:continue', { projectId: 'p', help: { mode: 'cloud', cloud: null, maxHelpUsd: null } })).toMatchObject({ help: { maxHelpUsd: null } });
+    expect(typedAmount(' $1,500.50 ')).toBe('1500.5');
+    for (const text of ['', 'lots', '-4', '1.234']) expect(typedAmount(text)).toBeNull();
+    expect(parseIpcInput('build:continue', { projectId: 'p', help: { mode: 'cloud', cloud: null, maxHelpUsd: 25_000 } })).toMatchObject({ help: { maxHelpUsd: 25_000 } });
+    expect(limitCannotCount({ execution: 'cli', agent: 'codex' })).toBe(true);
+    expect(limitCannotCount({ execution: 'cli', agent: 'claude' })).toBe(false);
+    expect(limitCannotCount({ execution: 'api', agent: 'claude' })).toBe(false);
+  });
+
   it('cannot start a task that has no check', () => {
     expect(tasksCard('')).toMatch(/<button[^>]*disabled=""[^>]*>Approve and start/);
     expect(tasksCard('npm test')).not.toMatch(/<button[^>]*disabled=""[^>]*>Approve and start/);

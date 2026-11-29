@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { buildChoice, defaultBuildMode, BUILD_STEPS, type AgentCapability, type AppSettings, type BuildAccess, type BuildMode, type BuildPace, type BuildTask, type BuildView, type IpcResponse, type RoleTarget } from '@kai/contracts';
 import { Cloud, Gauge, LoaderCircle, RotateCcw, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
 import { unwrap } from '../types';
-import { confirmDialog } from './AppDialog';
+import { confirmDialog, promptDialog } from './AppDialog';
 import { BuildApprovals, type BuildApprovalRequest } from './BuildApprovals';
-import { cloudChoices, cloudKey, type CloudChoice } from './build-with-me';
+import { cloudChoices, cloudKey, helpLimitOptions, limitCannotCount, limitValue, NO_LIMIT, OTHER_AMOUNT, typedAmount, type CloudChoice } from './build-with-me';
 import { BriefCard, ModePicker, MODE_NAMES, PACE_NAMES, QuestionsCard, QueueCard, TasksCard } from './BuildWithMeSteps';
 import { Composer, ComposerInput, ComposerPause, ComposerSend, ComposerStop, ComposerToolbar } from './ui/Composer';
 import { useRunActivity } from './use-run-activity';
@@ -38,6 +38,11 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   const [pace, setPace] = useState<BuildPace>('between');
   const [access, setAccess] = useState<BuildAccess>('ask');
   const [maxHelp, setMaxHelp] = useState('1');
+  const chooseHelpLimit = (value: string): void => {
+    if (value !== OTHER_AMOUNT) { setMaxHelp(value); return; }
+    void promptDialog({ title: 'Most to spend on cloud help in a build', label: 'Amount in dollars', initialValue: maxHelp === NO_LIMIT ? '' : maxHelp, placeholder: '50', confirmLabel: 'Set limit', validate: (text) => (typedAmount(text) === null ? 'Type an amount, such as 50 or 7.50.' : null) })
+      .then((text) => { const amount = text === null ? null : typedAmount(text); if (amount !== null) setMaxHelp(amount); });
+  };
   const [tasks, setTasks] = useState<BuildTask[]>([]);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -95,7 +100,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   useEffect(() => { setTasks(JSON.parse(proposed) as BuildTask[]); }, [proposed]);
   useEffect(() => { if (session) setPace(session.pace); }, [session?.id, session?.pace]);
   useEffect(() => { setAccess(session?.access ?? 'ask'); }, [session?.id, session?.access]);
-  useEffect(() => { setMaxHelp(String(session?.maxHelpUsd ?? 1)); }, [session?.id, session?.maxHelpUsd]);
+  useEffect(() => { setMaxHelp(session?.maxHelpUsd === null ? NO_LIMIT : String(session?.maxHelpUsd ?? 1)); }, [session?.id, session?.maxHelpUsd]);
 
   const taskIds = (queue?.tasks ?? []).map((item) => item.conversationId).filter((id): id is string => Boolean(id)).join('\n');
   useEffect(() => {
@@ -117,6 +122,8 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   const choice = buildChoice(chosenMode, { settings, cloud: chosenCloud });
   const blocked = 'unavailable' in choice ? choice.unavailable : null;
   const step = session?.step ?? 'describe';
+  /** Sent whenever a build is told to go on, so it uses the choices on screen and not the ones it started with. */
+  const helpNow = blocked ? undefined : { mode: chosenMode, cloud: chosenCloud, maxHelpUsd: limitValue(maxHelp) };
   const pickCloud = (key: string): void => setCloud(choices.find((item) => item.key === key)?.target ?? null);
   const send = async (text: string): Promise<void> => {
     if (!text.trim() || busy || planning || building || blocked) return;
@@ -139,9 +146,10 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
     setPausedId(null);
   };
   const task = building ? queue?.tasks.findIndex((item) => item.state === 'running') ?? -1 : -1;
+  const between = task >= 0 ? queue!.tasks[task]!.busyWith?.label : undefined;
   const doing = paused ? 'Paused. It carries on from the same point.'
     : planning ? `The Planner is working${activity.line ? ` · ${activity.line}` : ''}`
-    : building ? `${task >= 0 ? `Task ${task + 1} of ${queue!.tasks.length}` : 'Starting the next task'}${activity.line ? ` · ${activity.line}` : ''}`
+    : building ? `${task >= 0 ? `Task ${task + 1} of ${queue!.tasks.length}` : 'Starting the next task'}${between ? ` · ${between}` : activity.line ? ` · ${activity.line}` : ''}`
     : '';
   /** The pace is for the next approval, and for a build already under way. */
   const changePace = (value: BuildPace): void => {
@@ -184,14 +192,14 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
           cloud: chosenCloud,
           pace,
           access,
-          maxHelpUsd: Number(maxHelp),
+          maxHelpUsd: limitValue(maxHelp),
         }))}>
           <ModePicker mode={chosenMode} cloud={chosenCloud} settings={settings} choices={choices} disabled={busy} onMode={setMode} onCloud={pickCloud} />
         </TasksCard>}
         <BuildApprovals requests={waiting} onRespond={onRespond} />
         {queue && (step === 'build' || step === 'report') && <QueueCard queue={queue} report={step === 'report'} busy={busy}
-          onAction={(taskId, action, change) => void act(() => window.kaiDesktop.actOnBuildTask(project.id, taskId, action, change))}
-          onContinue={(next) => void act(() => window.kaiDesktop.continueBuild(project.id, next))}
+          onAction={(taskId, action, change) => void act(() => window.kaiDesktop.actOnBuildTask(project.id, taskId, action, change, helpNow))}
+          onContinue={(next) => void act(() => window.kaiDesktop.continueBuild(project.id, next, helpNow))}
           onOpenConversation={onOpenConversation}
           onReviewChanges={onReviewChanges} />}
       </div>
@@ -204,7 +212,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
           leading={<>
             <OptionMenu ariaLabel="Who does the work" icon={<Cloud size={14} />} disabled={planning || building} value={chosenMode} onChange={setMode} options={(Object.keys(MODE_NAMES) as BuildMode[]).map((value) => ({ value, label: MODE_NAMES[value].name, description: MODE_NAMES[value].note }))} />
             {chosenMode !== 'own' && choices.length > 0 && <OptionMenu ariaLabel="Cloud model" icon={<Sparkles size={14} />} disabled={planning || building} value={cloudKey(chosenCloud)} onChange={pickCloud} options={choices.map((item) => ({ value: item.key, label: item.label }))} />}
-            {chosenMode !== 'own' && <OptionMenu ariaLabel="Most to spend on cloud help in a build" icon={<Wallet size={14} />} disabled={planning || building} value={maxHelp} onChange={setMaxHelp} options={['0.5', '1', '3', '10'].map((value) => ({ value, label: `Help up to $${Number(value)}`, description: 'The most cloud advice, review and takeover may cost in one build.' }))} />}
+            {chosenMode !== 'own' && <OptionMenu ariaLabel="Most to spend on cloud help in a build" icon={<Wallet size={14} />} disabled={planning || building} value={maxHelp} onChange={chooseHelpLimit} title={limitCannotCount(chosenCloud) ? 'This command-line agent reports no cost, so the limit cannot stop it.' : 'The most cloud advice, review and takeover may cost in one build'} options={helpLimitOptions(maxHelp)} />}
             <OptionMenu ariaLabel="Access" icon={<ShieldCheck size={14} />} disabled={planning} value={access} onChange={changeAccess} options={[
               { value: 'ask' as BuildAccess, label: 'Ask before commands', description: 'KAI asks before it runs anything on this computer.' },
               { value: 'full' as BuildAccess, label: 'Full access', description: 'Runs commands without asking. A build still never commits or publishes, and asks before destroying.' },

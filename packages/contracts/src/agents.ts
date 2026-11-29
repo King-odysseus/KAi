@@ -147,6 +147,8 @@ export const agentRunRequestSchema = z
     displayText: z.string().min(1).max(20_000).optional(),
     /** Labels a KAI-written continuation in the transcript without changing its model-facing user role. */
     displaySource: z.enum(['user', 'kai']).optional(),
+    /** A call about one piece of a build: it is sent a short context, without notes and memories from other work. */
+    focusedContext: z.boolean().optional(),
     /** Starts from this prompt alone, without the conversation's earlier turns: a second attempt with a clear head. */
     cleanContext: z.boolean().optional(),
     /** Files and check agreed for this individual task; the change guard and Auto's finish check hold the run to them. */

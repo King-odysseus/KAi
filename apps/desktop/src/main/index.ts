@@ -1784,6 +1784,8 @@ async function startApplication(): Promise<void> {
     auto,
     createConversation: (projectId, title, queueId) => createBlankConversation(projectId, title, { kind: 'build', queueId }),
     guard: (conversationId, rules) => buildGuard.set(conversationId, rules),
+    stuck: (conversationId) => buildGuard.stuck(conversationId),
+    cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId); },
     check: async (projectId, command) => {
       const check = await runCheckCommand(await projectFolder(projectId), command, undefined, pushBlockEnv());
       return { passed: check.exitCode === 0, output: check.output };

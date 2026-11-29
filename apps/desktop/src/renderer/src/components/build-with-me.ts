@@ -56,3 +56,31 @@ export const briefOfDraft = (draft: BriefDraft): BuildBrief => ({
   excluded: lines(draft.excluded),
   works: lines(draft.works),
 });
+
+/** Amounts offered for the most cloud help may cost in a build. Any other amount can be typed. */
+const HELP_AMOUNTS = ['1', '3', '10', '25'];
+export const OTHER_AMOUNT = 'other';
+export const NO_LIMIT = 'none';
+
+export function helpLimitOptions(current: string): Array<{ value: string; label: string; description?: string }> {
+  const amounts = [...new Set([...HELP_AMOUNTS, ...(current === NO_LIMIT ? [] : [current])])].sort((left, right) => Number(left) - Number(right));
+  return [
+    ...amounts.map((value) => ({ value, label: `Help up to $${value}` })),
+    { value: NO_LIMIT, label: 'No limit', description: 'Cloud help carries on as long as it is needed. A long build left running can cost a lot.' },
+    { value: OTHER_AMOUNT, label: 'Other amount…' },
+  ];
+}
+
+/** The chosen option as it is sent: null for no limit. */
+export const limitValue = (choice: string): number | null => (choice === NO_LIMIT ? null : Number(choice));
+
+/** A typed amount as it is kept, or null when it is not an amount of money. */
+export function typedAmount(text: string): string | null {
+  const value = text.trim().replace(/^\$/, '').replace(/,/g, '');
+  return /^\d+(?:\.\d{1,2})?$/.test(value) ? String(Number(value)) : null;
+}
+
+/** A command-line agent other than Claude reports no cost, so a spending limit has nothing to count. */
+export function limitCannotCount(role: { execution?: string; agent?: string } | null | undefined): boolean {
+  return role?.execution === 'cli' && role.agent !== 'claude';
+}

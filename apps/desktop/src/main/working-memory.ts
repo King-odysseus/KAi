@@ -21,6 +21,8 @@ export const CARRIED_FILES_SHARE = 0.5;
  */
 export const MAX_CARRIED_CHARS = 96_000;
 const MAX_ACTIONS = 30;
+/** A file changed this often with a check still failing is being reworked rather than fixed. */
+const REWORKED = 3;
 const MAX_ACTION_CHARS = 160;
 const MAX_CHECK_CHARS = 1_800;
 const MAX_CARRIED_FILE_BYTES = 512 * 1024;
@@ -52,6 +54,9 @@ export class WorkingMemory {
   private readonly actions: string[] = [];
   private readonly steering: string[] = [];
   private lastCheck: { command: string; result: string; excerpt: string } | undefined;
+  /** The newest check that failed and has not passed since: an unrelated command must not push it out of memory. */
+  private failing: { command: string; excerpt: string } | undefined;
+  private readonly changes = new Map<string, number>();
   private sequence = 0;
 
   /**
@@ -68,6 +73,7 @@ export class WorkingMemory {
     if (EDIT_TOOLS.has(name) && ok && typeof args.path === 'string') {
       const file = normalize(args.path);
       this.files.set(file, { touched: ++this.sequence, edited: true });
+      this.changes.set(file, (this.changes.get(file) ?? 0) + 1);
       // Line numbers move with an edit, so what was read before no longer says what the file holds.
       this.forget(file);
     }
@@ -80,11 +86,15 @@ export class WorkingMemory {
     }
     if (CHECK_TOOL.test(name)) {
       const text = [result.stdout, result.stderr, result.error].filter((value): value is string => typeof value === 'string' && value.length > 0).join('\n');
+      const command = String(args.command ?? args.path ?? name).slice(0, 300);
+      const failed = result.hiddenFailure === true || (typeof result.exitCode === 'number' ? result.exitCode !== 0 : !ok);
       this.lastCheck = {
-        command: String(args.command ?? args.path ?? name).slice(0, 300),
-        result: typeof result.exitCode === 'number' ? `exit ${result.exitCode}` : ok ? 'passed' : 'failed',
+        command,
+        result: result.hiddenFailure === true ? 'failed, although the exit code was 0' : typeof result.exitCode === 'number' ? `exit ${result.exitCode}` : ok ? 'passed' : 'failed',
         excerpt: shortenLog(text, MAX_CHECK_CHARS),
       };
+      if (failed) this.failing = { command, excerpt: this.lastCheck.excerpt };
+      else if (this.failing?.command === command) this.failing = undefined;
     }
     return output;
   }
@@ -144,9 +154,12 @@ export class WorkingMemory {
     const parts: string[] = ['[Working memory: KAI set the earlier steps aside to keep the request within the model\'s window. This is what they came to.]'];
     if (this.steering.length) parts.push(`The person told you, during this run:\n${this.steering.map((line) => `- ${line}`).join('\n')}`);
     const changed = [...this.files].filter(([, state]) => state.edited).map(([file]) => file);
-    if (changed.length) parts.push(`Files you changed: ${changed.join(', ')}`);
+    if (changed.length) parts.push(`Files you changed: ${changed.map((file) => `${file} (${this.changes.get(file) ?? 1}x)`).join(', ')}`);
+    const reworked = [...this.changes].filter(([, count]) => count >= REWORKED);
+    if (this.failing && reworked.length) parts.push(`You have already changed ${reworked.map(([file, count]) => `${file} ${count} times`).join(' and ')} and the check still fails. Do not repeat an earlier attempt: read the failing test and the code it tests, find the cause, then change one thing.`);
     if (this.actions.length) parts.push(`Your latest steps, oldest first:\n${this.actions.join('\n')}`);
     if (this.lastCheck) parts.push(`Last check: ${this.lastCheck.command} (${this.lastCheck.result})${this.lastCheck.excerpt ? `\n${this.lastCheck.excerpt}` : ''}`);
+    if (this.failing && this.failing.command !== this.lastCheck?.command) parts.push(`Still failing: ${this.failing.command}\n${this.failing.excerpt}`);
     if (lastSaid.trim()) parts.push(`Last thing you said: ${lastSaid.trim().replace(/\s+/g, ' ').slice(0, 400)}`);
 
     const byRecency = [...this.files].sort((left, right) => right[1].touched - left[1].touched);

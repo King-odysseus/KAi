@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { buildApproveBriefInputSchema, buildApproveTasksInputSchema, buildContinueInputSchema, buildPaceInputSchema, type BuildPace, type BuildAccess, type BuildTaskAction, type BuildTaskChange, buildTaskActionInputSchema, buildProjectInputSchema, buildSendInputSchema, type BuildApproveBriefInput, type BuildApproveTasksInput, type BuildSendInput, type BuildView } from './build-session';
+import { buildApproveBriefInputSchema, buildApproveTasksInputSchema, buildContinueInputSchema, buildPaceInputSchema, type BuildPace, type BuildAccess, type BuildTaskAction, type BuildTaskChange, type BuildHelpChoice, buildTaskActionInputSchema, buildProjectInputSchema, buildSendInputSchema, type BuildApproveBriefInput, type BuildApproveTasksInput, type BuildSendInput, type BuildView } from './build-session';
 import { taskQueueApproveInputSchema, taskQueueReadInputSchema, taskQueueSaveInputSchema, taskQueueStopInputSchema, type TaskQueue } from './task-queue';
 import type { PlaywrightViewportStatus } from './playwright-viewport';
 import { leadEditInputSchema, leadEditDecisionSchema } from './lead-edits';
@@ -1835,13 +1835,13 @@ export interface KaiDesktopBridge {
   sendBuild(request: BuildSendInput): Promise<IpcResponse<BuildView>>;
   approveBuildBrief(request: BuildApproveBriefInput): Promise<IpcResponse<BuildView>>;
   approveBuildTasks(request: BuildApproveTasksInput): Promise<IpcResponse<BuildView>>;
-  continueBuild(projectId: string, pace?: BuildPace): Promise<IpcResponse<BuildView>>;
+  continueBuild(projectId: string, pace?: BuildPace, help?: BuildHelpChoice): Promise<IpcResponse<BuildView>>;
   /** Changes how much a build does on its own, also while it runs. */
   setBuildPace(projectId: string, pace: BuildPace, access?: BuildAccess): Promise<IpcResponse<BuildView>>;
   stopBuild(projectId: string): Promise<IpcResponse<BuildView>>;
   resetBuild(projectId: string): Promise<IpcResponse<BuildView>>;
   /** Retry, skip or undo one task of a build. */
-  actOnBuildTask(projectId: string, taskId: string, action: BuildTaskAction, change?: BuildTaskChange): Promise<IpcResponse<BuildView>>;
+  actOnBuildTask(projectId: string, taskId: string, action: BuildTaskAction, change?: BuildTaskChange, help?: BuildHelpChoice): Promise<IpcResponse<BuildView>>;
   stopAuto(request: AutoConversationInput): Promise<IpcResponse<AutoStatus | null>>;
   autoStatus(request: AutoConversationInput): Promise<IpcResponse<AutoStatus | null>>;
   /** Stops Auto from starting another turn; the turn in flight is left alone. */

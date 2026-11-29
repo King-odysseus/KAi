@@ -59,7 +59,7 @@ import { cacheSavingsUsd, estimateCostUsd } from './usage-budget';
 import { WebToolRuntime } from './web-tools';
 import { applyPermissionRules } from './permission-rules';
 import { deferExternalTools } from './deferred-tools';
-import { buildGuard } from './build-guard';
+import { buildGuard, SAME_FAILURES_BEFORE_HELP } from './build-guard';
 import type { ToolHookRunner } from './automation';
 import { RateLimitError, RequestPacer } from './rate-limit';
 import { DEFAULT_MAX_RUN_COST_USD, maxRunCostFromEnvironment, REPEAT_STOP_MESSAGE, REPEAT_WARNING, type RunGuard } from './run-guard';
@@ -3789,6 +3789,7 @@ async function executeToolCalls(
       }
     }
     toolRuntime.guard.noteToolOutcome(execution.ok);
+    if (execution.ok && execution.changedFile) buildGuard.noteEdit(request.conversationId, execution.changedFile.path);
     if (isLeadRun(request)) {
       const progress = leadToolProgress(toolRuntime).observe(name, argumentsValue, execution.output);
       if (progress.notice) execution.output = { ...(asRecord(execution.output) ?? { result: execution.output }), kaiNotice: progress.notice };
@@ -3817,11 +3818,12 @@ async function executeToolCalls(
     if (repeat === 'warn') {
       execution.output = { ...(asRecord(execution.output) ?? { result: execution.output }), kaiNotice: REPEAT_WARNING };
     }
-    // A model on the person's own hardware gets a second kind of watch: different edits, the same failing check.
-    if (toolRuntime.outputLimit && repeat !== 'stop' && !isLeadRun(request)) {
+    // A model on the person's own hardware gets a second kind of watch: different edits, the same failing check. So
+    // does any model working on a build's task.
+    if ((toolRuntime.outputLimit || buildGuard.trying(request.conversationId)) && repeat !== 'stop' && !isLeadRun(request)) {
       const progress = checkProgress(toolRuntime);
       if (execution.changedFile?.diff) progress.noteWrittenFile(execution.changedFile.diff);
-      const verdict = progress.observe(name, argumentsValue, execution.output);
+      const verdict = progress.observe(name, argumentsValue, execution.output, buildGuard.helped(request.conversationId) ? SAME_FAILURES_BEFORE_HELP : undefined);
       if (verdict.kind === 'ok' && verdict.notice) {
         execution.output = { ...(asRecord(execution.output) ?? { result: execution.output }), kaiNotice: verdict.notice };
       } else if (verdict.kind === 'warn') {

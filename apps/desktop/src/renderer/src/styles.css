@@ -7148,7 +7148,7 @@ code {
 
 .context-picker-actions {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px;
 }
 
@@ -14360,6 +14360,7 @@ button.tool-call-head:hover strong { color: var(--mint); }
 .bwm-task-toggle small.bwm-waiting { color: var(--amber); }
 .bwm-check code { overflow-wrap: anywhere; }
 .bwm-branch { margin: 0; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.bwm-no-help { color: var(--amber); }
 .bwm-task-report-body { display: flex; flex-direction: column; gap: 12px; padding: 12px 0 2px 26px; }
 .bwm-task-report-body h3 { display: flex; align-items: center; gap: 6px; }
 .bwm-approval { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border-soft); }

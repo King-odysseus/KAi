@@ -2565,6 +2565,8 @@ export function WorkspaceView({
               <UiButton type="button" disabled={contextBusy} onClick={() => void addGitDiffContext()}><FileDiff size={14} /><span>Uncommitted changes</span></UiButton>
               <UiButton type="button" disabled={contextBusy} onClick={() => void addMemoryContext()}><Brain size={14} /><span>Search memory</span></UiButton>
               <UiButton type="button" disabled={contextBusy} onClick={() => imageInputRef.current?.click()}><Paperclip size={14} /><span>Attach file</span></UiButton>
+              <UiButton type="button" onClick={() => { setContextPickerOpen(false); setPresetsOpen(true); }}><Hash size={14} /><span>Saved prompts and commands</span></UiButton>
+              {activeConversation && <UiButton type="button" onClick={() => { setContextPickerOpen(false); setSideOpen(true); }}><MessageCircleQuestion size={14} /><span>Side question</span></UiButton>}
             </div>
             <label className="input-with-icon context-file-search"><FileSearch size={14} /><UiTextInput autoFocus value={fileQuery} onChange={(event) => setFileQuery(event.target.value)} placeholder="Search project files" /></label>
             <div className="context-file-results">
@@ -2710,7 +2712,7 @@ export function WorkspaceView({
           tone={composerRun?.line.state ?? 'idle'}
           status={composerRun ? (
             <ComposerRunLine
-              state={composerRun.line}
+              state={composerRun.line.who === 'auto' && (running || paused || awaitingApproval) ? { ...composerRun.line, canStop: false } : composerRun.line}
               step={liveStep}
               progress={planProgress}
               busy={stoppingRun || busy}
@@ -2768,20 +2770,16 @@ export function WorkspaceView({
           />
           <ComposerToolbar
             leading={<>
-              <IconButton aria-label="Add context" title="Add files, images, memory, or project context" active={contextPickerOpen} onClick={() => setContextPickerOpen((current) => !current)} icon={<Plus size={15} />} />
-              <IconButton aria-label="Saved prompts" title="Saved prompts" active={presetsOpen} onClick={() => setPresetsOpen((current) => !current)} icon={<Hash size={14} />} />
-              <IconButton aria-label="Slash commands" title="Commands: type / in the message box" onClick={() => { setPrompt((current) => (current.startsWith('/') ? current : `/${current}`)); window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Task prompt"]')?.focus(), 0); }} icon={<span className="font-mono text-[13px] font-semibold leading-none">/</span>} />
+              <IconButton aria-label="Add context" title="Add files or context, use a saved prompt or command, or ask a side question" active={contextPickerOpen || presetsOpen || sideOpen} onClick={() => setContextPickerOpen((current) => !current)} icon={<Plus size={15} />} />
               {activeConversation && <ContextRing tokens={liveTokenEstimate} fixed={fixedContext} limit={compactLimit} busy={busy} running={running} onCompact={onCompactConversation} />}
-              {activeConversation && <IconButton aria-label="Side question" title="Ask a quick question without derailing this conversation" active={sideOpen} onClick={() => setSideOpen((current) => !current)} icon={<MessageCircleQuestion size={14} />} />}
-              <OptionMenu ariaLabel="Access level" disabled={busy} icon={<ShieldCheck size={13} />} labelPrefix="Access" onChange={onSelectAutonomy} options={ACCESS_OPTIONS} title="Choose how much access KAI has" value={selectedAutonomy} />
-              <OptionMenu ariaLabel="Task type" disabled={busy} icon={<Sparkles size={14} />} labelPrefix="Task" onChange={chooseTaskIntent} options={PERSONAS.map((persona) => ({ value: persona.id, label: persona.label, description: persona.description }))} title="Choose a task guide; this does not change access" value={taskIntent} />
+              <OptionMenu ariaLabel="Access level" disabled={busy} icon={<ShieldCheck size={13} />} onChange={onSelectAutonomy} options={ACCESS_OPTIONS} title="Choose how much access KAI has" value={selectedAutonomy} />
+              <OptionMenu ariaLabel="Task type" disabled={busy} icon={<Sparkles size={14} />} onChange={chooseTaskIntent} options={PERSONAS.map((persona) => ({ value: persona.id, label: persona.label, description: persona.description }))} title="Choose a task guide; this does not change access" value={taskIntent} />
               <ArchitectChip state={architect} onOpen={() => setAdvancedComposerOpen(true)} />
               {activeRecipes.length > 1 && (
                 <OptionMenu
                   ariaLabel="Recipe"
                   disabled={busy}
                   icon={<ListChecks size={14} />}
-                  labelPrefix="Recipe"
                   onChange={(value) => {
                     const recipe = activeRecipes.find((entry) => entry.id === value);
                     if (recipe) chooseRecipe(recipe);
@@ -2792,19 +2790,19 @@ export function WorkspaceView({
                 />
               )}
               {activeRecipe && activeRecipe.id.startsWith('saved_') && <IconButton aria-label="Remove saved recipe" title="Remove this saved recipe" disabled={busy} onClick={() => void removeSavedRecipe(activeRecipe.id)} icon={<Trash2 size={14} />} />}
-              {!guidedBuild?.enabled && apiRun && apiProviders.length > 1 && <OptionMenu ariaLabel="API provider" disabled={busy} icon={<Cloud size={14} />} labelPrefix="Provider" onChange={onSelectApiProvider} options={[...apiProviders].sort((left, right) => {
+              {!guidedBuild?.enabled && apiRun && apiProviders.length > 1 && <OptionMenu ariaLabel="API provider" disabled={busy} icon={<Cloud size={14} />} onChange={onSelectApiProvider} options={[...apiProviders].sort((left, right) => {
                 const isOwnedGateway = (item: LeadApiProviderChoice): boolean => item.provider === 'openai-compatible' && Boolean(item.baseUrl) && [settings.gatewayAwayUrl, settings.gatewayHomeUrl].includes(item.baseUrl ?? null);
                 return Number(isOwnedGateway(right)) - Number(isOwnedGateway(left)) || Number(right.tier === 'Local') - Number(left.tier === 'Local') || left.label.localeCompare(right.label);
               }).map((item) => ({ value: `${item.provider}:${item.credentialId}`, label: item.label, description: item.tier, disabled: !item.available }))} title="Provider for this conversation" value={selectedApiProviderKey} />}
-              {!guidedBuild?.enabled && <OptionMenu ariaLabel="Model" disabled={busy} icon={<Sparkles size={14} />} onChange={(value) => { if (value !== CUSTOM_MODEL) { onSelectModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) onSelectModel(typed); }); }} options={modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels, selectedApiProvider?.provider, selectedApiProvider?.defaultModel)} title="Model for this conversation" value={selectedModel} />}
+              {!guidedBuild?.enabled && <OptionMenu ariaLabel="Model" disabled={busy} icon={<Cpu size={14} />} onChange={(value) => { if (value !== CUSTOM_MODEL) { onSelectModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) onSelectModel(typed); }); }} options={modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels, selectedApiProvider?.provider, selectedApiProvider?.defaultModel)} title="Model for this conversation" value={selectedModel} />}
               <IconButton data-tour="composer-advanced" aria-label="More run options" title="More run options" aria-expanded={advancedComposerOpen} active={advancedComposerOpen} disabled={busy} onClick={() => setAdvancedComposerOpen((open) => !open)} icon={<Settings2 size={14} />} />
             </>}
             actions={<>
-              <IconButton aria-label="Refine prompt" title={refineTitle} disabled={!prompt.trim() || refineBlocked || !refineTarget} onClick={() => void refinePromptDraft()} icon={refiningPrompt ? <Loader2 className="spin" size={14} /> : <Wand2 size={14} />} />
+              {(Boolean(prompt.trim()) || refiningPrompt) && <IconButton aria-label="Refine prompt" title={refineTitle} disabled={!prompt.trim() || refineBlocked || !refineTarget} onClick={() => void refinePromptDraft()} icon={refiningPrompt ? <Loader2 className="spin" size={14} /> : <Wand2 size={14} />} />}
               {(running || paused || awaitingApproval) ? (
                 <>
-                  {running && <ComposerSend label="Queue message" title="Queue for the next turn" disabled={!canSendPrompt || busy || refiningPrompt || previewAttachmentSaving} onClick={send} />}
-                  {running && apiRun && <ComposerSend label="Steer active run" title="Steer this run at its next model step" disabled={!canSendPrompt || interjecting || previewAttachmentSaving} onClick={interjectNow} icon={<ArrowRight size={14} />} />}
+                  {running && canSendPrompt && <ComposerSend label="Queue message" title="Queue for the next turn" disabled={!canSendPrompt || busy || refiningPrompt || previewAttachmentSaving} onClick={send} />}
+                  {running && apiRun && canSendPrompt && <ComposerSend label="Steer active run" title="Steer this run at its next model step" disabled={!canSendPrompt || interjecting || previewAttachmentSaving} onClick={interjectNow} icon={<ArrowRight size={14} />} />}
                   {!awaitingApproval && <ComposerPause paused={paused} onPause={onPause} onResume={onResume} />}
                   <ComposerStop onClick={onCancel} />
                 </>
@@ -3624,7 +3622,8 @@ function modelOptions(
   const defaultModel = selectedDefaultModel || capability?.model;
   const defaultLabel = apiRun && defaultModel ? `Default (${defaultModel})` : 'Default';
   return [
-    { value: '', label: defaultLabel },
+    // In the narrow button the model's own name says more than the word "Default" around it.
+    { value: '', label: defaultLabel, ...(apiRun && defaultModel ? { triggerLabel: defaultModel } : {}) },
     ...suggestions.map((name) => ({
       value: name,
       label: MODEL_LABELS[name] ?? name,

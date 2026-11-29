@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { buildChoice, BUILD_MODES, type AppSettings, type BuildBrief, type BuildMode, type BuildPace, type BuildQuestion, type BuildTask, type RoleTarget, type TaskQueue } from '@kai/contracts';
 import { Textarea } from 'flowbite-react';
 import { CircleAlert, Eye, Trash2 } from 'lucide-react';
-import { answersText, briefOfDraft, cloudKey, draftOfBrief, type BriefDraft, type CloudChoice } from './build-with-me';
+import { answersText, briefOfDraft, cloudKey, draftOfBrief, limitCannotCount, type BriefDraft, type CloudChoice } from './build-with-me';
 import { Select } from './ui/Select';
 import { UiButton } from './UiButton';
 import { UiTextInput } from './UiTextInput';
@@ -129,7 +129,7 @@ export function QueueCard({ queue, report, busy, onAction, onContinue, onOpenCon
   const stuck = queue.tasks.find((task) => task.state === 'parked');
   const toJudge = queue.tasks.filter((task) => task.state === 'needs-look');
   const running = queue.state === 'running';
-  const limit = queue.settings.maxHelpUsd ?? 1;
+  const limit = queue.settings.maxHelpUsd === null ? null : queue.settings.maxHelpUsd ?? 1;
   const others = [
     count('set-aside') ? `${count('set-aside')} set aside` : '',
     count('skipped') ? `${count('skipped')} skipped` : '',
@@ -144,7 +144,9 @@ export function QueueCard({ queue, report, busy, onAction, onContinue, onOpenCon
     <h2 className="bwm-heading">{heading}</h2>
     {queue.branch && <p className="bwm-branch">Changes are on the branch <code>{queue.branch}</code>. A build commits nothing: review them, then commit and merge yourself.</p>}
     {queue.branchNote && <p className="bwm-branch">No branch of its own: {queue.branchNote} Changes are in your working files.</p>}
-    {queue.settings.rescue && <p className="bwm-branch">Cloud help: ${(queue.helpUsd ?? 0).toFixed(2)} of ${limit.toFixed(2)} used, ${(queue.reviewUsd ?? 0).toFixed(2)} of it on reviews. Reviews may use up to half.</p>}
+    {queue.settings.rescue
+      ? <p className="bwm-branch">Cloud help is on ({queue.settings.rescue.apiConnection?.model ?? queue.settings.rescue.model ?? queue.settings.rescue.apiConnection?.provider ?? queue.settings.rescue.agent}). It steps in when a try fails. {limitCannotCount(queue.settings.rescue) ? 'It reports no cost, so the spending limit cannot stop it.' : `$${(queue.helpUsd ?? 0).toFixed(2)} ${limit === null ? 'used, with no limit' : `of $${limit.toFixed(2)} used`}, $${(queue.reviewUsd ?? 0).toFixed(2)} of it on reviews.`}</p>
+      : <p className="bwm-branch bwm-no-help">No cloud help for this build. To add it, {running ? 'stop the build, ' : ''}choose it below, then continue or try again.</p>}
     {report && stuck && <StuckTask key={stuck.id} task={stuck} busy={busy} onAction={onAction} onOpenConversation={onOpenConversation} />}
     {!running && toJudge.map((task) => <JudgeTask key={task.id} task={task} busy={busy} onAction={onAction} onOpenConversation={onOpenConversation} />)}
     {report && queue.settings.unattended && <section className="bwm-card bwm-morning-report" aria-label="Morning report">

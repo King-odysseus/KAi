@@ -15,6 +15,8 @@ export interface TaskWork {
   task: { title: string; instructions: string };
   changes: Array<{ path: string; diff: string }>;
   check: { command: string; passed: boolean; output: string };
+  /** Told the conversation a call runs in, so that it can be stopped. */
+  onConversation?(conversationId: string): void;
 }
 
 export interface TaskQueuePorts {
@@ -22,7 +24,11 @@ export interface TaskQueuePorts {
   /** A conversation for one try at a task. Its runs are build runs: they may never commit, push or deploy. */
   createConversation(projectId: string, title: string, queueId: string): Promise<{ id: string }>;
   /** Holds a task's conversation to the build rules, and says whether anyone is there to answer it. */
-  guard?(conversationId: string, rules: { unattended: boolean; checkCommand: string }): void;
+  guard?(conversationId: string, rules: { unattended: boolean; checkCommand: string; trying?: boolean; helped?: boolean }): void;
+  /** Ends the run in a conversation, such as a review nobody is waiting for any more. */
+  cancel?(conversationId: string): void;
+  /** Why the try in a conversation is going round in circles, when it is. */
+  stuck?(conversationId: string): string | null;
   /** Runs a task's check. */
   check?(projectId: string, command: string): Promise<{ passed: boolean; output: string }>;
   checkpoint?(projectId: string): Promise<Checkpoint | null>;
@@ -50,9 +56,12 @@ interface LiveRun {
   stopped: boolean;
   /** A pace chosen while the loop is going; it applies from the next point the loop looks. */
   pace?: Pace;
+  /** Set while a review is being waited for: stops waiting. */
+  skipReview?: () => void;
 }
 
 type Pace = Pick<TaskQueue['settings'], 'pauseBetween' | 'autonomy' | 'unattended'>;
+type Workers = Pick<TaskQueue['settings'], 'agent' | 'execution' | 'route' | 'model' | 'apiConnection' | 'reviewer' | 'rescue' | 'maxHelpUsd' | 'ownBranch'>;
 
 /** How one try at a task ended. */
 type Attempt =
@@ -62,9 +71,15 @@ type Attempt =
 const RESTARTED = 'KAI closed while this task was running. Approve the queue again to continue.';
 const STOPPED = 'Stopped by you.';
 const PASSED_BEFORE = 'This check already passed before any work was done, so passing it cannot show that the task was done.';
+const RAN_BY_KAI = 'KAI ran this check itself and it passed, so no model was needed.';
+const NOTHING_CHANGED = 'Nothing needed changing, so there was nothing to review.';
+/** A task written as nothing but running a suite, from a plan made before tasks could say so. */
+const RUNS_A_SUITE = /^\s*run the (?:entire|full|whole)\b[^.]{0,80}?\b(?:suite|tests)\b/i;
 const COMMITTED = 'A commit appeared while this task ran. Builds never commit, so check Git before going on.';
 const DEFAULT_HELP_USD = 1;
 const MAX_SAVED_FILES = 2_000;
+/** The most one Auto run can be given as its own limit. The build's limit may be higher. */
+const MOST_FOR_ONE_RUN_USD = 10_000;
 const NO_COPY = 'No saved copy of the project could be made (it may be too large without Git), so this cannot run on its own: nothing could be undone. Use Git in this project, or watch the build.';
 /** The most of the cloud limit that reviews may use. The rest is there for a task that gets stuck. */
 const REVIEW_SHARE = 0.5;
@@ -175,6 +190,19 @@ export class DesktopTaskQueue {
     return { branch: made.branch, branchNote: made.branch ? null : (made.note ?? 'No branch could be made.').slice(0, 500) };
   }
 
+  /**
+   * Changes who works on a queue and who helps, before it goes on. A queue approved by an earlier KAI gets the help
+   * and the branch it never had.
+   */
+  async configure(queueId: string, next: Workers): Promise<TaskQueue> {
+    const queue = await this.idle(queueId);
+    // The last Worker's model and connection must not carry over to a different one.
+    const { model: _model, apiConnection: _connection, ...kept } = queue.settings;
+    const saved: TaskQueue = { ...queue, settings: { ...kept, ...next, ownBranch: kept.ownBranch ?? next.ownBranch }, updatedAt: this.now() };
+    await this.write(saved);
+    return saved;
+  }
+
   /** Changes how much the queue does on its own, whether or not it is running now. */
   async setPace(queueId: string, pace: Pace): Promise<TaskQueue | null> {
     const run = this.live.get(queueId);
@@ -193,12 +221,24 @@ export class DesktopTaskQueue {
     if (run) {
       run.stopped = true;
       this.live.delete(queueId);
-      if (run.conversationId) await this.ports.auto.stop(run.conversationId);
+      if (run.conversationId) {
+        await this.ports.auto.stop(run.conversationId);
+        // A review or advice call is not Auto's, so it is ended on its own.
+        this.ports.cancel?.(run.conversationId);
+      }
+      run.skipReview?.();
     }
     await this.writing;
     const queue = await this.find(queueId);
     if (!queue || (!run && queue.state !== 'running')) return queue;
     return this.park(queue, STOPPED);
+  }
+
+  /** The person stops waiting for the review under way. The task is judged by its check alone. */
+  async skipReview(queueId: string): Promise<void> {
+    const skip = this.live.get(queueId)?.skipReview;
+    if (!skip) throw new Error('There is no review running.');
+    skip();
   }
 
   /** Tries a task again, with its check or its instructions altered if the person asked for that. */
@@ -333,16 +373,27 @@ export class DesktopTaskQueue {
       }
 
       const checkpoint = first.checkpoint ?? await this.ports.checkpoint?.(queue.projectId) ?? null;
-      // Only before any work: on a later try the check may pass because of what an earlier one left behind.
-      const before = first.checkpoint ? undefined : await this.ports.check?.(queue.projectId, first.checkCommand);
+      const checkOnly = first.onlyCheck ?? RUNS_A_SUITE.test(first.instructions);
+      // Only before any work: on a later try the check may pass because of what an earlier one left behind. A task that
+      // is nothing but its check is run every time.
+      const looks = checkOnly || !first.checkpoint;
+      if (looks) await change(id, { state: 'running', reason: null, checkpoint, busyWith: this.busy('check', 'Running the check') });
+      const before = looks ? await this.ports.check?.(queue.projectId, first.checkCommand) : undefined;
       if (run.stopped) return;
-      await change(id, { state: 'running', reason: null, checkpoint, checkNote: before?.passed ? PASSED_BEFORE : null, attempts: 0, help: [], review: null });
+      if (checkOnly && before?.passed) {
+        await change(id, { state: 'passed', reason: null, busyWith: null, checkNote: RAN_BY_KAI, attempts: 0, help: [], review: null }, null);
+        if (await this.pausedAfterPass(queue, run)) return;
+        applyPace();
+        continue;
+      }
+      await change(id, { state: 'running', reason: null, busyWith: null, checkpoint, checkNote: before?.passed ? PASSED_BEFORE : null, attempts: 0, help: [], review: null });
       if (!checkpoint && this.ports.checkpoint && queue.settings.unattended) {
         if (!run.stopped) await this.park(queue, NO_COPY);
         return;
       }
 
-      let advice = '';
+      // A check-only task that failed is given what it printed, which is the thing to fix.
+      let advice = checkOnly && before ? `\n\nThe check failed. Fix the cause. The end of what it printed:\n${before.output.slice(-3_000)}` : '';
       let lastReason = '';
       let problems: string[] = [];
       let passed = false;
@@ -362,13 +413,13 @@ export class DesktopTaskQueue {
         } else if (attempt > 0 && rescue) {
           if (attempt === 1) {
             if (!this.ports.advise) break;
-            await change(id, { reason: 'The check did not pass. Asking for a new approach…' });
+            await change(id, { reason: 'The check did not pass.', busyWith: this.busy('advice', `${nameOf(rescue)} is working out a new approach`) });
             try {
               const answer = await this.ports.advise({ ...await this.work(queue, task(), checkpoint, ownerWindowId, lastReason), failure: lastReason, problems }, rescue, this.budget(queue));
               advice = `\n\nAn earlier try did not pass.\nWhat went wrong: ${answer.diagnosis}\nDo it this way: ${answer.approach}`;
-              await change(id, { reason: null, help: [...task().help ?? [], { kind: 'advice', model: answer.model, summary: `${answer.diagnosis}\n${answer.approach}`.slice(0, 2_000), suspect: answer.suspect, costUsd: answer.costUsd }] }, id, { helpUsd: (queue.helpUsd ?? 0) + (answer.costUsd ?? 0) });
+              await change(id, { reason: null, busyWith: null, help: [...task().help ?? [], { kind: 'advice', model: answer.model, summary: `${answer.diagnosis}\n${answer.approach}`.slice(0, 2_000), suspect: answer.suspect, costUsd: answer.costUsd }] }, id, { helpUsd: (queue.helpUsd ?? 0) + (answer.costUsd ?? 0) });
             } catch (error) {
-              await change(id, { reason: `Cloud advice was not available: ${message(error)}`.slice(0, 2_000) });
+              await change(id, { busyWith: null, reason: `Cloud advice was not available: ${message(error)}`.slice(0, 2_000) });
               continue;
             }
           } else {
@@ -404,7 +455,13 @@ export class DesktopTaskQueue {
           problems = [];
           continue;
         }
-        const review = await this.reviewed(queue, task(), changes, result.output, ownerWindowId);
+        // With a saved point and nothing different from it, there is nothing for a review to read.
+        const unchanged = Boolean(checkpoint && this.ports.changes) && changes.length === 0;
+        const reviewer = queue.settings.reviewer;
+        if (!unchanged && reviewer && this.ports.review) await change(id, { busyWith: this.busy('review', `${nameOf(reviewer)} is reviewing the changes`) });
+        const review = unchanged ? null : await this.reviewed(queue, task(), changes, result.output, ownerWindowId, run);
+        await change(id, { busyWith: null, ...(unchanged && reviewer ? { reason: NOTHING_CHANGED } : {}) });
+        if (run.stopped) return;
         if (review) {
           await change(id, { review: review.review }, id, {
             helpUsd: (queue.helpUsd ?? 0) + (review.costUsd ?? 0),
@@ -471,16 +528,26 @@ export class DesktopTaskQueue {
         await change(id, { state: 'set-aside', reason: reasonText(`${reason.slice(0, 1_900)} ${after}`), ...putBack }, null);
         continue;
       }
-      await change(id, { state: 'passed', reason: null }, null);
+      const said = queue.tasks.find((item) => item.id === id)!.reason;
+      await change(id, { state: 'passed', reason: said === NOTHING_CHANGED ? said : null, busyWith: null }, null);
+      if (await this.pausedAfterPass(queue, run)) return;
       applyPace();
-      if (queue.settings.pauseBetween && !run.stopped && queue.tasks.some((item) => !finished(item) && item.state !== 'set-aside')) {
-        await this.write({ ...queue, state: 'paused', currentTaskId: null, updatedAt: this.now() });
-        return;
-      }
     }
     if (run.stopped) return;
     // Anything set aside still needs the person, so the queue is not finished.
     await this.write({ ...queue, state: queue.tasks.every(settled) ? 'finished' : 'parked', currentTaskId: null, updatedAt: this.now() });
+  }
+
+  /** Pauses the queue after a task that passed, when the person asked to look between tasks. */
+  private async pausedAfterPass(queue: TaskQueue, run: LiveRun): Promise<boolean> {
+    const pauses = run.pace?.pauseBetween ?? queue.settings.pauseBetween;
+    if (!pauses || run.stopped || !queue.tasks.some((item) => !finished(item) && item.state !== 'set-aside')) return false;
+    await this.write({ ...queue, settings: { ...queue.settings, ...run.pace }, state: 'paused', currentTaskId: null, updatedAt: this.now() });
+    return true;
+  }
+
+  private busy(kind: NonNullable<TaskQueueTask['busyWith']>['kind'], label: string): NonNullable<TaskQueueTask['busyWith']> {
+    return { kind, label: label.slice(0, 300), since: this.now() };
   }
 
   /** One run of Auto on a task, by the Worker or by a helper that has taken over. Null when stopped. */
@@ -500,11 +567,13 @@ export class DesktopTaskQueue {
     await change(task.id, { conversationId: conversation.id, reason: null });
     if (run.stopped) return null;
     const { pauseBetween: _pause, rescue: _rescue, reviewer: _reviewer, unattended, maxHelpUsd: _most, ownBranch: _branch, ...settings } = queue.settings;
-    this.ports.guard?.(conversation.id, { unattended: Boolean(unattended), checkCommand: task.checkCommand });
+    // Help can follow the Worker's tries. After the helper's own try there is nobody further to ask.
+    const helped = !helper && Boolean(queue.settings.rescue) && this.canSpend(queue);
+    this.ports.guard?.(conversation.id, { unattended: Boolean(unattended), checkCommand: task.checkCommand, trying: true, helped });
     await this.ports.auto.start(autoStartInputSchema.parse({
       ...settings,
       // A helper brings its own model; the access the person chose stays.
-      ...(helper ? { agent: helper.agent, execution: helper.execution, route: helper.route, model: helper.model, apiConnection: helper.apiConnection, maxCostUsd: this.budget(queue) } : {}),
+      ...(helper ? { agent: helper.agent, execution: helper.execution, route: helper.route, model: helper.model, apiConnection: helper.apiConnection, maxCostUsd: runCap(this.budget(queue)) } : {}),
       projectId: queue.projectId,
       conversationId: conversation.id,
       prompt,
@@ -518,8 +587,19 @@ export class DesktopTaskQueue {
     // A stop that arrived while Auto was starting found nothing to stop, so it is passed on now.
     if (run.stopped) { await this.ports.auto.stop(conversation.id); return null; }
 
+    /** Ends a try that is going nowhere. The model may only be polishing finished work, so the check decides. */
+    const endCircling = async (why: string): Promise<Attempt | null> => {
+      await this.ports.auto.stop(conversation.id);
+      const costUsd = this.ports.auto.status(conversation.id)?.costUsd ?? 0;
+      const check = await this.ports.check?.(queue.projectId, task.checkCommand);
+      if (run.stopped) return null;
+      if (check?.passed) return { passed: true, output: check.output, costUsd };
+      return { passed: false, reason: reasonText(`KAI ended this try because the model was going round in circles: ${why}.`), costUsd };
+    };
     let waiting: string | null = null;
     while (this.ports.auto.isRunning(conversation.id)) {
+      const circling = this.ports.stuck?.(conversation.id);
+      if (circling) return endCircling(circling);
       const status = this.ports.auto.status(conversation.id);
       // No reason means the person paused it. An approval is theirs to answer, unless nobody is there.
       const alone = run.pace?.unattended ?? queue.settings.unattended;
@@ -540,26 +620,39 @@ export class DesktopTaskQueue {
     const status = this.ports.auto.status(conversation.id);
     const costUsd = status?.costUsd ?? 0;
     if (status?.phase !== 'finished' || status.checkStatus !== 'passing') {
+      // It may have been marked as it ended, between two looks.
+      const circling = this.ports.stuck?.(conversation.id);
+      if (circling) return endCircling(circling);
       return { passed: false, reason: reasonText(status?.waitDetail || status?.message || 'Auto ended without a passing check.'), costUsd };
     }
     return { passed: true, output: status.message ?? '', costUsd };
   }
 
   /** The second opinion on a task that passed its check. Null when none is asked for. */
-  private async reviewed(queue: TaskQueue, task: TaskQueueTask, changes: TaskWork['changes'], output: string, ownerWindowId: number): Promise<{ review: TaskReview; costUsd: number | null } | null> {
+  private async reviewed(queue: TaskQueue, task: TaskQueueTask, changes: TaskWork['changes'], output: string, ownerWindowId: number, run: LiveRun): Promise<{ review: TaskReview; costUsd: number | null } | null> {
     const reviewer = queue.settings.reviewer;
     if (!reviewer || !this.ports.review) return null;
     // Only a paid reviewer is held to the limit; one on your own hardware costs nothing.
     const budget = queue.settings.rescue
-      ? Math.min(this.budget(queue), (queue.settings.maxHelpUsd ?? DEFAULT_HELP_USD) * REVIEW_SHARE - (queue.reviewUsd ?? 0))
+      ? Math.min(this.budget(queue), limitOf(queue) * REVIEW_SHARE - (queue.reviewUsd ?? 0))
       : this.budget(queue);
     if (queue.settings.rescue && budget <= 0) {
       return { review: { verdict: 'unavailable', summary: REVIEWS_SPENT, problems: [], model: nameOf(reviewer) }, costUsd: null };
     }
     try {
-      const { costUsd, ...review } = await this.ports.review({
+      const skipped = new Promise<null>((resolve) => { run.skipReview = () => resolve(null); });
+      const reviewing = this.ports.review({
         projectId: queue.projectId, ownerWindowId, task, changes, check: { command: task.checkCommand, passed: true, output },
+        onConversation: (id) => { run.conversationId = id; },
       }, reviewer, budget);
+      // The one not waited for may still fail later, which then concerns nobody.
+      reviewing.catch(() => undefined);
+      const answer = await Promise.race([reviewing, skipped]).finally(() => { run.skipReview = undefined; });
+      if (!answer) {
+        if (run.conversationId) this.ports.cancel?.(run.conversationId);
+        return { review: { verdict: 'unavailable', summary: 'Skipped by you.', problems: [], model: nameOf(reviewer) }, costUsd: null };
+      }
+      const { costUsd, ...review } = answer;
       return { review, costUsd };
     } catch (error) {
       // A review that cannot be had does not undo a passing check; it is said, so the person knows to look.
@@ -574,7 +667,7 @@ export class DesktopTaskQueue {
   }
 
   private budget(queue: TaskQueue): number {
-    return Math.max(0, (queue.settings.maxHelpUsd ?? DEFAULT_HELP_USD) - (queue.helpUsd ?? 0));
+    return Math.max(0, limitOf(queue) - (queue.helpUsd ?? 0));
   }
 
   private canSpend(queue: TaskQueue): boolean {
@@ -600,7 +693,7 @@ export class DesktopTaskQueue {
       ...queue,
       state: 'parked',
       currentTaskId: taskId ?? null,
-      tasks: queue.tasks.map((task) => (task.id === taskId ? { ...task, state: 'parked', reason: reasonText(reason) } : task)),
+      tasks: queue.tasks.map((task) => (task.id === taskId ? { ...task, state: 'parked', reason: reasonText(reason), busyWith: null } : { ...task, busyWith: null })),
       updatedAt: this.now(),
     };
     await this.write(parked);
@@ -648,6 +741,10 @@ export class DesktopTaskQueue {
 }
 
 const reasonText = (reason: string): string => reason.slice(0, 2_000);
+/** The most this build's cloud help may cost: endless when the person set no limit. */
+const limitOf = (queue: TaskQueue): number => (queue.settings.maxHelpUsd === null ? Number.POSITIVE_INFINITY : queue.settings.maxHelpUsd ?? DEFAULT_HELP_USD);
+/** What is left of the build's limit, as the limit of one Auto run, where 0 means none. */
+const runCap = (left: number): number => (Number.isFinite(left) ? Math.min(left, MOST_FOR_ONE_RUN_USD) : 0);
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const nameOf = (role: RoleRun): string => role.apiConnection?.model ?? role.model ?? role.agent;
 /** Nothing more happens to a task that passed or was left out. */
@@ -658,7 +755,7 @@ const waitsFor = (task: TaskQueueTask): string => `Waits for “${task.title}”
 
 /** A task as it is before any try: what happened last time is cleared. */
 function fresh(task: TaskQueueTask): TaskQueueTask {
-  return { ...task, state: 'pending', reason: null, attempts: 0, checkNote: null, review: null, help: [], changedFiles: [] };
+  return { ...task, state: 'pending', reason: null, busyWith: null, attempts: 0, checkNote: null, review: null, help: [], changedFiles: [] };
 }
 
 function overlaps(left: TaskQueueTask, right: TaskQueueTask): boolean {

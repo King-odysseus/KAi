@@ -130,6 +130,21 @@ export const BUILD_EXCEPTION = [
   'This run builds one task of a plan the person approved. For this run the Commit & Push rules and the end-of-session commit and push step do not apply: never commit, push, tag, merge, rebase, deploy or publish, do not switch or create branches, and do not run a brain or memory sync script. Leave your changes in the working tree. KAI runs the task check, and the person reviews the changes and publishes them. Every other rule still applies.',
 ].join('\n');
 
+/** Headings of instructions about sessions, shared memory and committing, none of which a single build task does. */
+const NOT_FOR_A_TASK = /cognitive1|\bsession|commit\s*(?:&|and)\s*push|\bbrain\b|handoff/i;
+
+/**
+ * Leaves out the sections of the instructions that a build task has no use for, so that a model on the person's own
+ * hardware has room for the work. The rules about how to write code stay.
+ */
+export function instructionsForTask(markdown: string): string {
+  return markdown
+    .split(/^(?=#{1,3} )/m)
+    .filter((section) => !NOT_FOR_A_TASK.test(section.split('\n', 1)[0]!.startsWith('#') ? section.split('\n', 1)[0]! : ''))
+    .join('')
+    .trim();
+}
+
 export function withBuildException(markdown: string): string {
   return `${markdown.trim()}\n\n${BUILD_EXCEPTION}\n`;
 }

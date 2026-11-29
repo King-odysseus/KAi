@@ -16,7 +16,7 @@ const BRIEF_SHAPE = `{
 }`;
 const TASKS_SHAPE = `{
   "say": "one or two plain sentences to the person",
-  "tasks": [{"title": "one small step", "instructions": "exactly what to change and why", "files": ["project-relative path"], "check": "a command"}]
+  "tasks": [{"title": "one small step", "instructions": "exactly what to change and why", "files": ["project-relative path"], "check": "a command", "onlyCheck": false}]
 }`;
 
 export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>, stage: PlannerStage): string {
@@ -41,6 +41,7 @@ export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>,
       'Your job now: split the agreed brief into the fewest small tasks that build it, in order, at most twelve.',
       'Each task is one change a smaller model can finish without guessing: say exactly what to change, and name the few files it may change.',
       'Each task has one check: a command this project really has, which fails before the task and passes after it. Read the project to find it. Never invent a command.',
+      'A task that only runs a whole test suite or a build, to confirm earlier tasks, sets "onlyCheck" to true: KAI runs it itself and calls a model only if it fails. Every other task sets it to false.',
       'A check that already passes proves nothing. When no existing test would fail, make writing that test part of the task, name the test file in "files", and make the check run it.',
       'If a task cannot be checked, use the closest real check (a build or a type check) and say so in "say".',
       `Shape:\n${TASKS_SHAPE}`,

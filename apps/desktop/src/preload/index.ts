@@ -203,11 +203,11 @@ const bridge: KaiDesktopBridge = {
   sendBuild: (request) => ipcRenderer.invoke('build:send', request),
   approveBuildBrief: (request) => ipcRenderer.invoke('build:approve-brief', request),
   approveBuildTasks: (request) => ipcRenderer.invoke('build:approve-tasks', request),
-  continueBuild: (projectId, pace) => ipcRenderer.invoke('build:continue', { projectId, ...(pace ? { pace } : {}) }),
+  continueBuild: (projectId, pace, help) => ipcRenderer.invoke('build:continue', { projectId, ...(pace ? { pace } : {}), ...(help ? { help } : {}) }),
   setBuildPace: (projectId, pace, access) => ipcRenderer.invoke('build:pace', { projectId, pace, ...(access ? { access } : {}) }),
   stopBuild: (projectId) => ipcRenderer.invoke('build:stop', { projectId }),
   resetBuild: (projectId) => ipcRenderer.invoke('build:reset', { projectId }),
-  actOnBuildTask: (projectId, taskId, action, change) => ipcRenderer.invoke('build:task', { projectId, taskId, action, ...(change ? { change } : {}) }),
+  actOnBuildTask: (projectId, taskId, action, change, help) => ipcRenderer.invoke('build:task', { projectId, taskId, action, ...(change ? { change } : {}), ...(help ? { help } : {}) }),
   onAutoChanged: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: import('@kai/contracts').AutoStatus): void => listener(payload);
     ipcRenderer.on('auto:changed', handler);

@@ -17,6 +17,8 @@ const INSTRUCTION_FILES = [
   // The Architect's plans and decisions, written by KAI; see architect-notes.ts.
   '.kai/ARCHITECT.md',
 ];
+/** Notes from other pieces of work: a task of a build carries its own brief instead. */
+const ARCHITECT_NOTES = '.kai/ARCHITECT.md';
 const SKILL_DIRECTORIES = ['.codex/skills', '.claude/skills', '.agents/skills', '.kai/skills'];
 const MAX_INSTRUCTION_BYTES = 64 * 1024;
 const MAX_SELECTED_FILE_BYTES = 32 * 1024;
@@ -37,6 +39,11 @@ interface ContextEntry {
 }
 
 export interface BuildProjectContextOptions {
+  /**
+   * For one task of a build on a small window: leaves out notes from other work and the skills list, and trims each
+   * instruction file with this.
+   */
+  forTask?: (text: string) => string;
   /** Leaves out the copy of the standing rules written into the project, when the rules are sent anyway. */
   skipInjectedRules?: boolean;
   /** Selected files longer than this many characters are given as an outline instead of in full. */
@@ -79,12 +86,24 @@ export async function buildProjectContext(
   const pathRules = options.omitStatic
     ? []
     : await collectPathRules(root, options.touchedPaths ?? options.selectedPaths ?? []);
+  const written = options.omitStatic
+    ? []
+    : (await collectInstructions(root)).filter((entry) => !(options.skipInjectedRules && entry.item.source === INJECTED_RULES_PATH));
+  const trim = options.forTask;
   const instructions = options.omitStatic
     ? []
-    : [...collectAuthoritativeInstructions(options.authoritativeRules), ...collectConventions(options.conventions), ...(await collectInstructions(root)).filter((entry) => !(options.skipInjectedRules && entry.item.source === INJECTED_RULES_PATH)), ...pathRules];
+    : [
+      ...collectAuthoritativeInstructions(options.authoritativeRules),
+      ...collectConventions(options.conventions),
+      ...(trim ? written.filter((entry) => entry.item.source !== ARCHITECT_NOTES).flatMap((entry) => {
+        const text = trim(entry.text);
+        return text ? [toEntry('instructions', entry.item.label, entry.item.source ?? entry.item.label, text, text.length < entry.text.length || entry.item.truncated)] : [];
+      }) : written),
+      ...pathRules,
+    ];
   const instructionPaths = new Set(instructions.map((entry) => entry.item.source));
   const files = await collectSelectedFiles(root, options.selectedPaths ?? [], instructionPaths, options.outlineFilesOver);
-  const skills = options.omitStatic ? [] : await collectSkills(root);
+  const skills = options.omitStatic || options.forTask ? [] : await collectSkills(root);
   const memories = collectMemories(options.memories ?? []);
   const repoMap = options.includeRepoMap ? await collectRepoMap(root, options.repoMapMaxCharacters) : [];
   const history = options.history?.length

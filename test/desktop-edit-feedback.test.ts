@@ -76,8 +76,9 @@ describe('local model edit feedback', () => {
   it('does not syntax check non-code files and warns after repeated large rewrites', async () => {
     const big = `// ${'x'.repeat(5_000)}\n`;
     const { tools } = project({ 'large.ts': big });
-    expect(notice(await tools.execute('write_file', { path: 'large.ts', content: big }))).toBe('');
-    expect(notice(await tools.execute('write_file', { path: 'large.ts', content: big }))).toContain('replace_in_file or multi_edit');
+    // Each write changes a little: writing the same content again is refused as an edit that changes nothing.
+    expect(notice(await tools.execute('write_file', { path: 'large.ts', content: `${big}// one` }))).toBe('');
+    expect(notice(await tools.execute('write_file', { path: 'large.ts', content: `${big}// two` }))).toContain('replace_in_file or multi_edit');
     const text = await tools.execute('write_file', { path: 'note.txt', content: 'not syntax {{{' });
     expect(notice(text)).toBe('');
   });

@@ -35,8 +35,8 @@ export const taskQueueSettingsSchema = z.object({
   unattended: z.boolean().optional(),
   /** Work on a new Git branch named after this, so nothing lands on the branch the person was on. */
   ownBranch: z.string().max(200).optional(),
-  /** The most to spend on rescue and review across the queue, in US dollars. */
-  maxHelpUsd: z.number().min(0).max(1_000).optional(),
+  /** The most to spend on rescue and review across the queue, in US dollars. Null: no limit. */
+  maxHelpUsd: z.number().min(0).nullable().optional(),
 }).strict();
 
 export const taskReviewSchema = z.object({
@@ -69,6 +69,10 @@ export const taskQueueTaskSchema = z.object({
    */
   state: z.enum(TASK_STATES), reason: z.string().max(2_000).nullable(),
   attempts: z.number().int().min(0).optional(),
+  /** The task only runs its check; a model is needed only if that fails. */
+  onlyCheck: z.boolean().optional(),
+  /** What KAI is doing about a task while no model is visibly working on it. */
+  busyWith: z.object({ kind: z.enum(['check', 'advice', 'review']), label: z.string().max(300), since: z.string().min(1) }).strict().nullable().optional(),
   /** Said when the task's check cannot show much, for example because it passed before any work was done. */
   checkNote: z.string().max(500).nullable().optional(),
   review: taskReviewSchema.nullable().optional(),
