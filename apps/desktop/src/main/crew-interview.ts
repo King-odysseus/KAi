@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { CREW_INTERVIEW_TOPICS, crewInterviewSchema, type AppSettings, type CrewInterview, type CrewInterviewInput, type CrewInterviewTopic } from '@kai/contracts';
+import { CREW_INTERVIEW_TOPICS, crewInterviewSchema, withStudioHelper, type AppSettings, type CrewInterview, type CrewInterviewInput, type CrewInterviewTopic } from '@kai/contracts';
 import type { StructuredRequester } from './prompt-guide';
 import { ReplyShapeError } from './learning-tutor';
 
@@ -172,7 +172,7 @@ export class DesktopCrewInterview {
    */
   async run(input: CrewInterviewInput): Promise<CrewInterview> {
     const empty = (note: string): CrewInterview => ({ summary: '', phases: [], items: [], left: [], usedFiles: [], note });
-    const settings = await this.ports.settings();
+    const settings = withStudioHelper(await this.ports.settings());
     if (!settings.promptGuide.enabled) return empty('The Prompt Guide model is off, so there are no questions. Turn it on under Settings to be asked before the crew plans.');
 
     const root = await this.ports.projectRoot(input.projectId).catch(() => '');

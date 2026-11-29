@@ -1,5 +1,6 @@
 import type { ApiConnection } from './architect';
 import type { AppSettings } from './domain';
+import { directProviderPreset } from './direct-providers';
 
 export type LocalFirstSurface = 'workspace' | 'lead' | 'studio' | 'learn' | 'crew';
 
@@ -25,7 +26,9 @@ export function localFirstConnection(
   return {
     provider: 'openai-compatible',
     baseUrl,
-    credentialId: settings.gatewayCredentialId ?? settings.directApi.credentialId,
+    // Never another provider's key: without a gateway credential of its own, it is the OpenAI-compatible one.
+    credentialId: settings.gatewayCredentialId
+      ?? (settings.directApi.provider === 'openai-compatible' ? settings.directApi.credentialId : directProviderPreset('openai-compatible').credentialId),
     model: LOCAL_FIRST_POLICY[surface].model,
   };
 }
@@ -37,7 +40,15 @@ export function localFirstHelperConnection(
 ): AppSettings['promptGuide'] | AppSettings['learningTutor'] {
   const key = surface === 'studio' ? 'promptGuide' : 'learningTutor';
   const saved = settings[key];
-  if (settings.localFirstHelperChoices.includes(key)) return saved;
+  if (settings.localFirstHelperChoices?.includes(key)) return saved;
   const connection = localFirstConnection(settings, surface, null);
   return connection ? { ...saved, ...connection } : saved;
+}
+
+/**
+ * The settings as a Studio helper should see them. A copy: the store's own object must never pick up a default, or the
+ * next save would record it as the person's choice.
+ */
+export function withStudioHelper(settings: AppSettings): AppSettings {
+  return { ...settings, promptGuide: localFirstHelperConnection(settings, 'studio') as AppSettings['promptGuide'] };
 }

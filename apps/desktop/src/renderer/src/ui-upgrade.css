@@ -898,3 +898,11 @@ th,
 .workflow-style-options button { border-radius: 12px; }
 .project-card.active .secondary-button,
 .project-card.active .chip-button { background: color-mix(in srgb, var(--bg-hover) 70%, var(--text) 12%); }
+
+/* The transcript only scrolls up and down. Anything too wide wraps, or scrolls inside its own box. */
+.conversation-canvas { overflow-x: hidden; }
+.conversation-canvas > * { min-width: 0; }
+.conversation-canvas .message-body { min-width: 0; overflow-wrap: anywhere; }
+.conversation-canvas .message-body pre,
+.conversation-canvas .message-body table { max-width: 100%; overflow-x: auto; }
+.conversation-canvas .message-body table { display: block; }

@@ -23,6 +23,7 @@ import {
   interviewStateSchema,
   stackRecommendationFromHistory,
   isLocalProvider,
+  localFirstHelperConnection, withStudioHelper,
   type AppSettings,
   type InterviewAnswer,
   type InterviewAnswerInput,
@@ -146,7 +147,8 @@ export class DesktopInterview {
    * words. Saying which key to fix is more useful than saying "the studio is unavailable".
    */
   async readiness(): Promise<StudioReadiness> {
-    const guide = (await this.ports.settings()).promptGuide;
+    const settings = await this.ports.settings();
+    const guide = localFirstHelperConnection(settings, 'studio');
     const displayName = directProviderPreset(guide.provider).displayName;
     const local = isLocalProvider(guide.provider);
     let reason: string | null = null;
@@ -474,7 +476,7 @@ export class DesktopInterview {
   }
 
   private async readIdea(idea: string): Promise<InterviewIdeaReadResult> {
-    const settings = await this.ports.settings();
+    const settings = withStudioHelper(await this.ports.settings());
     return this.ports.requester.structuredRequest(
       settings.promptGuide,
       NAMES,
@@ -497,7 +499,7 @@ export class DesktopInterview {
   }
 
   private async summarizeLongAnswers(answers: InterviewAnswer[]): Promise<InterviewLongAnswerResult> {
-    const settings = await this.ports.settings();
+    const settings = withStudioHelper(await this.ports.settings());
     return this.ports.requester.structuredRequest(
       settings.promptGuide,
       NAMES,
@@ -519,7 +521,7 @@ export class DesktopInterview {
   /** Asks the model for the next round, updating the goal and assumptions as it learns more. */
   private async ask(state: InterviewState): Promise<InterviewState> {
     const [settings, root] = await Promise.all([
-      this.ports.settings(),
+      this.ports.settings().then(withStudioHelper),
       this.ports.projectRoot(state.projectId, state.linkedProjectId),
     ]);
     const context = await loadProjectContext(root, undefined, INTERVIEW_CONTEXT_CHARS).catch(() => null);

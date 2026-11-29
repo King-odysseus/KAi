@@ -200,6 +200,11 @@ const bridge: KaiDesktopBridge = {
     ipcRenderer.on('auto:changed', handler);
     return () => ipcRenderer.removeListener('auto:changed', handler);
   },
+  onLearningHelperStatus: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: string | null): void => listener(payload);
+    ipcRenderer.on('learning:helper-status', handler);
+    return () => ipcRenderer.removeListener('learning:helper-status', handler);
+  },
   runArchitect: (request) => ipcRenderer.invoke('architect:run', request),
   stopArchitect: (request) => ipcRenderer.invoke('architect:stop', request),
   handoffArchitect: (request) => ipcRenderer.invoke('architect:handoff', request),

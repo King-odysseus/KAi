@@ -10,6 +10,7 @@ import { promptDialog } from './AppDialog';
 import { Markdown } from './Markdown';
 import { parseGuidedBuildObject, visibleGuidedBuildReply } from './guided-build-format';
 import { GuidedBuildCard } from './GuidedBuildCard';
+import { HelperWaitNotice } from './HelperWaitNotice';
 import { GuidedBuildTeamPanel } from './GuidedBuildTeamPanel';
 import { collectCheck, collectDiffs } from './guided-build-evidence';
 import { startingTargets } from '../model-team';
@@ -314,7 +315,7 @@ export function GuidedBuildLearnPanel(props: {
           return visibleText ? <article className={`guided-build-chat-turn ${turn.role}`} key={turn.id}><strong>{turn.role === 'user' ? 'You' : roleLabelFor(index)}</strong><Markdown text={visibleText} /></article> : null;
         })}</div></details>
       </>}
-      {working && <div className="guided-build-working" role="status"><Loader2 size={14} className="spin" /> {currentSpeaker} is {working === 'plan' ? 'planning your steps' : working === 'review' ? 'checking your edit' : working === 'show-code' ? 'preparing code for you to type' : working === 'write-code' ? 'editing the file' : 'answering you'}.</div>}
+      {working && <div className="guided-build-working" role="status"><Loader2 size={14} className="spin" /> {currentSpeaker} is {working === 'plan' ? 'planning your steps' : working === 'review' ? 'checking your edit' : working === 'show-code' ? 'preparing code for you to type' : working === 'write-code' ? 'editing the file' : 'answering you'}.<HelperWaitNotice /></div>}
 
       <Composer className="guided-build-mini-composer">
         <ComposerInput aria-label="Message the Coach or Builder" placeholder={step ? `Ask Coach a question or tell Builder what to change…` : 'Describe your idea for Coach…'} value={message} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); askCoach(); } }} />

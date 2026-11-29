@@ -62,6 +62,7 @@ import { Textarea } from 'flowbite-react';
 import { UiTextInput } from './UiTextInput';
 import { Composer, ComposerInput, ComposerSend, ComposerToolbar } from './ui/Composer';
 import { ActionsMenu } from './ui/ActionsMenu';
+import { HelperWaitNotice } from './HelperWaitNotice';
 interface LearningPanelProps {
   projectFiles: string[];
   onReference: (filePath: string, startLine?: number, endLine?: number) => void;
@@ -520,7 +521,7 @@ export function LearningPanel({
           <div className="learning-pending-turn">
             <TutorQuestion question={pendingQuestion.text} source={pendingQuestion.source} />
             {pendingQuestion.status === 'sending'
-              ? <div className="learning-pending-reply" role="status"><LoaderCircle className="spin" size={14} />Tutor is replying... <UiButton type="button" onClick={onCancelQuestion}>Stop</UiButton></div>
+              ? <div className="learning-pending-reply" role="status"><LoaderCircle className="spin" size={14} />Tutor is replying... <UiButton type="button" onClick={onCancelQuestion}>Stop</UiButton><HelperWaitNotice /></div>
               : <div className="learning-pending-reply failed" role="alert"><span>{pendingQuestion.status === 'cancelled' ? 'Stopped.' : pendingQuestion.error ?? 'Tutor could not reply.'}</span> <UiButton type="button" onClick={onRetryQuestion}>Retry</UiButton></div>}
           </div>
         )}
@@ -1156,6 +1157,7 @@ function TutorProcessing({ tick }: { tick: number }): ReactNode {
       <div>
         <span>{messages[tick % messages.length]}</span>
         <small>{tick * 3.5}s elapsed</small>
+        <HelperWaitNotice />
       </div>
     </div>
   );

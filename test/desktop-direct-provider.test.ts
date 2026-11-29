@@ -25,7 +25,12 @@ afterEach(async () => {
   await Promise.all(
     servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
   );
-  await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+  await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 100,
+  })));
 });
 
 describe('desktop direct provider runtime', () => {
@@ -1049,7 +1054,8 @@ data: {"type":"message_stop"}
     ])('runs "%s" without asking when the user chose Full access', async (command) => {
       const { asked } = await runFullControl(command, false);
       expect(asked).toEqual([]);
-    });
+    // npm startup and local package validation can exceed Vitest's 5-second default on busy Windows workers.
+    }, 30_000);
 
     it.each([
       'git push origin main',

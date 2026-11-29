@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MODEL_TEAM_KEY, hasModelTeam, readModelTeam, startingTargets, writeModelTeam } from '../apps/desktop/src/renderer/src/model-team';
+import { createDefaultSettings } from '@kai/contracts';
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const data = new Map(Object.entries(initial));
@@ -67,6 +68,18 @@ describe('who a new plan starts with', () => {
 
   it('leaves the Builder empty when nothing local is set up, so the agent in use builds', () => {
     expect(startingTargets(settings('openai'), memoryStorage())).toEqual({ coach: null, builder: null });
+  });
+
+  it('uses the Local-first Lead and Builder routes for new roles, while a saved team wins', () => {
+    const config = createDefaultSettings();
+    config.gatewayOwnHardware = true;
+    config.gatewayAwayUrl = 'https://gateway.example/v1';
+    const targets = startingTargets(config, memoryStorage());
+    expect(targets.coach?.api).toMatchObject({ provider: 'openai-compatible', model: 'gateway/coding' });
+    expect(targets.builder?.api).toMatchObject({ provider: 'openai-compatible', model: 'gateway/coding' });
+    const storage = memoryStorage();
+    writeModelTeam({ coach: claude, builder: qwen }, storage);
+    expect(startingTargets(config, storage)).toEqual({ coach: claude, builder: qwen });
   });
 });
 

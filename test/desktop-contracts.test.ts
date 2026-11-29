@@ -1,18 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  appSettingsV1Schema,
-  cognitive1McpTools,
-  conversationRecordV1Schema,
-  conversationTurnSchema,
-  createDefaultSettings,
-  DIRECT_PROVIDER_ORDER,
-  directProviderPreset,
-  migrateDeepSeekModel,
-  migrateConversation,
-  migrateSettings,
-  parseIpcInput,
-  safeParsePersistedEvent,
-} from '../packages/contracts/src';
+import { appSettingsV1Schema, cognitive1McpTools, conversationRecordV1Schema, conversationTurnSchema, createDefaultSettings, DIRECT_PROVIDER_ORDER, directProviderPreset, migrateDeepSeekModel, migrateConversation, migrateSettings, parseIpcInput, safeParsePersistedEvent, withStudioHelper } from '../packages/contracts/src';
 
 describe('desktop contracts', () => {
   it('accepts a Studio brief export request with a project id', () => {
@@ -246,7 +233,8 @@ describe('desktop contracts', () => {
     expect(parseIpcInput('auto:start', {
       projectId: 'project-1', prompt: 'Inspect', agent: 'codex', route: 'direct', autonomy: 'ask',
       taskScope: { allowedFiles: ['src/parser.ts'], checkCommand: 'npm test -- parser' },
-    })).toMatchObject({ taskScope: { allowedFiles: ['src/parser.ts'], checkCommand: 'npm test -- parser' } });
+      apiConnection: { provider: 'deepseek', credentialId: 'provider.deepseek', model: 'deepseek-v4-pro' },
+    })).toMatchObject({ taskScope: { allowedFiles: ['src/parser.ts'], checkCommand: 'npm test -- parser' }, apiConnection: { provider: 'deepseek' } });
     expect(conversationTurnSchema.parse({
       id: 'turn-kai', role: 'user', text: 'Continue the plan.', createdAt: new Date().toISOString(), displaySource: 'kai',
     })).toMatchObject({ role: 'user', displaySource: 'kai' });
@@ -523,5 +511,15 @@ describe('desktop contracts', () => {
     expect(conversationRecordV1Schema.parse(migrated)).toEqual(migrated);
     expect(migrated.events).toEqual([]);
     expect(migrated.activeAgent).toBe('qwen');
+  });
+});
+
+describe('a Studio helper’s view of the settings', () => {
+  it('routes the helper on a copy, leaving the saved settings as they were', () => {
+    const settings = { ...createDefaultSettings(), localFirst: true, gatewayOwnHardware: true, gatewayAwayUrl: 'https://relay.example/v1' };
+    const before = structuredClone(settings);
+    const seen = withStudioHelper(settings);
+    expect(seen.promptGuide.model).toBe('gateway/general');
+    expect(settings).toEqual(before);
   });
 });

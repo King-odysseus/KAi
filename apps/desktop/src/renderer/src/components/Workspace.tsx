@@ -114,6 +114,7 @@ import type {
   RouteMode,
   ServiceState,
   SkillSummary,
+  ProviderId,
   VerificationOverview,
   WorkbenchGoal,
   GuidedBuildStep,
@@ -155,6 +156,8 @@ import { PageHeader } from './ui/PageHeader';
 import { NoticeBanner } from './ui/NoticeBanner';
 import { OptionMenu, type OptionMenuOption } from './ui/OptionMenu';
 import { OptionSection } from './ui/OptionSection';
+import type { LeadApiProviderChoice } from './lead-model-selection';
+import { withComposerModel } from '../conversation-api-provider';
 import { Toggle } from './ui/Toggle';
 import { UiButton } from './UiButton';
 import { Textarea } from 'flowbite-react';
@@ -228,6 +231,10 @@ interface WorkspaceViewProps {
   streamingText: string;
   agentCapabilities: AgentCapability[];
   directApiCapability: DirectApiCapability | null;
+  apiProviders: LeadApiProviderChoice[];
+  selectedApiProviderKey: string;
+  selectedApiConnection?: ApiConnection;
+  onSelectApiProvider: (key: string) => void;
   selectedAgent: AgentId;
   executionMode: ExecutionMode;
   selectedRoute: RouteMode;
@@ -427,6 +434,10 @@ export function WorkspaceView({
   streamingText,
   agentCapabilities,
   directApiCapability,
+  apiProviders,
+  selectedApiProviderKey,
+  selectedApiConnection,
+  onSelectApiProvider,
   selectedAgent,
   executionMode,
   selectedRoute,
@@ -723,6 +734,7 @@ export function WorkspaceView({
   const [pendingUser, setPendingUser] = useState<{ text: string; baseCount: number; images: Array<{ name: string; dataUrl: string }> } | null>(null);
   const [pendingSteers, setPendingSteers] = useState<PendingSteer[]>([]);
   const selectedCapability = agentCapabilities.find((agent) => agent.id === runAgent);
+  const selectedApiProvider = apiProviders.find((item) => `${item.provider}:${item.credentialId}` === selectedApiProviderKey);
   // The Architect / Implementer split: its own choices, remembered per tab and per window.
   const architect = useArchitectSplit({ conversationId: activeConversation?.id, recorded: activeConversation?.architect, windowId, capabilities: agentCapabilities });
   const architectStatus = useArchitectStatus(activeConversation?.id);
@@ -735,10 +747,10 @@ export function WorkspaceView({
   const effectiveRoute = apiRun ? 'direct' : cliProxySupported ? selectedRoute : 'direct';
   // A signed-out CLI can still run through the proxy, which supplies its own key.
   const ready = apiRun
-    ? (guidedBuild?.enabled ? true : Boolean(directApiCapability?.available))
+    ? (guidedBuild?.enabled ? true : Boolean(selectedApiProvider ? selectedApiProvider.available : directApiCapability?.available))
     : Boolean(selectedCapability?.available || (effectiveRoute === 'proxy' && selectedCapability?.state === 'signed_out'));
   const unavailableReason = apiRun
-    ? directApiCapability?.unavailableReason ?? 'Direct API status is unavailable.'
+    ? selectedApiProvider?.unavailableReason ?? directApiCapability?.unavailableReason ?? 'Direct API status is unavailable.'
     : selectedCapability?.unavailableReason ?? 'No agent CLI is available.';
   const refineTarget = promptGuideReadiness?.ready
     ? `${promptGuideReadiness.displayName} · ${promptGuideReadiness.model}`
@@ -751,12 +763,12 @@ export function WorkspaceView({
   /** What the provider is called on screen. The model beside it belongs to the model control, and only there. */
   const providerLabel = effectiveRoute === 'proxy'
     ? `Proxy${settings.proxy.defaultModel ? ` · ${settings.proxy.defaultModel}` : ''}`
-    : `${directApiCapability?.displayName || 'Direct API'}${directApiCapability?.model ? ` · ${directApiCapability.model}` : ''}`;
+    : `${selectedApiProvider?.label || directApiCapability?.displayName || 'Direct API'}${selectedModel || selectedApiProvider?.defaultModel || directApiCapability?.model ? ` · ${selectedModel || selectedApiProvider?.defaultModel || directApiCapability?.model}` : ''}`;
   // What this run actually is. In API mode the agent id is irrelevant: the provider and model are the run.
   const runLabel = apiRun
     ? effectiveRoute === 'proxy'
       ? providerLabel
-      : `${directApiCapability?.displayName || 'Direct API'}${(selectedModel || directApiCapability?.model) ? ` · ${selectedModel || directApiCapability?.model}` : ''}`
+      : `${selectedApiProvider?.label || directApiCapability?.displayName || 'Direct API'}${(selectedModel || selectedApiProvider?.defaultModel || directApiCapability?.model) ? ` · ${selectedModel || selectedApiProvider?.defaultModel || directApiCapability?.model}` : ''}`
     : runModel || runAgent;
   const activeGoal = activeConversation?.goal ?? null;
   const activePersona = personaFor(taskIntent);
@@ -774,10 +786,13 @@ export function WorkspaceView({
   const attachmentOnlyPrompt = hasFileAttachment ? FILE_ONLY_PROMPT : IMAGE_ONLY_PROMPT;
   const canSendPrompt = Boolean(prompt.trim()) || hasAttachment;
   const estimateModel = selectedModel || directApiCapability?.model || '';
-  const rememberedModels = directApiCapability
-    ? settings.savedLocalModels[directApiCapability.provider] ?? EMPTY_PROVIDER_MODELS
+  const rememberedModels = selectedApiProvider
+    ? selectedApiProvider.models
+    : directApiCapability ? settings.savedLocalModels[directApiCapability.provider] ?? EMPTY_PROVIDER_MODELS
     : EMPTY_PROVIDER_MODELS;
-  const providerModels = useProviderModels(apiRun ? directApiCapability : null, rememberedModels);
+  const selectedIsDirectDefault = selectedApiProvider?.provider === directApiCapability?.provider
+    && selectedApiProvider?.baseUrl === directApiCapability?.baseUrl;
+  const providerModels = useProviderModels(apiRun && selectedIsDirectDefault ? directApiCapability : null, rememberedModels);
   const promptContextCharacters = allContextChips.reduce((total, chip) => total + (
     chip.type === 'selection' || chip.type === 'terminal' ? chip.content?.length ?? 0
       : chip.type === 'gitDiff' ? chip.stat.length
@@ -1127,6 +1142,7 @@ export function WorkspaceView({
     const options: WorkspaceSendOptions = {
       ...(sendOptions ?? {}),
       ...(skillNames.length ? { skills: skillNames } : {}),
+      ...(!guidedBuild?.enabled && apiRun && selectedApiConnection ? { apiConnection: withComposerModel(selectedApiConnection, selectedModel) } : {}),
     };
     return Object.keys(options).length ? options : undefined;
   };
@@ -1220,6 +1236,7 @@ export function WorkspaceView({
         ...(activeConversation ? { conversationId: activeConversation.id } : {}),
         ...(taskScope ? { taskScope } : {}),
         ...(runModel ? { model: runModel } : {}),
+        ...(apiRun && selectedApiConnection ? { apiConnection: withComposerModel(selectedApiConnection, selectedModel) } : {}),
         // Auto honours the chosen Architect and Implementer instead of choosing its own.
         ...(architectSplitActive(architect.split) ? { architect: architect.split } : {}),
         ...(options?.goal ? { goal: options.goal } : {}),
@@ -2002,24 +2019,17 @@ export function WorkspaceView({
         title={activeConversation ? `Builder · ${activeConversation.title}` : 'Builder'}
         detail={activeConversation ? activeProject?.name ?? 'Conversation' : activeProject ? 'Workspace' : 'Open a project to begin'}
         actions={<>
-          {guidedBuild?.enabled && <GuidedBuildChip state={guidedBuild} agents={agentCapabilities} onOpen={() => { setDismissedGuidedBuildConversation(null); setAdvancedComposerOpen(true); }} />}
-          {guidedBuild?.enabled && running && <Pill tone="info" role="status" aria-live="polite">{activeGuidedRole} is working</Pill>}
-          {activeProject && !activeProject.id.startsWith('studio_') && (
-            <UiButton
-              type="button"
-              className="status-action"
-              onClick={onPlanInStudio}
-              disabled={running || busy}
-              title={`Take ${activeProject.name} into the Project Studio and start a plan attached to its folder`}
-            >
-              <NotebookPen size={13} /><span>Plan in Studio</span>
-            </UiButton>
-          )}
-          <Pill tone={ready ? 'success' : 'error'}><Circle size={7} fill="currentColor" /> {apiRun ? 'API' : 'CLI'} {ready ? 'ready' : 'unavailable'}</Pill>
-          <Pill tone="info"><Sparkles size={13} /> {apiRun ? directApiCapability?.model || directApiCapability?.displayName || 'Direct API' : selectedCapability?.version ?? selectedCapability?.displayName ?? runAgent}</Pill>
+          <Pill tone={ready ? 'success' : 'error'} role="status" aria-live="polite">
+            <Circle size={7} fill="currentColor" />
+            {guidedBuild?.enabled ? `Guided Build · ${activeGuidedRole} · ` : ''}
+            {apiRun ? selectedApiProvider?.label ?? directApiCapability?.displayName ?? 'API' : selectedCapability?.displayName ?? runAgent}
+            {` · ${ready ? running ? 'running' : 'ready' : 'unavailable'}`}
+          </Pill>
           <ActionsMenu
             ariaLabel="More workspace actions"
             items={[
+              { key: 'guided-build', label: guidedBuild?.enabled ? 'Guided Build settings' : 'Turn on Guided Build', icon: <Sparkles size={14} />, onSelect: () => { setDismissedGuidedBuildConversation(null); setAdvancedComposerOpen(true); } },
+              ...(activeProject && !activeProject.id.startsWith('studio_') ? [{ key: 'plan-studio', label: 'Plan in Studio', icon: <NotebookPen size={14} />, onSelect: onPlanInStudio }] : []),
               { key: 'raw', label: `Raw events (${rawEvents.length})`, icon: <Braces size={14} />, onSelect: () => setRawEventsOpen((current) => !current) },
               { key: 'continue', label: 'Continue in new tab', disabled: busy || !activeConversation, onSelect: onContinueInNewTab },
             ]}
@@ -2769,7 +2779,11 @@ export function WorkspaceView({
                 />
               )}
               {activeRecipe && activeRecipe.id.startsWith('saved_') && <IconButton aria-label="Remove saved recipe" title="Remove this saved recipe" disabled={busy} onClick={() => void removeSavedRecipe(activeRecipe.id)} icon={<Trash2 size={14} />} />}
-              {!guidedBuild?.enabled && <OptionMenu ariaLabel="Model" disabled={busy} icon={<Sparkles size={14} />} onChange={(value) => { if (value !== CUSTOM_MODEL) { onSelectModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) onSelectModel(typed); }); }} options={modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels)} title="Model for this conversation" value={selectedModel} />}
+              {!guidedBuild?.enabled && apiRun && apiProviders.length > 1 && <OptionMenu ariaLabel="API provider" disabled={busy} icon={<Cloud size={14} />} labelPrefix="Provider" onChange={onSelectApiProvider} options={[...apiProviders].sort((left, right) => {
+                const isOwnedGateway = (item: LeadApiProviderChoice): boolean => item.provider === 'openai-compatible' && Boolean(item.baseUrl) && [settings.gatewayAwayUrl, settings.gatewayHomeUrl].includes(item.baseUrl ?? null);
+                return Number(isOwnedGateway(right)) - Number(isOwnedGateway(left)) || Number(right.tier === 'Local') - Number(left.tier === 'Local') || left.label.localeCompare(right.label);
+              }).map((item) => ({ value: `${item.provider}:${item.credentialId}`, label: item.label, description: item.tier, disabled: !item.available }))} title="Provider for this conversation" value={selectedApiProviderKey} />}
+              {!guidedBuild?.enabled && <OptionMenu ariaLabel="Model" disabled={busy} icon={<Sparkles size={14} />} onChange={(value) => { if (value !== CUSTOM_MODEL) { onSelectModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) onSelectModel(typed); }); }} options={modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels, selectedApiProvider?.provider, selectedApiProvider?.defaultModel)} title="Model for this conversation" value={selectedModel} />}
               <IconButton data-tour="composer-advanced" aria-label="More run options" title="More run options" aria-expanded={advancedComposerOpen} active={advancedComposerOpen} disabled={busy} onClick={() => setAdvancedComposerOpen((open) => !open)} icon={<Settings2 size={14} />} />
             </>}
             actions={<>
@@ -3587,12 +3601,15 @@ function modelOptions(
   capability: DirectApiCapability | null,
   selected: string,
   localModels: readonly string[] = [],
+  selectedProvider?: ProviderId,
+  selectedDefaultModel?: string,
 ): OptionMenuOption<string>[] {
   const suggestions = apiRun
-    ? [...new Set([...directProviderPreset(capability?.provider ?? 'openai').models, ...localModels])]
+    ? [...new Set([...directProviderPreset(selectedProvider ?? capability?.provider ?? 'openai').models, ...localModels])]
     : agent in CLI_MODEL_SUGGESTIONS ? CLI_MODEL_SUGGESTIONS[agent as keyof typeof CLI_MODEL_SUGGESTIONS] : [];
   const known = new Set(suggestions);
-  const defaultLabel = apiRun && capability?.model ? `Default (${capability.model})` : 'Default';
+  const defaultModel = selectedDefaultModel || capability?.model;
+  const defaultLabel = apiRun && defaultModel ? `Default (${defaultModel})` : 'Default';
   return [
     { value: '', label: defaultLabel },
     ...suggestions.map((name) => ({
@@ -3801,9 +3818,3 @@ function GuidedBuildAgentRow({ state, coachAgent, coachModel, builderAgent, buil
     {builderTarget.execution === 'cli' && agents.find((agent) => agent.id === builderAgent)?.available === false && <p className="text-xs text-[var(--waiting)]">The selected Builder is unavailable. Choose a ready agent before sending a build step.</p>}
   </div>;
 }
-
-function GuidedBuildChip({ state, agents, onOpen }: { state: NonNullable<ConversationRecord['guidedBuild']>; agents: readonly AgentCapability[]; onOpen: () => void }): ReactNode {
-  const names = (agent: AgentId | null): string => agent ? agents.find((entry) => entry.id === agent)?.displayName ?? agent : 'not set';
-  return <UiButton type="button" variant="secondary" className="!min-h-6 !gap-1 !rounded-full !px-2 !text-[11px]" aria-label="Guided Build is on; open run options to change Coach and Builder" title={`Coach ${names(state.coachAgent)} · Builder ${names(state.builderAgent)}. Click to change.`} onClick={onOpen}><Sparkles size={13} /><span>Guided Build</span></UiButton>;
-}
-

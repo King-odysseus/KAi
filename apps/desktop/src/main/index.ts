@@ -67,7 +67,7 @@ import { NotificationCenter } from './notification-rules';
 import { DesktopServiceController } from './service-controller';
 import { WorkflowTemplateStore } from './workflow-templates';
 import { LearningProgressStore } from './learning-progress';
-import { DesktopLearningTutor } from './learning-tutor';
+import { DesktopLearningTutor, helperWaitMessage } from './learning-tutor';
 import { TeachingLibraryStore } from './teaching-library';
 import { SecurityFindingsStore } from './security-findings-store';
 import { EditorSessionManager } from './editor-sessions';
@@ -646,9 +646,15 @@ async function startApplication(): Promise<void> {
     },
     teachingLibrary,
     120_000,
-    (status) => logger.info('internal', status.state === 'queued'
-      ? `Learning helper is waiting for the Mac: ${status.position === undefined ? 'queued' : `queue position ${status.position}`}.`
-      : status.detail ?? `Learning helper gateway status: ${status.state}.`),
+    (status) => {
+      logger.info('internal', status.state === 'queued'
+        ? `Learning helper is waiting for the Mac: ${status.position === undefined ? 'queued' : `queue position ${status.position}`}.`
+        : status.detail ?? `Learning helper gateway status: ${status.state}.`);
+      const waiting = helperWaitMessage(status);
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) window.webContents.send('learning:helper-status', waiting);
+      }
+    },
   );
   const preview = new PreviewRuntime(pathToFileURL(path.join(__dirname, '../preload/preview.cjs')).toString());
   // The studio writes `.kai/spec` inside the project; the interview's own working state stays app-owned.
@@ -1686,7 +1692,7 @@ async function startApplication(): Promise<void> {
     ownHardware: async (input) => {
       if (input.execution !== 'api' || input.route === 'proxy') return false;
       const current = await settings.load();
-      const chosen = architectSplitActive(input.architect) ? input.architect.implementer.api : undefined;
+      const chosen = architectSplitActive(input.architect) ? input.architect.implementer.api : input.apiConnection;
       const connection = chosen ? resolveApiConnection(current.directApi, withGatewayProfile(current, chosen)) : current.directApi;
       return isLocalProvider(connection.provider) || modelHostOf(connection, current) === 'own-hardware';
     },

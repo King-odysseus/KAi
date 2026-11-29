@@ -9,6 +9,8 @@ import { localServerHint, resolveApiConnection, withGatewayProfile } from './api
 import { resolveGatewayAddress } from './gateway-address';
 import { fetchWithHeaderTimeout, modelFetch, ModelHostError, type ModelTiming, type ModelWaitStatus } from './model-transport';
 import { capToolOutput, toolOutputLimit } from './tool-output-cap';
+import { RunMeasures } from './run-measures';
+import { LoopWatch } from './loop-breaker';
 import { checkProgress } from './check-progress';
 import { changeGuard, weakerTestNotes, WEAKER_TEST_NOTICE } from './change-guard';
 import { CARRIED_FILES_SHARE, ownFoldThreshold, startWorkingMemory, workingMemoryOf } from './working-memory';
@@ -1640,7 +1642,9 @@ export class DesktopDirectProviderRuntime {
       // A broken optional tool provider must not prevent built-in project tools from running.
     }
     const events: PersistedEvent[] = [];
+    const runMeasures = toolRuntime.outputLimit ? new RunMeasures() : undefined;
     const emit = (event: PersistedEvent): void => {
+      runMeasures?.record(event);
       events.push(event);
       onEvent?.(event);
     };
@@ -1671,6 +1675,8 @@ export class DesktopDirectProviderRuntime {
     let resumeAfterSteer = false;
     let continuations = 0;
     let reasoningOnly = false;
+    /** Replies KAI has had to cut off for repeating themselves, since the person last chose to carry on. */
+    let loopedReplies = 0;
     // The size the person chose in Settings: a long run folds its older tool activity into a summary at this point,
     // so one run does not keep growing past it. Zero (or no setting) leaves the history alone.
     const loadedSettings = await this.settings.load().catch(() => undefined);
@@ -1719,6 +1725,11 @@ export class DesktopDirectProviderRuntime {
         let roundThinking = false;
         let truncated = false;
         let roundProviderError: string | undefined;
+        // On the person's own models a reply that loops is cut off. Both what it says and what it thinks are watched.
+        const spoken = toolRuntime.outputLimit ? new LoopWatch() : undefined;
+        const thought = toolRuntime.outputLimit ? new LoopWatch() : undefined;
+        const partsBefore = outputParts.length;
+        let looped: number | undefined;
         if (providerRound === 0 && isLocalProvider(capability.provider)) {
           emit(lifecycleEvent(request, 'starting', `Waiting for the gateway to prepare model ${capability.model}. It will load the model when needed.`));
         }
@@ -1757,7 +1768,9 @@ export class DesktopDirectProviderRuntime {
           const delta = asRecord(choice?.delta);
           // DeepSeek's own reasoning stream. None of it is shown — it is the model working — but its presence still
           // means the turn produced something, so a turn that only reasoned is not mistaken for an empty reply.
-          if (stringValue(delta?.reasoning_content)) roundThinking = true;
+          const reasoning = stringValue(delta?.reasoning_content);
+          if (reasoning) roundThinking = true;
+          if (reasoning && thought?.feed(reasoning) !== undefined) { looped = roundText.length; break; }
           const deltaText = chatContentText(delta?.content);
           if (deltaText) {
             // Text from an earlier round would otherwise run straight into this one ("...the files.I will...").
@@ -1768,6 +1781,8 @@ export class DesktopDirectProviderRuntime {
             roundText += deltaText;
             outputParts.push(deltaText);
             onEvent?.(textEvent(request, deltaText));
+            looped = spoken?.feed(deltaText);
+            if (looped !== undefined) break;
           }
           for (const toolCall of chatToolDeltas(delta?.tool_calls)) {
             rememberChatToolCall(pendingToolCalls, toolCall);
@@ -1777,6 +1792,24 @@ export class DesktopDirectProviderRuntime {
           }
           // Ran out of room mid-turn rather than finishing, so it has to be resumed instead of treated as the end.
           if (choice?.finish_reason === 'length') truncated = true;
+        }
+
+        if (looped !== undefined) {
+          // Closing the reply is what stops the model producing it.
+          await response.body.cancel().catch(() => undefined);
+          const kept = roundText.slice(0, looped);
+          // One copy is kept. The rest would be saved with the conversation and sent back to the model every turn.
+          outputParts.splice(partsBefore, outputParts.length - partsBefore, ...(kept ? [`${partsBefore && !/^\s/.test(kept) ? '\n\n' : ''}${kept}`] : []));
+          loopedReplies += 1;
+          emit(noticeEvent(request, 'KAI stopped a reply that was repeating the same text, and asked the model to get on with one step.'));
+          if (forceFinalAnswer) break;
+          if (loopedReplies >= LOOPED_REPLIES_BEFORE_ASKING) {
+            if ((await askToContinue(approvals, LOOP_QUESTION(loopedReplies))) === 'wrap-up') break;
+            loopedReplies = 0;
+          }
+          messages.push({ role: 'assistant', content: kept.slice(-1_500) || '(a reply that repeated itself)' });
+          messages.push({ role: 'user', content: LOOPED_REPLY_NUDGE });
+          continue;
         }
 
         if (roundProviderError) {
@@ -1980,6 +2013,8 @@ export class DesktopDirectProviderRuntime {
       aborted ? 'cancelled' : failed ? 'failed' : 'completed',
       aborted ? `${capability.displayName} stopped before it finished.` : failed ? error || `${capability.displayName} failed.` : `${capability.displayName} completed.`,
     ));
+    const measured = runMeasures?.summary();
+    if (measured) emit(noticeEvent(request, measured));
 
     return {
       status: failed || aborted ? 'failed' : 'completed',
@@ -2900,6 +2935,16 @@ const SPEND_QUESTION = (costUsd: number, limitUsd: number) => ({
   runQuestion: CONTINUE_OR_FINISH,
 });
 
+const LOOPED_REPLIES_BEFORE_ASKING = 3;
+const LOOPED_REPLY_NUDGE = 'Your last reply repeated the same text over and over, so KAI stopped it. Do not explain it again. Make one tool call now: read the file you need, or make one small edit. If you cannot go on, say what is blocking you in two sentences and stop.';
+
+const LOOP_QUESTION = (times: number) => ({
+  title: 'The model keeps repeating the same text',
+  detail: `KAI has stopped ${times} replies that went round in circles. Continue gives it another try; Finish stops here and keeps what it has done. A smaller task or a new conversation usually gets further.`,
+  risk: 'medium' as const,
+  runQuestion: CONTINUE_OR_FINISH,
+});
+
 const STUCK_QUESTION = (message: string) => ({
   title: 'The same check keeps failing',
   detail: `${message} Continue lets it try again; Finish stops here and asks it to sum up what is left.`,
@@ -3742,8 +3787,12 @@ async function executeToolCalls(
     }
     // A model on the person's own hardware gets a second kind of watch: different edits, the same failing check.
     if (toolRuntime.outputLimit && repeat !== 'stop' && !isLeadRun(request)) {
-      const verdict = checkProgress(toolRuntime).observe(name, argumentsValue, execution.output);
-      if (verdict.kind === 'warn') {
+      const progress = checkProgress(toolRuntime);
+      if (execution.changedFile?.diff) progress.noteWrittenFile(execution.changedFile.diff);
+      const verdict = progress.observe(name, argumentsValue, execution.output);
+      if (verdict.kind === 'ok' && verdict.notice) {
+        execution.output = { ...(asRecord(execution.output) ?? { result: execution.output }), kaiNotice: verdict.notice };
+      } else if (verdict.kind === 'warn') {
         execution.output = { ...(asRecord(execution.output) ?? { result: execution.output }), kaiNotice: verdict.notice };
       } else if (verdict.kind === 'stuck') {
         if (request.splitRole === 'implementer' && notifyRepeatDetected(request.conversationId)) {

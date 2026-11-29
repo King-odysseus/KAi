@@ -13,9 +13,12 @@ import { findGitBash } from './terminal';
 import { runTypeDiagnostics } from './type-diagnostics';
 import { WEB_TOOLS, WebToolRuntime, webFetchToolInputSchema, webSearchToolInputSchema, webToolDefinitionsFor } from './web-tools';
 import { outlineFile } from './repo-map';
+import { closestRegion, matchLines, parseNotice } from './edit-feedback';
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_READ_LINES = 400;
+/** About a hundred lines: past this, writing a file out whole is worth a word. */
+const LARGE_FILE_CHARS = 4_000;
 /** How many files one listing looks at, and how many one search opens. Reaching either is said in the result. */
 const MAX_LIST_WALK_FILES = 30_000;
 const MAX_SEARCH_FILES = 8_000;
@@ -551,6 +554,7 @@ export class DesktopProjectToolRuntime {
   toolFilter: ReadonlySet<string> | undefined;
   /** The conversation this run belongs to: the plan it keeps is that conversation's own, never the project's. */
   conversationId: string | undefined;
+  private readonly largeWriteCounts = new Map<string, number>();
 
   constructor(
     private readonly root: string,
@@ -658,6 +662,19 @@ export class DesktopProjectToolRuntime {
     const result = await this.executeTool(name, rawInput, signal);
     if (result.ok && (EDIT_TOOLS.has(name) || name === 'run_command')) this.editsMade += 1;
     return result;
+  }
+
+  /** Extra help after a missed edit, for a model on the person's own hardware; nothing for the others. */
+  private editHint(hint: () => string): string {
+    return this.outputLimit ? ` ${hint()}` : '';
+  }
+
+  /** A model that keeps writing a whole file out again spends its window on it, and drops lines as it goes. */
+  private noteRewrite(file: string, before: string | undefined, after: string): string | undefined {
+    if (!this.outputLimit || before === undefined || before.length < LARGE_FILE_CHARS || after.length < before.length * 0.8) return undefined;
+    const count = (this.largeWriteCounts.get(file) ?? 0) + 1;
+    this.largeWriteCounts.set(file, count);
+    return count >= 2 ? 'You have written this whole file out again. For small changes, use replace_in_file or multi_edit.' : undefined;
   }
 
   private async executeTool(name: string, sent: unknown, signal?: AbortSignal): Promise<ProjectToolExecution> {
@@ -882,20 +899,22 @@ export class DesktopProjectToolRuntime {
     const oldText = withPlainNewlines(input.old_text);
     const newText = withPlainNewlines(input.new_text);
     const occurrences = countOccurrences(content, oldText);
-    if (occurrences === 0) throw new Error(`The exact old_text was not found in ${input.path}.`);
+    if (occurrences === 0) throw new Error(`The exact old_text was not found in ${input.path}.${this.editHint(() => closestRegion(content, oldText))}`);
     if (!input.replace_all && occurrences !== 1) {
-      throw new Error(`The exact old_text occurs ${occurrences} times in ${input.path}; make it unique or set replace_all.`);
+      throw new Error(`The exact old_text occurs ${occurrences} times in ${input.path}; make it unique or set replace_all.${this.editHint(() => matchLines(content, oldText))}`);
     }
     const next = input.replace_all
       ? content.split(oldText).join(newText)
       : content.replace(oldText, () => newText);
     await writeProjectFile(root, input.path, next, { expectedHash: opened.hash, eol: opened.eol, bom: opened.bom });
+    const syntaxNotice = this.outputLimit ? await parseNotice(opened.content, next, input.path) : undefined;
     return {
       ok: true,
       output: {
         path: normalizeRelative(input.path),
         replacements: input.replace_all ? occurrences : 1,
         occurrences,
+        ...(syntaxNotice ? { kaiNotice: syntaxNotice } : {}),
       },
       changedFile: {
         path: normalizeRelative(input.path),
@@ -916,9 +935,10 @@ export class DesktopProjectToolRuntime {
       }
       throw error;
     }
+    const syntaxNotice = this.outputLimit ? await parseNotice(undefined, input.content, input.path) : undefined;
     return {
       ok: true,
-      output: { path: normalizeRelative(input.path), created: true, bytes: Buffer.byteLength(input.content, 'utf8') },
+      output: { path: normalizeRelative(input.path), created: true, bytes: Buffer.byteLength(input.content, 'utf8'), ...(syntaxNotice ? { kaiNotice: syntaxNotice } : {}) },
       changedFile: {
         path: normalizeRelative(input.path),
         action: 'created',
@@ -965,17 +985,18 @@ export class DesktopProjectToolRuntime {
       const oldText = withPlainNewlines(edit.old_text);
       const newText = withPlainNewlines(edit.new_text);
       const occurrences = countOccurrences(content, oldText);
-      if (occurrences === 0) throw new Error(`Edit ${index + 1}: the exact old_text was not found in ${input.path}. No edits were applied.`);
+      if (occurrences === 0) throw new Error(`Edit ${index + 1}: the exact old_text was not found in ${input.path}. No edits were applied.${this.editHint(() => closestRegion(content, oldText))}`);
       if (!edit.replace_all && occurrences !== 1) {
-        throw new Error(`Edit ${index + 1}: old_text occurs ${occurrences} times in ${input.path}; make it unique or set replace_all. No edits were applied.`);
+        throw new Error(`Edit ${index + 1}: old_text occurs ${occurrences} times in ${input.path}; make it unique or set replace_all. No edits were applied.${this.editHint(() => matchLines(content, oldText))}`);
       }
       content = edit.replace_all ? content.split(oldText).join(newText) : content.replace(oldText, () => newText);
       replacements += edit.replace_all ? occurrences : 1;
     }
     await writeProjectFile(root, input.path, content, { expectedHash: opened.hash, eol: opened.eol, bom: opened.bom });
+    const syntaxNotice = this.outputLimit ? await parseNotice(opened.content, content, input.path) : undefined;
     return {
       ok: true,
-      output: { path: normalizeRelative(input.path), edits: input.edits.length, replacements },
+      output: { path: normalizeRelative(input.path), edits: input.edits.length, replacements, ...(syntaxNotice ? { kaiNotice: syntaxNotice } : {}) },
       changedFile: {
         path: normalizeRelative(input.path),
         action: 'edited',
@@ -1008,9 +1029,11 @@ export class DesktopProjectToolRuntime {
       await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.writeFile(target, input.content, { encoding: 'utf8', flag: 'wx' });
     }
+    const syntaxNotice = this.outputLimit ? await parseNotice(existed ? before : undefined, input.content, input.path) : undefined;
+    const rewriteNotice = this.noteRewrite(input.path, existed ? before : undefined, input.content);
     return {
       ok: true,
-      output: { path: normalizeRelative(input.path), created: !existed, bytes: Buffer.byteLength(input.content, 'utf8') },
+      output: { path: normalizeRelative(input.path), created: !existed, bytes: Buffer.byteLength(input.content, 'utf8'), ...((syntaxNotice || rewriteNotice) ? { kaiNotice: [syntaxNotice, rewriteNotice].filter(Boolean).join(' ') } : {}) },
       changedFile: {
         path: normalizeRelative(input.path),
         action: existed ? 'edited' : 'created',

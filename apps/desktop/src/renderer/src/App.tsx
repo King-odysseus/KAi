@@ -17,6 +17,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { startingTargets } from './model-team';
 import { LOCAL_BUILDER_ROUNDS, briefFromLaunchPrompt, describeRole, leadCoachPrompt, mergePlanProgress, stepModelChoices, type GuidedRunOverride } from './components/guided-build-engine';
 import { buildLeadModelInventory, hasLocalBuilderRun, shouldConfirmLeadDraftReplacement } from './components/lead-model-selection';
+import { providerChoiceKey, withComposerModel, workspaceConnection, workspaceProviders } from './conversation-api-provider';
+import { localFirstConnection } from '@kai/contracts';
 import { authoritativeLeadFiles, buildLeadRequestText, isLeadUiRequest, LEAD_DESIGN_FILES, LEAD_SPEC_FILES } from './components/lead-project-context';
 import { isLeadIdeaRequest, leadIdeaCoachPrompt, type LeadIdeaProposal } from './components/lead-idea-proposal';
 import { appendMarkdownEntry, leadIdeaFileChanges, leadProposalGuidedSteps, lineContentDiff } from './components/lead-idea-files';
@@ -139,6 +141,8 @@ interface ComposerSelection {
   intent?: TaskIntent;
   /** The chosen recipe inside each Task selector, for this conversation. */
   recipes?: Record<string, string>;
+  /** API provider selected for this conversation; the Settings default is not changed. */
+  apiProvider?: string;
 }
 
 const COMPOSER_SELECTIONS_KEY = 'kai.composerSelections.v1';
@@ -562,6 +566,12 @@ export function App(): ReactNode {
     directApiStatus: directApiCapability ? { provider: directApiCapability.provider, available: directApiCapability.available, reason: directApiCapability.unavailableReason } : null,
     savedCoach: leadSavedCoach,
   }) : { apiProviders: [], cliAgents: [] };
+  const workspaceLocalRoute = bootstrap ? localFirstConnection(bootstrap.settings, 'workspace', null) : null;
+  const composerProviders = bootstrap ? workspaceProviders(leadModelInventory.apiProviders, bootstrap.settings.directApi, workspaceLocalRoute) : [];
+  const selectedApiConnection = workspaceConnection(composerProviders, activeComposerSelection?.apiProvider, workspaceLocalRoute);
+  const selectedApiProviderKey = selectedApiConnection
+    ? providerChoiceKey(selectedApiConnection)
+    : `${bootstrap?.settings.directApi.provider ?? ''}:${bootstrap?.settings.directApi.credentialId ?? ''}`;
   const leadComposerTarget: RoleTarget | null = bootstrap
     ? executionMode === 'api'
       ? { execution: 'api', api: {
@@ -1862,7 +1872,14 @@ export function App(): ReactNode {
       reportRunError('Start Universal Proxy before running an agent through its proxy route.');
       return;
     }
-    if (apiRun && !options.apiConnection && !directApiCapability?.available) {
+    // Retries, queued messages and side questions arrive without a connection: they follow the conversation's choice too.
+    const apiConnection = options.apiConnection ?? (apiRun && conversation.origin?.kind !== 'lead' && !options.learningRun
+      ? withComposerModel(
+        workspaceConnection(composerProviders, composerSelections[conversation.id]?.apiProvider, workspaceLocalRoute),
+        options.model ?? composerSelections[conversation.id]?.model,
+      )
+      : undefined);
+    if (apiRun && !apiConnection && !directApiCapability?.available) {
       reportRunError(directApiCapability?.unavailableReason ?? 'Direct API mode is not available.');
       return;
     }
@@ -1887,8 +1904,8 @@ export function App(): ReactNode {
 
     // A conversation that has grown long is summarised first, so every later request stays small. A failure here
     // never blocks the message: the run simply goes ahead with the full history.
-    const runModel = options.model || directApiCapability?.model || '';
-    const compactAt = compactThresholdFor(bootstrap.settings.usageBudget, apiRun ? directApiCapability?.provider : null, modelContextFor(bootstrap.settings, runModel));
+    const runModel = apiConnection?.model || options.model || directApiCapability?.model || '';
+    const compactAt = compactThresholdFor(bootstrap.settings.usageBudget, apiRun ? apiConnection?.provider ?? directApiCapability?.provider : null, modelContextFor(bootstrap.settings, runModel));
     if (conversation.origin?.kind !== 'lead' && compactAt > 0 && estimateConversationTokens(conversation) >= compactAt) {
       setAgentNotice('This conversation has grown long, so KAI is summarising the older turns first.');
       const compacted = await window.kaiDesktop.compactConversation(conversation.id).then(unwrap).catch(() => null);
@@ -1921,7 +1938,7 @@ export function App(): ReactNode {
           execution: runExecution,
           route: runRoute,
           autonomy: runAutonomy,
-          ...(options.apiConnection ? { apiConnection: options.apiConnection } : {}),
+          ...(apiConnection ? { apiConnection } : {}),
           ...(() => {
             const saved = composerSelections[conversation.id];
             const savedFits = saved?.agent === runAgentId && saved?.execution === runExecution;
@@ -3278,6 +3295,13 @@ export function App(): ReactNode {
               onOpenSettings={() => setView('settings')}
               onOpenUsage={() => setView('usage')}
               selectedModel={selectedWorkspaceModel}
+              apiProviders={composerProviders}
+              selectedApiProviderKey={selectedApiProviderKey}
+              onSelectApiProvider={(key) => {
+                // The model goes back to Default: one chosen for the last provider means nothing to this one.
+                updateComposerSelection({ apiProvider: key, model: '' });
+              }}
+              selectedApiConnection={selectedApiConnection}
               onSelectModel={(model) => {
                 if (executionMode === 'cli' && modelBelongsToOtherAgent(selectedAgent, model)) {
                   setError(`That model belongs to a different agent. Pick one of ${agentCapabilities.find((item) => item.id === selectedAgent)?.displayName ?? selectedAgent}'s models, or Default.`);

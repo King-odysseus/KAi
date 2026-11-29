@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { architectSplitSchema } from './architect';
+import { apiConnectionSchema, architectSplitSchema } from './architect';
 import { contextChipSchema } from './context';
 import { cliModelNameSchema } from './domain';
 import { agentIdSchema, autonomyModeSchema, executionModeSchema, routeModeSchema } from './primitives';
@@ -73,6 +73,8 @@ export const autoStartInputSchema = z
     execution: executionModeSchema.default('cli'),
     agent: agentIdSchema,
     model: cliModelNameSchema.optional(),
+    /** The conversation's selected API provider, including when Auto starts in API mode. */
+    apiConnection: apiConnectionSchema.optional(),
     route: routeModeSchema,
     autonomy: autonomyModeSchema,
     /**

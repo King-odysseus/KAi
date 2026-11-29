@@ -600,3 +600,25 @@ describe('auto mode proof of done and recovery', () => {
     expect(final.log.find((entry) => entry.text.startsWith('Changed outside'))?.text).toMatch(/: src\/other\.ts$/);
   });
 });
+
+describe('auto mode and the conversation’s own provider', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const apiConnection = { provider: 'deepseek', model: 'deepseek-chat' };
+
+  it('runs every API turn on the provider picked for the conversation', async () => {
+    const h = harness({ check: (call) => call >= 2 });
+    await start(h, { execution: 'api', apiConnection });
+    await settled(h);
+    expect(h.requests.map((request) => request.apiConnection)).toEqual([apiConnection, apiConnection]);
+  });
+
+  it('sends none on a CLI run', async () => {
+    const h = harness();
+    await start(h, { apiConnection });
+    await settled(h);
+    expect(h.requests[0].apiConnection).toBeUndefined();
+  });
+});
+

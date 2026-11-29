@@ -1,4 +1,4 @@
-import { ARCHITECT_STUCK_SENTINEL, LOCAL_PROVIDERS, directProviderPreset, isLocalProvider, isLoopbackUrl, isOwnNetworkApi, type AgentCapability, type AppSettings, type GuidedBuild, type GuidedBuildStep, type RoleTarget } from '@kai/contracts';
+import { ARCHITECT_STUCK_SENTINEL, LOCAL_PROVIDERS, directProviderPreset, isLocalProvider, isLoopbackUrl, isOwnNetworkApi, localFirstConnection, type AgentCapability, type AppSettings, type GuidedBuild, type GuidedBuildStep, type RoleTarget } from '@kai/contracts';
 import { guidedBuildText, parseGuidedBuildObject } from './guided-build-format';
 
 /**
@@ -19,7 +19,9 @@ import { guidedBuildText, parseGuidedBuildObject } from './guided-build-format';
  * used when it is local; otherwise the first local server KAI has models remembered for. Null when none is set up, and
  * the Builder then falls back to the agent in use. The person can pin the Builder to anything, cloud included.
  */
-export function defaultLocalBuilder(settings: Pick<AppSettings, 'directApi' | 'savedLocalModels'>): RoleTarget | null {
+export function defaultLocalBuilder(settings: Pick<AppSettings, 'directApi' | 'savedLocalModels'> & Partial<Pick<AppSettings, 'localFirst' | 'gatewayOwnHardware' | 'gatewayAwayUrl' | 'gatewayHomeUrl' | 'gatewayCredentialId'>>): RoleTarget | null {
+  const localFirst = localFirstConnection(settings as AppSettings, 'workspace', null);
+  if (localFirst) return { execution: 'api', api: localFirst };
   const direct = settings.directApi;
   // A gateway on the home or office network is the person's own, even though it is an "OpenAI-compatible" provider.
   if (isOwnNetworkApi({ provider: direct.provider, baseUrl: direct.baseUrl })) {

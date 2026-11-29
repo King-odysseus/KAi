@@ -41,7 +41,8 @@ beforeAll(async () => {
   browser = await chromium.launch({ headless: true });
   page = await browser.newPage({ viewport: { width: 320, height: 720 } });
   page.setDefaultTimeout(10_000);
-}, 30_000);
+// The hook bundles the rendered fixture and launches Chromium; cold starts can exceed 30 seconds on busy CI hosts.
+}, 60_000);
 
 afterAll(async () => {
   await browser?.close();

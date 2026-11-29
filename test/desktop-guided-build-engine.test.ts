@@ -191,6 +191,20 @@ describe('defaultLocalBuilder', () => {
   it('does not take a gateway on the public internet as local', () => {
     expect(defaultLocalBuilder({ directApi: { enabled: true, provider: 'openai-compatible', model: 'x', baseUrl: 'https://gateway.example.com/v1', credentialId: 'provider.custom' } as never, savedLocalModels: {} })).toBeNull();
   });
+
+  it('uses the Local-first owned gateway route before a local server is considered', () => {
+    expect(defaultLocalBuilder({
+      directApi: direct('lmstudio', 'local-coder'),
+      savedLocalModels: { ollama: ['another-local-model'] },
+      localFirst: true,
+      gatewayOwnHardware: true,
+      gatewayAwayUrl: 'https://gateway.example/v1',
+      gatewayHomeUrl: null,
+      gatewayCredentialId: 'gateway-key',
+    })).toEqual({ execution: 'api', api: {
+      provider: 'openai-compatible', baseUrl: 'https://gateway.example/v1', credentialId: 'gateway-key', model: 'gateway/coding',
+    } });
+  });
 });
 
 describe('describeRole', () => {

@@ -139,6 +139,7 @@ describe('desktop MCP runtime', () => {
     // connects again — by which point the vault holds whatever the server now actually wants — the same recovery a
     // person would do by hand, done automatically.
     const server = await startHttpMcpServer('Bearer vault-token');
+    let runtime: DesktopMcpRuntime | undefined;
     try {
       const settings = createDefaultSettings();
       settings.mcpServers = [{
@@ -149,8 +150,7 @@ describe('desktop MCP runtime', () => {
         url: server.url,
         headerCredentialIds: { Authorization: 'mcp.remote' },
       }];
-      const runtime = new DesktopMcpRuntime(settingsPort(settings), credentialPort('mcp.remote', 'Bearer vault-token'), new RedactedLogger());
-      runtimes.push(runtime);
+      runtime = new DesktopMcpRuntime(settingsPort(settings), credentialPort('mcp.remote', 'Bearer vault-token'), new RedactedLogger());
       const [echo] = await runtime.definitions();
       const name = String((echo as { name: string }).name);
       // A real connection exists now. Kill the transport underneath it without telling the runtime, the way a
@@ -163,6 +163,7 @@ describe('desktop MCP runtime', () => {
         output: { text: 'echo:hello again' },
       });
     } finally {
+      await runtime?.dispose();
       await server.close();
     }
   });

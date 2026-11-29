@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import {
   STUDIO_STYLE_REFERENCES_DIR,
   STUDIO_STYLE_REFERENCE_NOTES_PATH,
+  withStudioHelper,
   type AppSettings,
   type StudioStyleReferences,
 } from '@kai/contracts';
@@ -104,7 +105,7 @@ export class StudioStyleReferenceStore {
     const directory = await this.directory(root);
     const { images } = await this.list(projectId);
     if (images.length === 0) throw new Error('Add at least one reference image first.');
-    const settings = await this.ports.settings();
+    const settings = withStudioHelper(await this.ports.settings());
     const loaded = await Promise.all(images.map(async (image) => ({
       mediaType: MEDIA_TYPES[path.extname(image.name).toLowerCase()]!,
       base64: (await fs.readFile(path.join(directory, image.name))).toString('base64'),

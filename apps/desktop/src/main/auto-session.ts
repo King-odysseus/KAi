@@ -958,6 +958,11 @@ export class DesktopAutoSession {
       ...(execution === 'api' && architectSplitActive(input.architect) && input.architect.implementer.execution === 'api' && input.architect.implementer.api
         ? { apiConnection: input.architect.implementer.api }
         : {}),
+      // The provider picked for this conversation. A split's roles choose their own, and a fall back from a CLI uses
+      // the one in Settings.
+      ...(execution === 'api' && input.execution === 'api' && !architectSplitActive(input.architect) && input.apiConnection
+        ? { apiConnection: input.apiConnection }
+        : {}),
       // The heavy context belongs to the first turn; later turns are the same task being pushed at.
       ...((first || clean) && input.skills ? { skills: input.skills } : {}),
       ...((first || clean) && input.selectedPaths ? { selectedPaths: input.selectedPaths } : {}),

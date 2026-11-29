@@ -83,12 +83,14 @@ export function buildLeadModelInventory(input: {
       model: input.settings.directApi.model,
     },
   };
-  const ownGatewayConnection: RoleTarget | null = input.settings.gatewayOwnHardware && input.settings.gatewayAwayUrl ? {
+  const ownGatewayUrl = input.settings.gatewayAwayUrl ?? input.settings.gatewayHomeUrl;
+  const ownGatewayConnection: RoleTarget | null = input.settings.gatewayOwnHardware && ownGatewayUrl ? {
     execution: 'api',
     api: {
       provider: 'openai-compatible',
-      baseUrl: input.settings.gatewayAwayUrl,
-      credentialId: input.settings.gatewayCredentialId ?? directProviderPreset('openai-compatible').credentialId,
+      baseUrl: ownGatewayUrl,
+      credentialId: input.settings.gatewayCredentialId
+        ?? (input.settings.directApi.provider === 'openai-compatible' ? input.settings.directApi.credentialId : directProviderPreset('openai-compatible').credentialId),
       model: 'gateway/general',
     },
   } : null;
@@ -134,7 +136,7 @@ export function buildLeadModelInventory(input: {
         : local && !isOwnedGateway && savedModels.length === 0 && !sameDirectConnection && !sameCoachConnection
           ? `No models are saved for ${preset.displayName}. Start its local service and refresh models in Settings.`
           : undefined;
-    const baseUrl = isOwnedGateway ? input.settings.gatewayAwayUrl ?? undefined
+    const baseUrl = isOwnedGateway ? ownGatewayUrl ?? undefined
       : sameDirectConnection ? input.settings.directApi.baseUrl
       : sameCoachConnection && input.savedCoach?.execution === 'api' ? input.savedCoach.api?.baseUrl : undefined;
     return {

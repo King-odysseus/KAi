@@ -11,6 +11,7 @@ import {
   designComponentSchema,
   directDependencies,
   isUiCard,
+  withStudioHelper,
   newPageHeading,
   parsePages,
   removePageSection,
@@ -300,7 +301,7 @@ export class DesktopStudio {
 
   /** Generates one artifact from the artifacts it reads, then updates the catalog. */
   async generate(projectId: string, kind: ArtifactKind): Promise<StudioArtifacts> {
-    const settings = await this.ports.settings();
+    const settings = withStudioHelper(await this.ports.settings());
     const root = await this.ports.projectRoot(projectId);
     const inputs: Record<string, string> = {};
     // Design-only plans have no stories or stack. The pages and the style guide can still be written from the
@@ -351,7 +352,7 @@ export class DesktopStudio {
 
   /** Turns the stories and the stack into board cards, keeping the work already done on cards that survive. */
   async plan(projectId: string): Promise<StudioBoard> {
-    const settings = await this.ports.settings();
+    const settings = withStudioHelper(await this.ports.settings());
     const root = await this.ports.projectRoot(projectId);
     const [brief, stories, stack] = await Promise.all([
       this.ports.artifacts.readText(projectId, 'brief'),
@@ -398,7 +399,7 @@ export class DesktopStudio {
    * id — so every status, run and check survives arranging.
    */
   async arrange(projectId: string): Promise<StudioBoard> {
-    const settings = await this.ports.settings();
+    const settings = withStudioHelper(await this.ports.settings());
     const root = await this.ports.projectRoot(projectId);
     const [brief, stack, board] = await Promise.all([
       this.ports.artifacts.readText(projectId, 'brief'),
@@ -486,7 +487,7 @@ export class DesktopStudio {
     });
     const stillMissing = remaining.filter((card) => !namedRoutes.some((item) => item.cardId === card.id));
     if (stillMissing.length === 0) return { suggestions: [...suggestions, ...namedRoutes], unresolved: [] };
-    const settings = await this.ports.settings();
+    const settings = withStudioHelper(await this.ports.settings());
     const context = await loadProjectContext(root, undefined, GENERATE_CONTEXT_CHARS).catch(() => null);
     const sourceRoutes = routesInSource(context ?? '');
     const sourceMatches = stillMissing.flatMap((card) => {
@@ -902,7 +903,7 @@ export class DesktopStudio {
     try {
       const readiness = await this.ports.interview.readiness();
       if (!readiness.ready) throw new Error(readiness.reason ?? 'The Project Studio is not ready.');
-      const settings = await this.ports.settings();
+      const settings = withStudioHelper(await this.ports.settings());
       const root = await this.ports.projectRoot(projectId);
       const [pages, board, context, brief, stack, architecture, decisions] = await Promise.all([
         this.ports.artifacts.readText(projectId, 'pages'),

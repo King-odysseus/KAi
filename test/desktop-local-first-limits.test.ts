@@ -315,6 +315,61 @@ describe('the agent loop on the person\'s own gateway', () => {
     expect(bodies[1]!.messages.find((message) => message.role === 'tool')!.content).toContain('Change the test instead');
   }, 30_000);
 
+  it('cuts off a reply that repeats itself, keeps one copy, and asks for one step', async () => {
+    const block = 'The problem in the last case is that the stand-in server answers every request with success. '.repeat(5);
+    const bodies: Array<{ messages: Array<{ role: string; content?: string }> }> = [];
+    let endlessClosed = false;
+    const server = http.createServer((incoming, response) => {
+      let raw = '';
+      incoming.setEncoding('utf8');
+      incoming.on('data', (chunk) => { raw += chunk; });
+      incoming.on('end', () => {
+        bodies.push(JSON.parse(raw) as (typeof bodies)[number]);
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const send = (content: string) => response.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
+        if (bodies.length > 1) {
+          send('I am blocked: the stand-in needs the method.');
+          response.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+          return;
+        }
+        // Never ends by itself: only KAI closing the reply stops it.
+        const timer = setInterval(() => send(`${block}\n\n`), 5);
+        response.on('close', () => { endlessClosed = true; clearInterval(timer); });
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Test server did not bind.');
+
+    const result = await runtime(`http://127.0.0.1:${address.port}/v1`, 'gateway/coding').run({ ...request, prompt: 'Fix the test.' }, project());
+
+    expect(result.status).toBe('completed');
+    expect(endlessClosed).toBe(true);
+    expect(result.output.split('The problem in the last case').length - 1).toBeLessThanOrEqual(10);
+    expect(result.output).toContain('I am blocked');
+    expect(bodies[1]!.messages.at(-1)!.content).toContain('Make one tool call now');
+    expect(JSON.stringify(bodies[1]!.messages).length).toBeLessThan(40_000);
+  }, 30_000);
+
+  it('ends a run on your own hardware with one line saying how it went', async () => {
+    const root = project({ 'src/app.js': 'return 1\n' });
+    const bodies: Array<{ tools?: unknown[]; messages: Array<{ role: string; content?: string }> }> = [];
+    const url = await scripted([
+      { name: 'read_file', arguments: { path: 'src/app.js' } },
+      { name: 'read_file', arguments: { path: 'src/app.js' } },
+    ], bodies);
+    const notices: string[] = [];
+
+    await runtime(url, 'gateway/coding').run(
+      { ...request, prompt: 'Look at app.js.' }, root, undefined,
+      (event) => { if (event.type === 'notice' && event.message.startsWith('This run:')) notices.push(event.message); },
+    );
+
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatch(/^This run: 2 steps in \d+ s · 1 file read, 1 re-read$/);
+  }, 30_000);
+
   it('holds a run to the task’s file list, and says what the list is when told no', async () => {
     const root = project({ 'src/app.js': 'return !value\n', 'src/other.js': 'return 1\n' });
     const bodies: Array<{ tools?: unknown[]; messages: Array<{ role: string; content?: string }> }> = [];

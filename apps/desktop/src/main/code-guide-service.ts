@@ -1,4 +1,5 @@
 import {
+  withStudioHelper,
   codeGuideNarrativeSchema,
   codeGuideSchema,
   createCodeGuide,
@@ -104,7 +105,7 @@ export class DesktopCodeGuideService {
     let changed = recorded.changed;
 
     if (guide.narrative === null || guide.narrativeFor !== key) {
-      const settings = await this.ports.settings();
+      const settings = withStudioHelper(await this.ports.settings());
       const narrative = await this.ports.requester.structuredRequest(
         settings.promptGuide,
         NAMES,

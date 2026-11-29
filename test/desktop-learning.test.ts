@@ -16,7 +16,7 @@ import { formatProjectCode, installRuffFormatter, projectGitFileInfo } from '../
 import { recordLearningLesson } from '../apps/desktop/src/main/learning-records';
 import { LearningProgressStore } from '../apps/desktop/src/main/learning-progress';
 import { loadLearningStudioContext } from '../apps/desktop/src/main/learning-studio-context';
-import { DesktopLearningTutor, groundedSourceNotes, parseLearningTutorContent, parseTeachingDraftContent } from '../apps/desktop/src/main/learning-tutor';
+import { DesktopLearningTutor, groundedSourceNotes, helperWaitMessage, parseLearningTutorContent, parseTeachingDraftContent } from '../apps/desktop/src/main/learning-tutor';
 import { TeachingLibraryStore } from '../apps/desktop/src/main/teaching-library';
 import { boundedCode } from '../apps/desktop/src/renderer/src/components/CodeView';
 import { projectLessons } from '../apps/desktop/src/renderer/src/components/learning-path';
@@ -38,6 +38,13 @@ afterEach(async () => {
 });
 
 describe('desktop learning mode', () => {
+  it('says why a helper reply is waiting on your own hardware, and stops saying so once it has started', () => {
+    expect(helperWaitMessage({ state: 'queued', position: 2 })).toBe('Waiting for your hardware: queue position 2.');
+    expect(helperWaitMessage({ state: 'queued' })).toBe('Waiting for your hardware: no reply yet.');
+    expect(helperWaitMessage({ state: 'busy', detail: 'It is busy with another job.' })).toBe('Waiting for your hardware: It is busy with another job.');
+    expect(helperWaitMessage({ state: 'running' })).toBeNull();
+  });
+
   it('disables DeepSeek thinking for structured tutor replies', async () => {
     const bodies: Array<Record<string, unknown>> = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
@@ -710,7 +717,7 @@ describe('desktop learning mode', () => {
       response.end(JSON.stringify({ output_text: 'not json' }));
     });
     settings.learningTutor.baseUrl = `${await listen(malformed)}/v1`;
-    await expect(makeTutor(settings.learningTutor.baseUrl).evaluate(tutorRequest('explain-file', 'guided'))).rejects.toThrow(/after one automatic repair attempt/i);
+    await expect(makeTutor(settings.learningTutor.baseUrl).evaluate(tutorRequest('explain-file', 'guided'))).rejects.toThrow(/reply was still unclear after one repair/i);
 
     const failed = http.createServer((_request, response) => {
       response.writeHead(500, { 'Content-Type': 'application/json' });

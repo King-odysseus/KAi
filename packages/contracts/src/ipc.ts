@@ -1812,6 +1812,8 @@ export interface KaiDesktopBridge {
   /** Picks a paused Auto back up, re-checking that there is a provider to run on. */
   resumeAuto(request: AutoConversationInput): Promise<IpcResponse<AutoStatus | null>>;
   onAutoChanged(listener: (status: AutoStatus) => void): () => void;
+  /** Why a tutor or helper reply is not here yet when the person's own hardware is making it wait; null once it has started. */
+  onLearningHelperStatus(listener: (waiting: string | null) => void): () => void;
   /**
    * Runs one send through the Architect / Implementer split: the Architect plans, the Implementer builds, the
    * Architect reviews and sends work back until it is right.

@@ -1,4 +1,4 @@
-import { roleTargetSchema, type AppSettings, type CrewConfig, type CrewRole, type RoleTarget } from '@kai/contracts';
+import { localFirstConnection, roleTargetSchema, type AppSettings, type CrewConfig, type CrewRole, type RoleTarget } from '@kai/contracts';
 import { defaultLocalBuilder } from './components/guided-build-engine';
 
 /**
@@ -64,9 +64,13 @@ export function hasModelTeam(team: ModelTeam): boolean {
  * Who a new Guided Build plan starts with. The saved team wins; with no saved Builder, a model on this computer or network
  * is the default (see `defaultLocalBuilder`); with no saved Coach, the agent in use plans, which is left as null here.
  */
-export function startingTargets(settings: Pick<AppSettings, 'directApi' | 'savedLocalModels'>, storage?: TeamStorage | null): ModelTeam {
+export function startingTargets(settings: Pick<AppSettings, 'directApi' | 'savedLocalModels'> & Partial<Pick<AppSettings, 'localFirst' | 'gatewayOwnHardware' | 'gatewayAwayUrl' | 'gatewayHomeUrl' | 'gatewayCredentialId'>>, storage?: TeamStorage | null): ModelTeam {
   const team = readModelTeam(storage);
-  return { coach: team.coach, builder: team.builder ?? defaultLocalBuilder(settings) };
+  const localLead = settings.localFirst && settings.gatewayOwnHardware
+    ? localFirstConnection(settings as AppSettings, 'lead', null)
+    : null;
+  const coach = team.coach ?? (localLead ? { execution: 'api' as const, api: localLead } : null);
+  return { coach, builder: team.builder ?? defaultLocalBuilder(settings) };
 }
 
 /**

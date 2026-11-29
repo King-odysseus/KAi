@@ -280,6 +280,14 @@ const HINT_LADDER: Record<1 | 2 | 3, string> = {
   3: 'The learner pressed "I\'m stuck" a third time (hint 3 of 3). Put the exact code in suggestion, make "Do this next" say where to type it, and explain in two sentences why it works.',
 };
 
+/** What the screen says while a helper reply waits on the person's own hardware; null once the model has started. */
+export function helperWaitMessage(status: ModelWaitStatus): string | null {
+  if (status.state === 'running') return null;
+  if (status.state !== 'queued') return `Waiting for your hardware: ${status.detail ?? 'it is busy, and the request will be tried again.'}`;
+  const place = status.position === undefined ? '' : `queue position ${status.position}.`;
+  return `Waiting for your hardware: ${[place, status.detail ?? ''].filter(Boolean).join(' ') || 'no reply yet.'}`;
+}
+
 export class DesktopLearningTutor {
   constructor(
     private readonly settings: SettingsPort,
@@ -654,7 +662,7 @@ export class DesktopLearningTutor {
           usage: combinedTutorUsage(first, repaired, prompt, repair),
         };
       } catch (repairError) {
-        const message = `The provider returned an invalid Learning Tutor response after one automatic repair attempt. ${messageOf(repairError)}`;
+        const message = 'The tutor\'s reply was still unclear after one repair. Try again, or choose another tutor model.';
         // Keep the kind: a caller that can fall back on an unreadable reply (the board reads the stories) needs it.
         throw repairError instanceof ReplyShapeError ? new ReplyShapeError(message) : new Error(message);
       }

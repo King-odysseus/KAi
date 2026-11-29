@@ -4,6 +4,7 @@
  * What stays the same is how the check fails, so that is what is counted.
  */
 import { createHash } from 'node:crypto';
+import { failureHint } from './failure-hints';
 
 /** The same failure this many times is put to the person. */
 export const SAME_FAILURE_LIMIT = 4;
@@ -14,7 +15,7 @@ const CHECK_TOOL = /^(?:run_command|diagnostics)$|^mcp_kai[-_]terminal_terminal_
 const FAILURE_LINE = /✗|✘|×|✕|\bFAIL(?:ED)?\b|\bfailed\b|\bfailures?\b|\berror\b|Error:|\bexpected\b|\breceived\b|Traceback|\bnot ok\b|TS\d{4}/i;
 
 export type CheckVerdict =
-  | { kind: 'ok' }
+  | { kind: 'ok'; notice?: string }
   | { kind: 'warn'; notice: string }
   | { kind: 'stuck'; notice: string };
 
@@ -47,6 +48,14 @@ export function failureSignature(name: string, output: unknown): string | undefi
 
 export class CheckProgress {
   private readonly failures = new Map<string, { count: number; command: string }>();
+  private readonly writtenFiles: string[] = [];
+  private readonly deliveredHints = new Set<string>();
+
+  /** Keep the run's recent authored source available to explain later check failures. */
+  noteWrittenFile(contents: string): void {
+    this.writtenFiles.push(contents);
+    if (this.writtenFiles.length > 40) this.writtenFiles.shift();
+  }
 
   observe(name: string, input: unknown, output: unknown): CheckVerdict {
     if (!CHECK_TOOL.test(name)) return { kind: 'ok' };
@@ -59,22 +68,36 @@ export class CheckProgress {
     }
     const count = (this.failures.get(signature)?.count ?? 0) + 1;
     this.failures.set(signature, { count, command });
+    const hint = failureHint(failureText(output), [command, ...this.writtenFiles]);
+    // A first failure is only a failure. From the second the cause is offered, and counted as said only once it is.
+    const newHint = count >= 2 && hint !== undefined && !this.deliveredHints.has(hint);
+    if (hint && count >= 2) this.deliveredHints.add(hint);
     if (count >= SAME_FAILURE_LIMIT) {
-      return { kind: 'stuck', notice: `The same check has now failed the same way ${count} times, whatever was changed in between.` };
+      return { kind: 'stuck', notice: `The same check has now failed the same way ${count} times, whatever was changed in between.${hint ? ` ${hint}` : ''}` };
     }
     if (count === SAME_FAILURE_WARNING_AT) {
       return {
         kind: 'warn',
-        notice: `This check has failed the same way ${count} times. Changing the same thing again will not help: read the failure closely, check your assumption about how the code behaves, and try a different approach, or say plainly what you cannot make work.`,
+        notice: `This check has failed the same way ${count} times. Changing the same thing again will not help: read the failure closely, check your assumption about how the code behaves (for a failing test, read the file it tests again), and try a different approach, or say plainly what you cannot make work.${hint ? ` ${hint}` : ''}`,
       };
     }
+    if (count === 2 && newHint) return { kind: 'ok', notice: hint };
     return { kind: 'ok' };
   }
 
   /** The person chose to carry on: the counting starts again. */
   reset(): void {
     this.failures.clear();
+    this.deliveredHints.clear();
   }
+}
+
+function failureText(output: unknown): string {
+  if (!output || typeof output !== 'object') return '';
+  const record = output as Record<string, unknown>;
+  return [record.stdout, record.stderr, record.output, record.error]
+    .filter((value): value is string => typeof value === 'string')
+    .join('\n');
 }
 
 function commandOf(name: string, input: unknown): string {
