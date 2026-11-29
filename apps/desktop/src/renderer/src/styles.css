@@ -14381,5 +14381,7 @@ button.tool-call-head:hover strong { color: var(--mint); }
 .bwm-judge { border-color: var(--amber); }
 .bwm-compose { flex: 0 0 auto; width: 100%; padding: 8px 18px 14px; }
 .bwm-compose > small { display: block; max-width: var(--composer-max); margin: 4px auto 0; color: var(--amber); }
+.bwm-build-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 16px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
+.bwm-build-options > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; color: var(--text-muted); font-size: 12px; }
 .bwm-doing { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bwm-time { flex: 0 0 auto; }

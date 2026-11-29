@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { buildChoice, defaultBuildMode, BUILD_STEPS, type AgentCapability, type AppSettings, type BuildAccess, type BuildCommit, type BuildMode, type BuildPace, type BuildTask, type BuildView, type IpcResponse, type RoleTarget } from '@kai/contracts';
-import { Cloud, GitCommitHorizontal, Gauge, LoaderCircle, RotateCcw, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
+import { Cloud, GitCommitHorizontal, Settings2, Gauge, LoaderCircle, RotateCcw, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
 import { unwrap } from '../types';
 import { confirmDialog, promptDialog } from './AppDialog';
 import { BuildApprovals, type BuildApprovalRequest } from './BuildApprovals';
@@ -44,6 +44,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   const [pace, setPace] = useState<BuildPace>('between');
   const [access, setAccess] = useState<BuildAccess>('ask');
   const [commit, setCommit] = useState<BuildCommit>(rememberedCommit);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   /** One change at a time, or the project's whole feature list. */
   const [scope, setScope] = useState<'feature' | 'project'>('feature');
   // Studio and Crew open this screen on the whole project.
@@ -150,6 +151,14 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   /** Sent whenever a build is told to go on, so it uses the choices on screen and not the ones it started with. */
   const helpNow = blocked ? undefined : { mode: chosenMode, cloud: chosenCloud, maxHelpUsd: limitValue(maxHelp) };
   const pickCloud = (key: string): void => setCloud(choices.find((item) => item.key === key)?.target ?? null);
+  /** What the hidden options are set to, said on the button that opens them. */
+  const optionsSummary = [
+    chosenMode !== 'own' ? choices.find((item) => item.key === cloudKey(chosenCloud))?.label : '',
+    chosenMode !== 'own' ? helpLimitOptions(maxHelp).find((option) => option.value === maxHelp)?.label : '',
+    access === 'full' ? 'Full access' : 'Ask before commands',
+    commit === 'auto' ? 'Auto commit' : 'I commit',
+    PACE_NAMES[pace].name,
+  ].filter(Boolean).join(' · ');
   const send = async (text: string): Promise<void> => {
     if (!text.trim() || busy || planning || building || blocked) return;
     setMessage('');
@@ -248,17 +257,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
         <ComposerToolbar
           leading={<>
             <OptionMenu ariaLabel="Who does the work" icon={<Cloud size={14} />} disabled={planning || building} value={chosenMode} onChange={setMode} options={(Object.keys(MODE_NAMES) as BuildMode[]).map((value) => ({ value, label: MODE_NAMES[value].name, description: MODE_NAMES[value].note }))} />
-            {chosenMode !== 'own' && choices.length > 0 && <OptionMenu ariaLabel="Cloud model" icon={<Sparkles size={14} />} disabled={planning || building} value={cloudKey(chosenCloud)} onChange={pickCloud} options={choices.map((item) => ({ value: item.key, label: item.label }))} />}
-            {chosenMode !== 'own' && <OptionMenu ariaLabel="Most to spend on cloud help in a build" icon={<Wallet size={14} />} disabled={planning || building} value={maxHelp} onChange={chooseHelpLimit} title={limitCannotCount(chosenCloud) ? 'This command-line agent reports no cost, so the limit cannot stop it.' : 'The most cloud advice, review and takeover may cost in one build'} options={helpLimitOptions(maxHelp)} />}
-            <OptionMenu ariaLabel="Access" icon={<ShieldCheck size={14} />} disabled={planning} value={access} onChange={changeAccess} options={[
-              { value: 'ask' as BuildAccess, label: 'Ask before commands', description: 'KAI asks before it runs anything on this computer.' },
-              { value: 'full' as BuildAccess, label: 'Full access', description: 'Runs commands without asking. A build still never commits or publishes, and asks before destroying.' },
-            ]} />
-            <OptionMenu ariaLabel="Commits" icon={<GitCommitHorizontal size={14} />} disabled={planning} value={commit} onChange={changeCommit} options={[
-              { value: 'ask' as BuildCommit, label: 'I commit', description: 'Nothing is committed until you press Commit.' },
-              { value: 'auto' as BuildCommit, label: 'Auto commit', description: 'KAI commits each task that passes, on the build’s own branch. It never pushes.' },
-            ]} />
-            <OptionMenu ariaLabel="How much on its own" icon={<Gauge size={14} />} disabled={planning} value={pace} onChange={changePace} options={(Object.keys(PACE_NAMES) as BuildPace[]).map((value) => ({ value, label: PACE_NAMES[value].name, description: PACE_NAMES[value].note }))} />
+            <IconButton aria-label="Build options" title={`Build options: ${optionsSummary}`} aria-expanded={optionsOpen} active={optionsOpen} onClick={() => setOptionsOpen((open) => !open)} icon={<Settings2 size={14} />} />
           </>}
           actions={planning || building
             ? <>
@@ -267,6 +266,19 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
             </>
             : <ComposerSend submit label="Send" disabled={busy || !message.trim() || Boolean(blocked)} />}
         />
+        {optionsOpen && <div className="bwm-build-options" aria-label="Build options">
+          {chosenMode !== 'own' && choices.length > 0 && <div><span>Cloud model</span><OptionMenu ariaLabel="Cloud model" icon={<Sparkles size={14} />} disabled={planning || building} value={cloudKey(chosenCloud)} onChange={pickCloud} options={choices.map((item) => ({ value: item.key, label: item.label }))} /></div>}
+          {chosenMode !== 'own' && <div><span>Cloud help limit</span><OptionMenu ariaLabel="Most to spend on cloud help in a build" icon={<Wallet size={14} />} disabled={planning || building} value={maxHelp} onChange={chooseHelpLimit} title={limitCannotCount(chosenCloud) ? 'This command-line agent reports no cost, so the limit cannot stop it.' : 'The most cloud advice, review and takeover may cost in one build'} options={helpLimitOptions(maxHelp)} /></div>}
+          <div><span>Commands</span><OptionMenu ariaLabel="Access" icon={<ShieldCheck size={14} />} disabled={planning} value={access} onChange={changeAccess} options={[
+              { value: 'ask' as BuildAccess, label: 'Ask before commands', description: 'KAI asks before it runs anything on this computer.' },
+              { value: 'full' as BuildAccess, label: 'Full access', description: 'Runs commands without asking. A build still never commits or publishes, and asks before destroying.' },
+            ]} /></div>
+          <div><span>Commits</span><OptionMenu ariaLabel="Commits" icon={<GitCommitHorizontal size={14} />} disabled={planning} value={commit} onChange={changeCommit} options={[
+              { value: 'ask' as BuildCommit, label: 'I commit', description: 'Nothing is committed until you press Commit.' },
+              { value: 'auto' as BuildCommit, label: 'Auto commit', description: 'KAI commits each task that passes, on the build’s own branch. It never pushes.' },
+            ]} /></div>
+          <div><span>How much on its own</span><OptionMenu ariaLabel="How much on its own" icon={<Gauge size={14} />} disabled={planning} value={pace} onChange={changePace} options={(Object.keys(PACE_NAMES) as BuildPace[]).map((value) => ({ value, label: PACE_NAMES[value].name, description: PACE_NAMES[value].note }))} /></div>
+        </div>}
       </Composer>
       {blocked && <small role="status">{blocked}</small>}
     </form>

@@ -583,6 +583,9 @@ export function WorkspaceView({
   const previousConversationIdRef = useRef<string | null>(null);
   const [pendingUser, setPendingUser] = useState<{ text: string; baseCount: number; images: Array<{ name: string; dataUrl: string }> } | null>(null);
   const [pendingSteers, setPendingSteers] = useState<PendingSteer[]>([]);
+  const runAgent = selectedAgent;
+  const runModel = selectedModel;
+  const apiRun = executionMode === 'api';
   const selectedCapability = agentCapabilities.find((agent) => agent.id === runAgent);
   const selectedApiProvider = apiProviders.find((item) => `${item.provider}:${item.credentialId}` === selectedApiProviderKey);
   // The Architect / Implementer split: its own choices, remembered per tab and per window.
@@ -590,9 +593,6 @@ export function WorkspaceView({
   const architectStatus = useArchitectStatus(activeConversation?.id);
   const brainReady = settings.cognitive1.enabled;
   const profile = experienceProfile(settings.experienceLevel);
-  const runAgent = selectedAgent;
-  const runModel = selectedModel;
-  const apiRun = executionMode === 'api';
   const cliProxySupported = Boolean(selectedCapability?.supportsRoutes.includes('proxy'));
   const routeAvailable = apiRun || (cliProxySupported && proxyReady);
   const effectiveRoute = apiRun ? 'direct' : cliProxySupported ? selectedRoute : 'direct';
