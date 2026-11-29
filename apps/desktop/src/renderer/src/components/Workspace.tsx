@@ -12,15 +12,8 @@ import { steerWaitingNotice } from '../run-controls';
 import { PlanStrip, usePlanProgress } from './PlanStrip';
 import { EqualizerPanel } from './EqualizerPanel';
 import { Markdown } from './Markdown';
-import { parseGuidedBuildObject } from './guided-build-format';
-import { GuidedBuildCard } from './GuidedBuildCard';
-import { GuidedBuildTeamPanel } from './GuidedBuildTeamPanel';
-import { collectCheck, collectDiffs } from './guided-build-evidence';
-import { ExplainChangeAfterCheck } from './ExplainChangeAfterCheck';
 import { useAutoStatus } from './use-auto-status';
-import { startingTargets } from '../model-team';
 import { useDirectApiModels } from '../use-direct-api-models';
-import { stepModelChoices, mergePlanProgress, withSettingsModel, guidedUsage, planFromBriefPrompt as guidedPlanFromBriefPrompt, LOCAL_BUILDER_ROUNDS, builderStuckReason as guidedStuckReason, localBuilderStepPrompt as guidedLocalBuilderPrompt, diffText as guidedDiffText, evidenceText as guidedEvidenceText, gateReview as guidedGateReview, type CheckEvidence as GuidedCheckEvidence, addIdeaPrompt as guidedAddIdeaPrompt, defaultLocalBuilder, describeRole, showCodePrompt as guidedShowCodePrompt, builderStepPrompt as guidedBuilderStepPrompt, coachPrompt as guidedCoachPrompt, isGuidedLabel, planPrompt as guidedPlanPrompt, readGuidedPlan, readGuidedReview, reviewPrompt as guidedReviewPrompt } from './guided-build-engine';
 import { Pill } from './Pill';
 import {
   Archive,
@@ -119,7 +112,6 @@ import type {
   ProviderId,
   VerificationOverview,
   WorkbenchGoal,
-  GuidedBuildStep,
 } from '@kai/contracts';
 import { compactThresholdFor, modelContextFor, ACCESS_LEVELS, CLI_MODEL_SUGGESTIONS, HELPER_CHOICES, HELPER_CHOICE_DESCRIPTION, HELPER_CHOICE_LABEL, REASONING_LABEL, RESPONSE_STYLES, RESPONSE_STYLE_DESCRIPTION, RESPONSE_STYLE_LABEL, COMPACTION_WARNING_TOKENS, MAX_REVIEW_FILES, directProviderPreset, isLocalProvider, estimateConversationTokens, estimateResponseCostUsd, experienceProfile, MAX_SAVED_RECIPES, SAVED_RECIPE_INTENTS, architectSplitActive } from '@kai/contracts';
 import { relativeTime, statusLabel, unwrap } from '../types';
@@ -164,6 +156,7 @@ import { Toggle } from './ui/Toggle';
 import { UiButton } from './UiButton';
 import { Textarea } from 'flowbite-react';
 import { UiTextInput } from './UiTextInput';
+import { parseComposerCommand, soundsLikeBigJob } from './composer-commands';
 export interface WorkspaceSendOptions {
   goal?: NormalizedGoalInput;
   skills?: string[];
@@ -261,6 +254,8 @@ interface WorkspaceViewProps {
   onChooseProject: () => void;
   /** Takes the open project into the Project Studio and starts a plan attached to its folder. */
   onPlanInStudio: () => void;
+  onOpenBuild: () => void;
+  onOpenCommit: () => void;
   onCreateConversation: (prompt: string, options?: WorkspaceSendOptions) => void;
   onBranchTurn: (turnId: string) => void;
   /** Branches the chat from its latest message and puts a queued message in the new chat's composer. */
@@ -379,11 +374,10 @@ const COMMANDS = [
   '/agent',
   '/route',
   '/handoff',
-  '/review',
   '/implement',
   '/debug',
   '/explain',
-  '/test',
+  '/plan', '/review', '/test', '/audit', '/fix', '/learn', '/compare-design', '/build', '/crew', '/commit',
 ] as const;
 
 const COMMAND_TEMPLATES: Record<string, string> = {
@@ -460,6 +454,8 @@ export function WorkspaceView({
   onUpdateConversation,
   onChooseProject,
   onPlanInStudio,
+  onOpenBuild,
+  onOpenCommit,
   onCreateConversation,
   onBranchTurn,
   onBranchQueued,
@@ -511,169 +507,15 @@ export function WorkspaceView({
 }: WorkspaceViewProps): ReactNode {
   const [prompt, setPrompt] = useState('');
   const [presetsOpen, setPresetsOpen] = useState(false);
+  // Closing the interrupted-runs notice hides it until KAI is opened again, or until there are more of them.
+  const [hiddenInterrupted, setHiddenInterrupted] = useState(() => Number(globalThis.sessionStorage?.getItem('kai.interruptedHidden') ?? 0));
+  const hideInterrupted = (): void => {
+    globalThis.sessionStorage?.setItem('kai.interruptedHidden', String(interruptedRuns));
+    setHiddenInterrupted(interruptedRuns);
+  };
   const [presets, setPresets] = useState<PromptPreset[]>([]);
   const [savingPresetSlot, setSavingPresetSlot] = useState<number | null>(null);
   const [sideOpen, setSideOpen] = useState(false);
-  const guidedBuild = activeConversation?.guidedBuild;
-  const setGuidedBuild = (update: NonNullable<ConversationRecord['guidedBuild']>): void => {
-    if (!activeConversation) return;
-    void onUpdateConversation({ ...activeConversation, guidedBuild: update, updatedAt: new Date().toISOString() });
-  };
-  const coachTarget = guidedBuild?.coachTarget;
-  const coachAgent = coachTarget?.execution === 'cli' ? coachTarget.agent ?? selectedAgent : guidedBuild?.coachAgent ?? selectedAgent;
-  const coachCapability = agentCapabilities.find((agent) => agent.id === coachAgent);
-  const coachRoute: RouteMode = selectedRoute === 'proxy' && coachCapability?.supportsRoutes.includes('proxy') ? 'proxy' : 'direct';
-  const coachSendOptions: WorkspaceSendOptions = coachTarget?.execution === 'api'
-    ? { agent: selectedAgent, execution: 'api', apiConnection: { ...coachTarget.api!, ...(guidedBuild?.coachModel ? { model: guidedBuild.coachModel } : {}) } }
-    : { agent: coachAgent, execution: 'cli', route: coachRoute, ...(coachTarget?.model || guidedBuild?.coachModel ? { model: coachTarget?.model ?? guidedBuild?.coachModel } : {}) };
-  // The saved Builder, else the saved Model team's, else the person's own gateway or local model. A plan made before any
-  // of that existed has no Builder chosen, and used to fall back on the agent in use with a model it cannot run.
-  const builderTarget = guidedBuild?.builderTarget ?? (guidedBuild?.enabled ? startingTargets(settings).builder ?? undefined : undefined);
-  const builderAgent = builderTarget?.execution === 'cli' ? builderTarget.agent ?? selectedAgent : guidedBuild?.builderAgent ?? selectedAgent;
-  const builderModel = builderTarget?.execution === 'cli' ? builderTarget.model ?? guidedBuild?.builderModel ?? selectedModel : builderTarget?.api?.model ?? guidedBuild?.builderModel ?? selectedModel;
-  // Guided Build keeps the composer conversational with Coach. Builder runs only from the explicit
-  // per-step action below; having a plan must never silently change who receives a normal message.
-  const runAgent = guidedBuild?.enabled ? coachAgent : selectedAgent;
-  const runModel = guidedBuild?.enabled ? guidedBuild.coachModel || coachTarget?.api?.model || selectedModel : selectedModel;
-  const guidedStep = guidedBuild?.steps[guidedBuild.currentStep];
-  const guidedAgentNames = Object.fromEntries(agentCapabilities.map((agent) => [agent.id, agent.displayName]));
-  const guidedCoachRole = describeRole(withSettingsModel(coachTarget ?? { execution: 'cli', agent: coachAgent, ...(guidedBuild?.coachModel ? { model: guidedBuild.coachModel } : {}) }, settings), guidedAgentNames, settings);
-  // Every model one step could be built with, by name, for the With menu.
-  const liveGatewayModels = useDirectApiModels(settings);
-  const guidedStepChoices = stepModelChoices({
-    settings,
-    agents: agentCapabilities,
-    liveModels: liveGatewayModels,
-    coach: coachTarget ?? { execution: 'cli', agent: coachAgent, ...(guidedBuild?.coachModel ? { model: guidedBuild.coachModel } : {}) },
-    agentNames: guidedAgentNames,
-  });
-  const guidedBuilderRole = describeRole(withSettingsModel(builderTarget ?? { execution: 'cli', agent: builderAgent, ...(builderModel ? { model: builderModel } : {}) }, settings), guidedAgentNames, settings);
-  /** The Builder's last reply, when it stopped and said it was stuck: the card then offers a way forward. */
-  const guidedBuilderStuck = (() => {
-    const turns = activeConversation?.turns ?? [];
-    const last = turns.at(-1);
-    if (!guidedBuild?.enabled || last?.role !== 'assistant') return null;
-    const asked = [...turns].reverse().find((turn) => turn.role === 'user')?.text ?? '';
-    return asked.startsWith('Builder: implement') ? guidedStuckReason(last.text) : null;
-  })();
-  const latestGuidedRequest = activeConversation?.turns.filter((turn) => turn.role === 'user').at(-1)?.text.toLowerCase() ?? '';
-  const activeGuidedRole = latestGuidedRequest.includes('builder') || latestGuidedRequest.includes('write this change') ? 'Builder' : 'Coach';
-  const [guidedPlanBusy, setGuidedPlanBusy] = useState(false);
-  const [guidedReviewBusy, setGuidedReviewBusy] = useState(false);
-  const [hiddenGuidedTurnIds, setHiddenGuidedTurnIds] = useState<ReadonlySet<string>>(new Set());
-  const [guidedTeamOpen, setGuidedTeamOpen] = useState(false);
-  const guidedPlanStartTurns = useRef(0);
-  const guidedReviewStartTurns = useRef(0);
-  /** The check KAI ran for the review in flight, so a failing run can overrule a "ready" the Coach gives. */
-  const guidedCheckRef = useRef<GuidedCheckEvidence | null>(null);
-  /** The step whose check KAI has just seen pass, which is when an explanation of it can be offered. */
-  const [passedStep, setPassedStep] = useState<{ conversationId: string; stepId: string; where: string } | null>(null);
-  const autoRun = useAutoStatus(activeConversation?.id ?? null);
-  const collectGuidedCheck = (): Promise<{ check: GuidedCheckEvidence | null; notRun?: string }> => collectCheck(activeProject?.id);
-  const collectGuidedDiffs = (where: string, reported: readonly string[]): Promise<Array<{ path: string; diff: string }>> => collectDiffs(activeProject?.id, where, reported);
-  useEffect(() => {
-    if (!guidedPlanBusy || !activeConversation || activeConversation.turns.length <= guidedPlanStartTurns.current) return;
-    const answerTurn = [...activeConversation.turns].reverse().find((turn) => turn.role === 'assistant');
-    const answer = answerTurn?.text;
-    if (!answer || !answerTurn) return;
-    setGuidedPlanBusy(false);
-    try {
-      const plan = readGuidedPlan(answer, (index) => `step-${index + 1}-${crypto.randomUUID()}`);
-      if (!plan) return;
-      // Progress is kept when the plan is updated (an idea fitted in): finished steps stay finished and the place is kept.
-      const merged = mergePlanProgress(plan.steps, activeConversation.guidedBuild?.steps ?? []);
-      const steps = merged.steps;
-      if (steps.length > 0) {
-        setHiddenGuidedTurnIds((current) => new Set(current).add(answerTurn.id));
-        const current = activeConversation.guidedBuild ?? { enabled: true, coachTarget: startingTargets(settings).coach, builderTarget: startingTargets(settings).builder, coachAgent, coachModel: '', builderAgent: selectedAgent, builderModel: selectedModel, style: 'tutor' as const, detail: 'step-by-step' as const, questions: 'blocked' as const, followEdits: true, handsOn: 'guided' as const, builderLock: 'escalate' as const, planTitle: '', steps: [], currentStep: 0, review: null };
-        void onUpdateConversation({ ...activeConversation, guidedBuild: { ...current, enabled: true, planTitle: plan.title, steps, currentStep: merged.currentStep, review: null }, updatedAt: new Date().toISOString() });
-      }
-      setGuidedPlanBusy(false);
-    } catch {
-      // The reply may not contain valid plan JSON. Leave the Coach response visible so the user can still edit steps manually.
-    }
-  }, [activeConversation?.turns.length, guidedPlanBusy]);
-  useEffect(() => {
-    if (!guidedReviewBusy || !activeConversation?.guidedBuild || activeConversation.turns.length <= guidedReviewStartTurns.current) return;
-    const answerTurn = [...activeConversation.turns].reverse().find((turn) => turn.role === 'assistant');
-    const answer = answerTurn?.text;
-    if (!answer || !answerTurn) return;
-    setGuidedReviewBusy(false);
-    try {
-      const review = readGuidedReview(answer);
-      if (!review) return;
-      setHiddenGuidedTurnIds((current) => new Set(current).add(answerTurn.id));
-      const build = activeConversation.guidedBuild;
-      const gated = guidedGateReview(review, guidedCheckRef.current);
-      const status = gated.status;
-      const reviewed = build.steps[build.currentStep];
-      if (status === 'ready' && guidedCheckRef.current?.passed && reviewed) setPassedStep({ conversationId: activeConversation.id, stepId: reviewed.id, where: reviewed.where });
-      const steps = build.steps.map((step, index) => index === build.currentStep && status === 'ready' ? { ...step, status: 'complete' as const } : step);
-      void onUpdateConversation({ ...activeConversation, guidedBuild: { ...build, steps, review: { status, summary: gated.summary, checkedAt: new Date().toISOString() } }, updatedAt: new Date().toISOString() });
-      setGuidedReviewBusy(false);
-    } catch {
-      // Keep the Coach's prose visible when its review reply is not structured JSON.
-    }
-  }, [activeConversation?.turns.length, guidedReviewBusy]);
-  /** The Coach checks the step: KAI runs the project's check, gathers the diff, and the Coach judges both. */
-  function startGuidedReview(): void {
-    if (!guidedStep || !activeConversation) return;
-    const turnsBefore = activeConversation.turns.length;
-    const latestChange = [...activeConversation.events].reverse().find((event) => event.type === 'turn.changes');
-    const reported = latestChange?.files.map((file) => file.path) ?? [];
-    setGuidedReviewBusy(true);
-    void (async () => {
-      const { check, notRun } = await collectGuidedCheck();
-      const files = await collectGuidedDiffs(guidedStep.where, reported);
-      guidedCheckRef.current = check;
-      guidedReviewStartTurns.current = turnsBefore;
-      const evidence = `${guidedDiffText(files)}\n\n${guidedEvidenceText(check, notRun)}`;
-      onSend(guidedReviewPrompt(guidedStep, files.map((file) => file.path), evidence), { ...coachSendOptions, displayText: 'Coach: check my changes' });
-    })().catch(() => setGuidedReviewBusy(false));
-  }
-  /**
-   * Builds the current step with the given model: the saved Builder, or one the person picked for this step only. A small
-   * local model gets the short step prompt and a round limit; a larger one gets the plain step.
-   */
-  function buildGuidedStepWith(picked: RoleTarget, justThisStep = false): void {
-    if (!guidedStep) return;
-    // A provider chosen from the menu has no model of its own; the run would use the one saved in Settings, so say which.
-    const target = withSettingsModel(picked, settings);
-    const role = describeRole(target, guidedAgentNames, settings);
-    const prompt = role.local ? guidedLocalBuilderPrompt(guidedStep) : guidedBuilderStepPrompt(guidedStep);
-    const model = target.execution === 'cli' ? target.model : target.api?.model;
-    const options: WorkspaceSendOptions = {
-      ...(role.local ? { toolRoundLimit: LOCAL_BUILDER_ROUNDS } : {}),
-      agent: target.execution === 'cli' ? target.agent ?? selectedAgent : builderAgent,
-      execution: target.execution,
-      route: target.execution === 'api' ? 'direct' : effectiveRoute,
-      autonomy: selectedAutonomy,
-      displayText: justThisStep ? `Builder: implement this step (with ${role.label})`.slice(0, 500) : 'Builder: implement this step',
-      ...(target.execution === 'api' && target.api ? { apiConnection: { ...target.api, ...(model ? { model } : {}) } } : {}),
-      ...(model ? { model } : {}),
-    };
-    if (activeConversation) onSend(prompt, options);
-    else onCreateConversation(prompt, options);
-  }
-  // A plan with no Builder saved is shown (and run) with the default one; this saves it so the pickers and every later run agree.
-  const savedBuilderFor = useRef<string | null>(null);
-  useEffect(() => {
-    if (!activeConversation || !guidedBuild?.enabled || guidedBuild.builderTarget || !builderTarget || savedBuilderFor.current === activeConversation.id) return;
-    savedBuilderFor.current = activeConversation.id;
-    setGuidedBuild({ ...guidedBuild, builderTarget });
-  });
-  // In "Do it for me", the check runs by itself once the Builder finishes a step without asking for help. Once per reply.
-  const autoCheckedTurn = useRef<string | null>(null);
-  useEffect(() => {
-    if (!guidedBuild?.enabled || guidedBuild.handsOn !== 'auto' || running || guidedReviewBusy || !guidedStep) return;
-    const turns = activeConversation?.turns ?? [];
-    const last = turns.at(-1);
-    if (last?.role !== 'assistant' || autoCheckedTurn.current === last.id) return;
-    const asked = [...turns].reverse().find((turn) => turn.role === 'user')?.text ?? '';
-    if (!asked.startsWith('Builder: implement') || guidedStuckReason(last.text) || guidedBuild.review?.status === 'ready') return;
-    autoCheckedTurn.current = last.id;
-    startGuidedReview();
-  });
   const [sideDraft, setSideDraft] = useState('');
   const [contextPickerOpen, setContextPickerOpen] = useState(false);
   const [fileQuery, setFileQuery] = useState('');
@@ -692,7 +534,8 @@ export function WorkspaceView({
   const [compareResult, setCompareResult] = useState<CompareRun | null>(null);
   const [comparing, setComparing] = useState(false);
   const [advancedComposerOpen, setAdvancedComposerOpen] = useState(false);
-  const [dismissedGuidedBuildConversation, setDismissedGuidedBuildConversation] = useState<string | null>(null);
+  const [dismissedBigJob, setDismissedBigJob] = useState<string | null>(null);
+  const [dismissedGuidedNotice, setDismissedGuidedNotice] = useState<string | null>(null);
   const [composerStatusOpen, setComposerStatusOpen] = useState(false);
   const [noticesExpanded, setNoticesExpanded] = useState(false);
   const [noticeCount, setNoticeCount] = useState(0);
@@ -747,14 +590,15 @@ export function WorkspaceView({
   const architectStatus = useArchitectStatus(activeConversation?.id);
   const brainReady = settings.cognitive1.enabled;
   const profile = experienceProfile(settings.experienceLevel);
-  // Guided Build's role pickers choose independent CLI agents; ordinary Workspace runs keep the existing CLI/API setting.
-  const apiRun = guidedBuild?.enabled ? (guidedBuild.steps.length > 0 ? builderTarget?.execution === 'api' : coachTarget?.execution === 'api') : executionMode === 'api';
+  const runAgent = selectedAgent;
+  const runModel = selectedModel;
+  const apiRun = executionMode === 'api';
   const cliProxySupported = Boolean(selectedCapability?.supportsRoutes.includes('proxy'));
   const routeAvailable = apiRun || (cliProxySupported && proxyReady);
   const effectiveRoute = apiRun ? 'direct' : cliProxySupported ? selectedRoute : 'direct';
   // A signed-out CLI can still run through the proxy, which supplies its own key.
   const ready = apiRun
-    ? (guidedBuild?.enabled ? true : Boolean(selectedApiProvider ? selectedApiProvider.available : directApiCapability?.available))
+    ? Boolean(selectedApiProvider ? selectedApiProvider.available : directApiCapability?.available)
     : Boolean(selectedCapability?.available || (effectiveRoute === 'proxy' && selectedCapability?.state === 'signed_out'));
   const unavailableReason = apiRun
     ? selectedApiProvider?.unavailableReason ?? directApiCapability?.unavailableReason ?? 'Direct API status is unavailable.'
@@ -1063,52 +907,16 @@ export function WorkspaceView({
   };
 
   const queueOrSend = (text: string, options = sendOptions): void => {
-    const addIdea = /^Add an idea to my plan:/i.test(text);
-    const coachPlanning = Boolean(guidedBuild?.enabled && (!guidedBuild.steps.length || addIdea));
-    if (!text || !activeProject || (!ready && !coachPlanning)) return;
-    const runOptions: WorkspaceSendOptions = { ...(options ?? {}), agent: coachAgent, execution: coachTarget?.execution ?? 'cli', route: coachTarget?.execution === 'api' ? 'direct' : coachRoute, autonomy: coachPlanning ? 'plan' : selectedAutonomy, ...(coachTarget?.execution === 'api' && coachTarget.api ? { apiConnection: { ...coachTarget.api, ...(guidedBuild?.coachModel ? { model: guidedBuild.coachModel } : {}) } } : {}), ...(guidedBuild?.enabled ? { displayText: `Coach: ${addIdea ? text.replace(/^Add an idea to my plan:\s*/i, '') : text}`.slice(0, 500) } : {}), ...(guidedBuild?.coachModel ? { model: guidedBuild.coachModel } : {}) };
-    if (guidedBuild?.enabled && !coachPlanning) {
-      text = guidedCoachPrompt(text, guidedBuild.style, guidedBuild.detail, guidedBuild.questions, guidedStep);
-    }
-    if (coachPlanning) {
-      const idea = text.replace(/^Add an idea to my plan:\s*/i, '').trim();
-      const promptText = addIdea
-        ? guidedAddIdeaPrompt(idea, guidedBuild?.planTitle ?? '', guidedBuild?.steps ?? [], guidedBuild?.style ?? 'tutor', guidedBuild?.detail ?? 'step-by-step', guidedBuild?.questions ?? 'blocked')
-        : guidedPlanPrompt(text, guidedBuild?.style ?? 'tutor', guidedBuild?.detail ?? 'step-by-step', guidedBuild?.questions ?? 'blocked');
-      guidedPlanStartTurns.current = activeConversation?.turns.length ?? 0;
-      setGuidedPlanBusy(true);
-      if (running) { if (queueConversationId) onQueuePrompt({ id: crypto.randomUUID(), conversationId: queueConversationId, text: promptText, options: { ...runOptions }, status: 'queued' }); return; }
-      setPendingUser({ text, baseCount: activeConversation?.turns.length ?? 0, images: [] });
-      if (activeConversation) onSend(promptText, runOptions);
-      else onCreateConversation(promptText, runOptions);
-      return;
-    }
+    if (!text || !activeProject || !ready) return;
+    const runOptions = { ...(options ?? {}), ...(apiRun && selectedApiConnection ? { apiConnection: withComposerModel(selectedApiConnection, selectedModel) } : {}) };
     if (running) {
-      if (queueConversationId) onQueuePrompt({
-        id: crypto.randomUUID(), conversationId: queueConversationId, text,
-        options: { ...runOptions, ...(architectSplitActive(architect.split) ? { architect: architect.split } : {}), autonomy: selectedAutonomy },
-        status: 'queued',
-      });
+      if (queueConversationId) onQueuePrompt({ id: crypto.randomUUID(), conversationId: queueConversationId, text, options: { ...runOptions, ...(architectSplitActive(architect.split) ? { architect: architect.split } : {}), autonomy: selectedAutonomy }, status: 'queued' });
       return;
     }
     stickToBottomRef.current = true;
-    setPendingUser({
-      text,
-      baseCount: activeConversation?.turns.length ?? 0,
-      images: contextChips.flatMap((chip) => (chip.type === 'image' && chip.dataUrl ? [{ name: chip.name, dataUrl: chip.dataUrl }] : [])),
-    });
-    // Auto is a mode of this composer, not a second one: the same box, the same send. Decided here rather than at the
-    // button, so a steered or queued task behaves the same as one typed straight in. Security Auditor is the same
-    // loop with a different starter prompt, not a separate engine.
-    if (!guidedBuild?.enabled && isAutoLikeIntent(taskIntent)) {
-      void startAuto(text, options);
-      return;
-    }
-    // With the split on, the Architect plans and reviews and the Implementer builds; the box and the send are the same.
-    if (architectSplitActive(architect.split)) {
-      void startArchitect(text, options);
-      return;
-    }
+    setPendingUser({ text, baseCount: activeConversation?.turns.length ?? 0, images: contextChips.flatMap((chip) => (chip.type === 'image' && chip.dataUrl ? [{ name: chip.name, dataUrl: chip.dataUrl }] : [])) });
+    if (isAutoLikeIntent(taskIntent)) { void startAuto(text, options); return; }
+    if (architectSplitActive(architect.split)) { void startArchitect(text, options); return; }
     if (activeConversation) onSend(text, runOptions);
     else onCreateConversation(text, runOptions);
   };
@@ -1128,13 +936,7 @@ export function WorkspaceView({
     queueOrSendStable(text);
   }, [approvedPlanPrompt, selectedAutonomy, queueOrSendStable]);
   const lastTurn = activeConversation?.turns[activeConversation.turns.length - 1];
-  let inGuidedExchange = false;
-  const visibleConversationTurns = (activeConversation?.turns ?? []).filter((turn) => {
-    if (turn.role === 'user') inGuidedExchange = isGuidedLabel(turn.text);
-    return !hiddenGuidedTurnIds.has(turn.id)
-      && !(guidedBuild?.enabled && turn.role === 'assistant' && isGuidedBuildJson(turn.text))
-      && (!guidedBuild?.enabled || inGuidedExchange);
-  });
+  const visibleConversationTurns = activeConversation?.turns ?? [];
   const planAwaitsApproval = selectedAutonomy === 'plan' && !running && !isAutoLikeIntent(taskIntent)
     && lastTurn?.role === 'assistant' && lastTurn.text.trim().length > 0 && dismissedPlanAt !== activeConversation?.updatedAt;
 
@@ -1149,13 +951,27 @@ export function WorkspaceView({
     const options: WorkspaceSendOptions = {
       ...(sendOptions ?? {}),
       ...(skillNames.length ? { skills: skillNames } : {}),
-      ...(!guidedBuild?.enabled && apiRun && selectedApiConnection ? { apiConnection: withComposerModel(selectedApiConnection, selectedModel) } : {}),
+      ...(apiRun && selectedApiConnection ? { apiConnection: withComposerModel(selectedApiConnection, selectedModel) } : {}),
     };
     return Object.keys(options).length ? options : undefined;
   };
 
   const send = (): void => {
     const typedText = prompt.trim();
+    const parsedCommand = parseComposerCommand(typedText);
+    if (parsedCommand) {
+      if (parsedCommand.command.kind === 'task') {
+        chooseTaskIntent(parsedCommand.command.intent);
+        if (parsedCommand.command.planAccess) onSelectAutonomy('plan');
+        setPrompt(parsedCommand.text);
+      } else {
+        setPrompt('');
+        if (parsedCommand.command.view === 'build') onOpenBuild();
+        else if (parsedCommand.command.view === 'crew') onOpenCrew();
+        else onOpenCommit();
+      }
+      return;
+    }
     if (!leadBuilderEnabled) {
       setWorkbenchNotice('Builder is off. Turn on Lead & Builder in More run options to send a build task.');
       return;
@@ -1621,6 +1437,20 @@ export function WorkspaceView({
   }
 
   function applyCommand(command: string): void {
+    const parsed = parseComposerCommand(command);
+    if (parsed?.command.kind === 'task') {
+      chooseTaskIntent(parsed.command.intent);
+      if (parsed.command.planAccess) onSelectAutonomy('plan');
+      setPrompt('');
+      return;
+    }
+    if (parsed?.command.kind === 'view') {
+      if (parsed.command.view === 'build') onOpenBuild();
+      else if (parsed.command.view === 'crew') onOpenCrew();
+      else onOpenCommit();
+      setPrompt('');
+      return;
+    }
     if (command === '/goal') {
       setGoalEditor({ outcome: '', constraints: '', verification: '' });
       return;
@@ -2028,14 +1858,12 @@ export function WorkspaceView({
         actions={<>
           <Pill tone={ready ? 'success' : 'error'} role="status" aria-live="polite">
             <Circle size={7} fill="currentColor" />
-            {guidedBuild?.enabled ? `Guided Build · ${activeGuidedRole} · ` : ''}
             {apiRun ? selectedApiProvider?.label ?? directApiCapability?.displayName ?? 'API' : selectedCapability?.displayName ?? runAgent}
             {` · ${ready ? running ? 'running' : 'ready' : 'unavailable'}`}
           </Pill>
           <ActionsMenu
             ariaLabel="More workspace actions"
             items={[
-              { key: 'guided-build', label: guidedBuild?.enabled ? 'Guided Build settings' : 'Turn on Guided Build', icon: <Sparkles size={14} />, onSelect: () => { setDismissedGuidedBuildConversation(null); setAdvancedComposerOpen(true); } },
               ...(activeProject && !activeProject.id.startsWith('studio_') ? [{ key: 'plan-studio', label: 'Plan in Studio', icon: <NotebookPen size={14} />, onSelect: onPlanInStudio }] : []),
               { key: 'raw', label: `Raw events (${rawEvents.length})`, icon: <Braces size={14} />, onSelect: () => setRawEventsOpen((current) => !current) },
               { key: 'continue', label: 'Continue in new tab', disabled: busy || !activeConversation, onSelect: onContinueInNewTab },
@@ -2045,96 +1873,15 @@ export function WorkspaceView({
         </>}
       />
 
-      {activeProject && activeConversation && !running && passedStep?.conversationId === activeConversation.id ? (
-        <ExplainChangeAfterCheck key={`${passedStep.conversationId}:${passedStep.stepId}`} projectId={activeProject.id} source="guided-build" where={passedStep.where} />
-      ) : activeProject && autoRun?.phase === 'finished' && autoRun.checkStatus === 'passing' && autoRun.conversationId === activeConversation?.id && (
-        <ExplainChangeAfterCheck key={`auto:${autoRun.conversationId}`} projectId={activeProject.id} source="auto" />
-      )}
-
-      {activeConversation && guidedBuild?.enabled && dismissedGuidedBuildConversation !== activeConversation.id && (
-          <GuidedBuildCard
-          state={guidedBuild}
-          disabled={busy || running}
-          coachLabel={guidedCoachRole.label}
-          builderLabel={guidedBuilderRole.label}
-          builderIsLocal={guidedBuilderRole.local}
-          hasBrief={Boolean(guidedBuild.brief)}
-          stuckReason={guidedBuilderStuck}
-          escalateLabel={guidedBuilderRole.local && guidedBuild.builderLock !== 'pinned' ? guidedCoachRole.label : null}
-          onEscalate={() => {
-            if (!guidedStep) return;
-            // One run on the Coach's stronger model; the saved Builder is not changed, and the next step is local again.
-            const options: WorkspaceSendOptions = { ...coachSendOptions, autonomy: selectedAutonomy, displayText: `Builder: implement this step (retry with ${guidedCoachRole.label})`.slice(0, 500) };
-            if (activeConversation) onSend(guidedBuilderStepPrompt(guidedStep), options);
-            else onCreateConversation(guidedBuilderStepPrompt(guidedStep), options);
-          }}
-          onShowCode={() => {
-            if (!guidedStep) return;
-            onSend(guidedShowCodePrompt(guidedStep, guidedStep.instructions || guidedStep.title), { ...coachSendOptions, displayText: 'Coach: show me the code to type' });
-          }}
-          onChange={setGuidedBuild}
-          onOpenFile={onOpenFile}
-          onAddIdea={(idea) => queueOrSend(`Add an idea to my plan: ${idea}`)}
-          onDismiss={() => setDismissedGuidedBuildConversation(activeConversation.id)}
-          onGeneratePlan={() => {
-            // What the person typed, not Guided Build's own labels. With none and a Studio brief, the brief is the request.
-            const request = activeConversation.turns.filter((turn) => turn.role === 'user' && !isGuidedLabel(turn.text)).map((turn) => turn.text).slice(-3).join('\n');
-            const prompt = !request.trim() && guidedBuild.brief
-              ? guidedPlanFromBriefPrompt(guidedBuild.brief, guidedBuild.style, guidedBuild.detail, guidedBuild.questions)
-              : guidedPlanPrompt(request, guidedBuild.style, guidedBuild.detail, guidedBuild.questions);
-            guidedPlanStartTurns.current = activeConversation.turns.length;
-            setGuidedPlanBusy(true);
-            onSend(prompt, { ...coachSendOptions, displayText: 'Coach: create my plan' });
-          }}
-          onReview={startGuidedReview}
-          onBuild={() => buildGuidedStepWith(builderTarget ?? { execution: 'cli', agent: builderAgent, ...(builderModel ? { model: builderModel } : {}) })}
-          handsOn={guidedBuild.handsOn}
-          withOptions={guidedStepChoices.map(({ value, label }) => ({ value, label }))}
-          onBuildWith={(value) => {
-            const choice = guidedStepChoices.find((item) => item.value === value);
-            if (choice) buildGuidedStepWith(choice.target, true);
-          }}
-          onNext={() => {
-            const nextIndex = Math.min(guidedBuild.currentStep + 1, Math.max(0, guidedBuild.steps.length - 1));
-            const steps = guidedBuild.steps.map((step, index) => index === nextIndex ? { ...step, status: 'active' as const } : step);
-            setGuidedBuild({ ...guidedBuild, steps, currentStep: nextIndex, review: null });
-          }}
-          planBusy={guidedPlanBusy}
-          reviewBusy={guidedReviewBusy}
-          onOpenTeam={() => setGuidedTeamOpen(true)}
-        />
-      )}
-      {activeConversation && guidedBuild?.enabled && guidedTeamOpen && (
-        <GuidedBuildTeamPanel
-          state={guidedBuild}
-          disabled={busy || running}
-          projectId={activeProject?.id ?? null}
-          coachLabel={guidedCoachRole.label}
-          builderLabel={guidedBuilderRole.label}
-          builderIsLocal={guidedBuilderRole.local}
-          builderTarget={builderTarget ?? null}
-          coachTarget={coachTarget ?? { execution: 'cli', agent: coachAgent, ...(guidedBuild.coachModel ? { model: guidedBuild.coachModel } : {}) }}
-          usage={guidedUsage(activeConversation.turns)}
-          onChange={setGuidedBuild}
-          onClose={() => setGuidedTeamOpen(false)}
-          rolePickers={<GuidedBuildAgentRow
-            credentialIds={architect.credentialIds}
-            coachAgent={coachAgent}
-            coachModel={guidedBuild.coachModel}
-            builderAgent={builderAgent}
-            builderModel={guidedBuild.builderModel}
-            agents={agentCapabilities}
-            disabled={busy || running}
-            onChange={setGuidedBuild}
-            state={guidedBuild}
-            liveModels={architect.liveModels}
-          />}
-        />
+      {activeConversation?.guidedBuild?.enabled && dismissedGuidedNotice !== activeConversation.id && (
+        <NoticeBanner onDismiss={() => setDismissedGuidedNotice(activeConversation.id)} primary={<UiButton type="button" variant="secondary" onClick={onOpenBuild}>Open Build with me</UiButton>}>
+          Guided Build is now part of Build with me. Choose the Watch me pace there to approve each edit.
+        </NoticeBanner>
       )}
 
       <div ref={noticesRef} className={`workspace-notices ${noticesExpanded ? 'expanded' : ''}`}>
-        {interruptedRuns > 0 && !running && (
-          <NoticeBanner tone="danger" primary={<UiButton type="button" variant="secondary" onClick={onOpenRecovery}>Review</UiButton>}>
+        {interruptedRuns > hiddenInterrupted && !running && (
+          <NoticeBanner tone="danger" onDismiss={hideInterrupted} primary={<UiButton type="button" variant="secondary" onClick={onOpenRecovery}>Review</UiButton>}>
             {interruptedRuns} run{interruptedRuns === 1 ? ' was' : 's were'} interrupted the last time KAI closed.
           </NoticeBanner>
         )}
@@ -2707,6 +2454,7 @@ export function WorkspaceView({
         {taskIntent === 'equalizer' && activeProject && (
           <EqualizerPanel projectId={activeProject.id} message={prompt} onFix={applyEqualizerFix} />
         )}
+        {soundsLikeBigJob(prompt) && dismissedBigJob !== (activeConversation?.id ?? 'new') && <p className="composer-task-guidance" role="note">This sounds like a bigger job. <UiButton type="button" className="secondary-button" onClick={() => { try { window.sessionStorage.setItem('kai.buildDraft', prompt.trim()); } catch { /* Keep the draft in the composer if storage is unavailable. */ } setPrompt(''); onOpenBuild(); }}>Build it step by step</UiButton> <UiButton type="button" className="composer-text-button" onClick={() => setDismissedBigJob(activeConversation?.id ?? 'new')}>Dismiss</UiButton></p>}
         <Composer
           className={crewLog ? '!hidden' : ''}
           tone={composerRun?.line.state ?? 'idle'}
@@ -2773,28 +2521,12 @@ export function WorkspaceView({
               <IconButton aria-label="Add context" title="Add files or context, use a saved prompt or command, or ask a side question" active={contextPickerOpen || presetsOpen || sideOpen} onClick={() => setContextPickerOpen((current) => !current)} icon={<Plus size={15} />} />
               {activeConversation && <ContextRing tokens={liveTokenEstimate} fixed={fixedContext} limit={compactLimit} busy={busy} running={running} onCompact={onCompactConversation} />}
               <OptionMenu ariaLabel="Access level" disabled={busy} icon={<ShieldCheck size={13} />} onChange={onSelectAutonomy} options={ACCESS_OPTIONS} title="Choose how much access KAI has" value={selectedAutonomy} />
-              <OptionMenu ariaLabel="Task type" disabled={busy} icon={<Sparkles size={14} />} onChange={chooseTaskIntent} options={PERSONAS.map((persona) => ({ value: persona.id, label: persona.label, description: persona.description }))} title="Choose a task guide; this does not change access" value={taskIntent} />
               <ArchitectChip state={architect} onOpen={() => setAdvancedComposerOpen(true)} />
-              {activeRecipes.length > 1 && (
-                <OptionMenu
-                  ariaLabel="Recipe"
-                  disabled={busy}
-                  icon={<ListChecks size={14} />}
-                  onChange={(value) => {
-                    const recipe = activeRecipes.find((entry) => entry.id === value);
-                    if (recipe) chooseRecipe(recipe);
-                  }}
-                  options={activeRecipes.map((recipe) => ({ value: recipe.id, label: recipe.label, description: recipe.description }))}
-                  title={`Choose the kind of ${activePersona.label.toLowerCase()} task`}
-                  value={activeRecipe?.id ?? activeRecipes[0]?.id ?? ''}
-                />
-              )}
-              {activeRecipe && activeRecipe.id.startsWith('saved_') && <IconButton aria-label="Remove saved recipe" title="Remove this saved recipe" disabled={busy} onClick={() => void removeSavedRecipe(activeRecipe.id)} icon={<Trash2 size={14} />} />}
-              {!guidedBuild?.enabled && apiRun && apiProviders.length > 1 && <OptionMenu ariaLabel="API provider" disabled={busy} icon={<Cloud size={14} />} onChange={onSelectApiProvider} options={[...apiProviders].sort((left, right) => {
+              {apiRun && apiProviders.length > 1 && <OptionMenu ariaLabel="API provider" disabled={busy} icon={<Cloud size={14} />} onChange={onSelectApiProvider} options={[...apiProviders].sort((left, right) => {
                 const isOwnedGateway = (item: LeadApiProviderChoice): boolean => item.provider === 'openai-compatible' && Boolean(item.baseUrl) && [settings.gatewayAwayUrl, settings.gatewayHomeUrl].includes(item.baseUrl ?? null);
                 return Number(isOwnedGateway(right)) - Number(isOwnedGateway(left)) || Number(right.tier === 'Local') - Number(left.tier === 'Local') || left.label.localeCompare(right.label);
               }).map((item) => ({ value: `${item.provider}:${item.credentialId}`, label: item.label, description: item.tier, disabled: !item.available }))} title="Provider for this conversation" value={selectedApiProviderKey} />}
-              {!guidedBuild?.enabled && <OptionMenu ariaLabel="Model" disabled={busy} icon={<Cpu size={14} />} onChange={(value) => { if (value !== CUSTOM_MODEL) { onSelectModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) onSelectModel(typed); }); }} options={modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels, selectedApiProvider?.provider, selectedApiProvider?.defaultModel)} title="Model for this conversation" value={selectedModel} />}
+              {<OptionMenu ariaLabel="Model" disabled={busy} icon={<Cpu size={14} />} onChange={(value) => { if (value !== CUSTOM_MODEL) { onSelectModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) onSelectModel(typed); }); }} options={modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels, selectedApiProvider?.provider, selectedApiProvider?.defaultModel)} title="Model for this conversation" value={selectedModel} />}
               <IconButton data-tour="composer-advanced" aria-label="More run options" title="More run options" aria-expanded={advancedComposerOpen} active={advancedComposerOpen} disabled={busy} onClick={() => setAdvancedComposerOpen((open) => !open)} icon={<Settings2 size={14} />} />
             </>}
             actions={<>
@@ -2820,13 +2552,16 @@ export function WorkspaceView({
           {!leadBuilderEnabled && <p role="status" className="text-xs text-[var(--text-dim)]">Builder off · Discuss your project with the Lead, or enable Lead &amp; Builder in More run options.</p>}
           <ArchitectStatusLine status={architectStatus} />
           {advancedComposerOpen && <div className="mt-2.5 flex flex-col gap-4 border-t border-[color:var(--border)] pt-3" aria-label="More run options">
+            <OptionSection title="Task type and recipe">
+              <OptionMenu ariaLabel="Task type" disabled={busy} icon={<Sparkles size={14} />} onChange={chooseTaskIntent} options={PERSONAS.map((persona) => ({ value: persona.id, label: persona.label, description: persona.description }))} title="Choose a task guide" value={taskIntent} />
+              {activeRecipes.length > 1 && <OptionMenu ariaLabel="Recipe" disabled={busy} icon={<ListChecks size={14} />} onChange={(value) => { const recipe = activeRecipes.find((entry) => entry.id === value); if (recipe) chooseRecipe(recipe); }} options={activeRecipes.map((recipe) => ({ value: recipe.id, label: recipe.label, description: recipe.description }))} title={`Choose the kind of ${activePersona.label.toLowerCase()} task`} value={activeRecipe?.id ?? activeRecipes[0]?.id ?? ''} />}
+              {activeRecipe?.id.startsWith('saved_') && <IconButton aria-label="Remove saved recipe" title="Remove this saved recipe" disabled={busy} onClick={() => void removeSavedRecipe(activeRecipe.id)} icon={<Trash2 size={14} />} />}
+            </OptionSection>
             <OptionSection title="How it runs">
               <OptionMenu ariaLabel="Route" tone={effectiveRoute === 'proxy' && !proxyReady ? 'unavailable' : undefined} disabled={busy || !routeAvailable} icon={<Route size={14} />} onChange={onSelectRoute} options={[{ value: 'direct', label: 'Direct' }, { value: 'proxy', label: proxyReady ? 'Proxy' : 'Proxy (not ready)', disabled: !routeAvailable || !proxyReady }]} title={!routeAvailable ? 'This agent does not support the Universal Proxy route' : proxyReady ? 'Choose direct provider access or the KAI Universal Proxy route' : 'Start Universal Proxy in Settings to use the proxy route'} value={effectiveRoute} />
-              {guidedBuild?.enabled
-                ? <span className="text-xs text-[var(--text-dim)]">Coach and Builder each use the agent or model you chose below.</span>
-                : <div className="mode-toggle" role="group" aria-label="Execution mode"><UiButton type="button" className={!apiRun ? 'active' : ''} aria-pressed={!apiRun} onClick={() => onSelectExecution('cli')} disabled={busy}>CLI</UiButton><UiButton type="button" className={apiRun ? 'active' : ''} aria-pressed={apiRun} onClick={() => onSelectExecution('api')} disabled={busy}>API</UiButton></div>}
-              {!apiRun && !guidedBuild?.enabled && <OptionMenu ariaLabel="Agent" tone={ready ? undefined : 'unavailable'} disabled={busy || running} icon={<Cpu size={14} />} onChange={onSelectAgent} options={agentCapabilities.map((agent) => ({ value: agent.id, label: `${agent.displayName}${setupSuffix(agent)}` }))} title={running ? 'The current run is using its original agent; stop it before switching' : (selectedCapability?.unavailableReason ?? 'Which agent works on this conversation')} value={selectedAgent} />}
-              {!apiRun && reasoningLevels.length > 0 && !guidedBuild?.enabled && <OptionMenu ariaLabel="Thinking effort" disabled={busy} icon={<Brain size={14} />} onChange={(value) => onSelectReasoning(value as ReasoningEffort | '')} options={[{ value: '', label: 'Effort: default' }, ...reasoningLevels.map((level) => ({ value: level, label: REASONING_LABEL[level] }))]} title="How hard the agent thinks on this conversation's next runs" value={selectedReasoning} />}
+              <div className="mode-toggle" role="group" aria-label="Execution mode"><UiButton type="button" className={!apiRun ? 'active' : ''} aria-pressed={!apiRun} onClick={() => onSelectExecution('cli')} disabled={busy}>CLI</UiButton><UiButton type="button" className={apiRun ? 'active' : ''} aria-pressed={apiRun} onClick={() => onSelectExecution('api')} disabled={busy}>API</UiButton></div>
+              {!apiRun && <OptionMenu ariaLabel="Agent" tone={ready ? undefined : 'unavailable'} disabled={busy || running} icon={<Cpu size={14} />} onChange={onSelectAgent} options={agentCapabilities.map((agent) => ({ value: agent.id, label: `${agent.displayName}${setupSuffix(agent)}` }))} title={running ? 'The current run is using its original agent; stop it before switching' : (selectedCapability?.unavailableReason ?? 'Which agent works on this conversation')} value={selectedAgent} />}
+              {!apiRun && reasoningLevels.length > 0 && <OptionMenu ariaLabel="Thinking effort" disabled={busy} icon={<Brain size={14} />} onChange={(value) => onSelectReasoning(value as ReasoningEffort | '')} options={[{ value: '', label: 'Effort: default' }, ...reasoningLevels.map((level) => ({ value: level, label: REASONING_LABEL[level] }))]} title="How hard the agent thinks on this conversation's next runs" value={selectedReasoning} />}
             </OptionSection>
             <OptionSection title="Replies and helpers">
               <OptionMenu ariaLabel="Reply style" disabled={busy} icon={<Lightbulb size={14} />} onChange={(value) => onSelectStyle(value as ResponseStyle)} options={RESPONSE_STYLES.map((style) => ({ value: style, label: RESPONSE_STYLE_LABEL[style], description: RESPONSE_STYLE_DESCRIPTION[style] }))} title="How the agent words what it tells you" value={selectedStyle} />
@@ -2837,65 +2572,11 @@ export function WorkspaceView({
               <LeadBuilderToggle enabled={leadBuilderEnabled} disabled={busy || running} onChange={onLeadBuilderEnabledChange} />
             </OptionSection>
             <OptionSection title="Architect and Implementer" className="!items-start !gap-3">
-              <ArchitectToggle state={architect} disabled={busy || running || Boolean(guidedBuild?.enabled)} />
+              <ArchitectToggle state={architect} disabled={busy || running} />
               {architect.split.enabled && <ArchitectParticipation mode={architect.split.participation ?? 'automatic'} onChange={architect.setParticipation} disabled={busy || running} />}
               <ArchitectRow state={architect} disabled={busy || running} />
             </OptionSection>
-            {activeConversation && <OptionSection title="Guided Build Coach and Builder" className="!items-start !gap-3">
-              <GuidedBuildToggle
-                enabled={guidedBuild?.enabled ?? false}
-                disabled={busy || running || architectSplitActive(architect.split)}
-                onChange={(enabled) => setGuidedBuild({
-                  enabled,
-                  coachTarget: guidedBuild?.coachTarget ?? startingTargets(settings).coach,
-                  builderTarget: guidedBuild?.builderTarget ?? startingTargets(settings).builder,
-                  coachAgent: guidedBuild?.coachAgent ?? selectedAgent,
-                  coachModel: guidedBuild?.coachModel ?? '',
-                  builderAgent: guidedBuild?.builderAgent ?? selectedAgent,
-                  builderModel: guidedBuild?.builderModel ?? selectedModel,
-                  style: guidedBuild?.style ?? 'tutor',
-                  detail: guidedBuild?.detail ?? 'step-by-step',
-                  questions: guidedBuild?.questions ?? 'blocked',
-                  followEdits: guidedBuild?.followEdits ?? true,
-                  handsOn: guidedBuild?.handsOn ?? 'guided',
-                  builderLock: guidedBuild?.builderLock ?? 'escalate',
-                  planTitle: guidedBuild?.planTitle ?? '',
-                  steps: guidedBuild?.steps ?? [],
-                  currentStep: guidedBuild?.currentStep ?? 0,
-                  review: guidedBuild?.review ?? null,
-                })}
-              />
-              {guidedBuild?.enabled && <GuidedBuildAgentRow
-                credentialIds={architect.credentialIds}
-                coachAgent={coachAgent}
-                coachModel={guidedBuild.coachModel}
-                builderAgent={builderAgent}
-                builderModel={guidedBuild.builderModel}
-                agents={agentCapabilities}
-                disabled={busy || running}
-                onChange={setGuidedBuild}
-                state={guidedBuild}
-                liveModels={architect.liveModels}
-              />}
-              {guidedBuild?.enabled && <div className="flex flex-wrap items-center gap-2">
-                <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">Coach style
-                  <Select aria-label="Coach style" value={guidedBuild.style} disabled={busy} onChange={(event) => setGuidedBuild({ ...guidedBuild, style: event.target.value as typeof guidedBuild.style })}><option value="tutor">Tutor</option><option value="senior-dev">Senior developer</option></Select>
-                </label>
-                <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">Detail
-                  <Select aria-label="Explanation detail" value={guidedBuild.detail} disabled={busy} onChange={(event) => setGuidedBuild({ ...guidedBuild, detail: event.target.value as typeof guidedBuild.detail })}><option value="brief">Brief</option><option value="step-by-step">Step by step</option><option value="line-by-line">Line by line</option></Select>
-                </label>
-                <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">Coach asks you
-                  <Select aria-label="Question frequency" value={guidedBuild.questions} disabled={busy} onChange={(event) => setGuidedBuild({ ...guidedBuild, questions: event.target.value as typeof guidedBuild.questions })}><option value="blocked">Only when blocked</option><option value="decisions">Before major decisions</option><option value="each-step">At each step</option></Select>
-                </label>
-                <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">How hands-on
-                  <Select aria-label="How hands-on" value={guidedBuild.handsOn} disabled={busy} onChange={(event) => setGuidedBuild({ ...guidedBuild, handsOn: event.target.value as typeof guidedBuild.handsOn })}><option value="auto">Do it for me</option><option value="guided">Walk me through it</option><option value="manual">I'll type, you check</option></Select>
-                </label>
-                <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">If the Builder is stuck
-                  <Select aria-label="If the Builder is stuck" value={guidedBuild.builderLock} disabled={busy} onChange={(event) => setGuidedBuild({ ...guidedBuild, builderLock: event.target.value as typeof guidedBuild.builderLock })}><option value="escalate">Offer a stronger model</option><option value="pinned">Always this model</option></Select>
-                </label>
-                <Toggle checked={guidedBuild.followEdits} label="Follow file edits" ariaLabel="Follow Builder file edits" onChange={(followEdits) => setGuidedBuild({ ...guidedBuild, followEdits })} />
-              </div>}
-            </OptionSection>}
+
           </div>}
         </Composer>
         {isAutoLikeIntent(taskIntent) && !AUTO_WORKING_AUTONOMY.has(selectedAutonomy) && (
@@ -3734,28 +3415,8 @@ function formatCompact(value: number): string {
   return new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value);
 }
 
-function guidedStepStatusLabel(status: string): string {
-  if (status === 'ready' || status === 'complete') return 'Done';
-  if (status === 'changes-needed') return 'Needs another look';
-  if (status === 'unverified') return 'Not checked yet';
-  if (status === 'review') return 'Ready for review';
-  if (status === 'active') return 'In progress';
-  return 'Not started';
-}
-
-function isGuidedBuildJson(text: string): boolean {
-  return Boolean(parseGuidedBuildObject(text));
-}
-
 function BrainIcon(): ReactNode {
   return <span className="inline-block h-2 w-2 rounded-full bg-[var(--accent-2)]" aria-hidden="true" />;
-}
-
-function GuidedBuildToggle({ enabled, disabled, onChange }: { enabled: boolean; disabled: boolean; onChange: (enabled: boolean) => void }): ReactNode {
-  return <label className="flex w-full cursor-pointer items-center gap-2.5 text-xs text-[var(--text)]" title="Let a Coach plan and review while your chosen Builder implements each step">
-    <Switch checked={enabled} disabled={disabled} aria-label="Enable Guided Build Coach and Builder" onChange={(event) => onChange(event.target.checked)} />
-    <span className="flex min-w-0 flex-col"><span>Use Guided Build Coach and Builder</span><small className="text-[11px] leading-snug text-[var(--text-dim)]">Choose each agent and model here. Guided Build applies only to this conversation.</small></span>
-  </label>;
 }
 
 function LeadBuilderToggle({ enabled, disabled, onChange }: { enabled: boolean; disabled: boolean; onChange: (enabled: boolean) => void }): ReactNode {
@@ -3765,68 +3426,3 @@ function LeadBuilderToggle({ enabled, disabled, onChange }: { enabled: boolean; 
   </label>;
 }
 
-function GuidedBuildAgentRow({ state, coachAgent, coachModel, builderAgent, builderModel, agents, disabled, onChange, credentialIds, liveModels }: {
-  state: NonNullable<ConversationRecord['guidedBuild']>;
-  coachAgent: AgentId;
-  coachModel: string;
-  builderAgent: AgentId;
-  builderModel: string;
-  agents: readonly AgentCapability[];
-  disabled: boolean;
-  onChange: (state: NonNullable<ConversationRecord['guidedBuild']>) => void;
-  credentialIds: readonly string[];
-  liveModels: ReadonlyMap<string, readonly string[]>;
-}): ReactNode {
-  const [discoveredModels, setDiscoveredModels] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
-  const coachTarget = state.coachTarget ?? { execution: 'cli' as const, agent: coachAgent };
-  const builderTarget = state.builderTarget ?? { execution: 'cli' as const, agent: builderAgent };
-  useEffect(() => {
-    let active = true;
-    for (const target of [coachTarget, builderTarget]) {
-      if (target.execution !== 'api' || !target.api) continue;
-      const api = target.api;
-      const preset = directProviderPreset(api.provider);
-      const key = `${api.provider}:${api.credentialId ?? preset.credentialId}`;
-      if (discoveredModels.has(key) || liveModels.has(key)) continue;
-      void window.kaiDesktop.listProviderModels({ provider: api.provider, baseUrl: api.baseUrl ?? preset.defaultBaseUrl, credentialId: api.credentialId ?? preset.credentialId })
-        .then(unwrap)
-        .then((catalog) => { if (active) setDiscoveredModels((current) => new Map(current).set(key, catalog.models)); })
-        .catch(() => { if (active) setDiscoveredModels((current) => new Map(current).set(key, [])); });
-    }
-    return () => { active = false; };
-  }, [coachTarget, builderTarget, discoveredModels, liveModels]);
-  const chooseTarget = (role: 'coach' | 'builder', value: string): void => {
-    const previous = role === 'coach' ? coachTarget : builderTarget;
-    const target = targetFromValue(value, previous);
-    if (!target) return;
-    onChange(role === 'coach' ? { ...state, coachTarget: target, coachAgent: target.agent ?? coachAgent, coachModel: '' } : { ...state, builderTarget: target, builderAgent: target.agent ?? builderAgent, builderModel: '' });
-  };
-  const chooseModel = (role: 'coach' | 'builder', target: RoleTarget, value: string): void => {
-    const field = role === 'coach' ? 'coachTarget' : 'builderTarget';
-    const legacyField = role === 'coach' ? 'coachModel' : 'builderModel';
-    if (value !== CUSTOM_ROLE_MODEL) { onChange({ ...state, [field]: withModel(target, value), [legacyField]: value }); return; }
-    void promptDialog({ title: `Choose ${role} model`, label: 'Model name', initialValue: roleModelOf(target), placeholder: 'Provider model name', confirmLabel: 'Use model' })
-      .then((typed) => { if (typed?.trim()) onChange({ ...state, [field]: withModel(target, typed.trim()), [legacyField]: typed.trim() }); });
-  };
-  const optionsFor = (role: 'coach' | 'builder', target: RoleTarget) => targetOptions(role === 'coach' ? 'architect' : 'implementer', { capabilities: agents, credentialIds, current: [coachTarget, builderTarget] });
-  const modelsFor = (role: 'coach' | 'builder', target: RoleTarget, legacy: string) => {
-    const key = target.execution === 'api' && target.api ? `${target.api.provider}:${target.api.credentialId ?? directProviderPreset(target.api.provider).credentialId}` : '';
-    const live = key ? liveModels.get(key) ?? discoveredModels.get(key) : undefined;
-    const values = roleModelOptions(role === 'coach' ? 'architect' : 'implementer', target, live);
-    const value = roleModelOf(target) || legacy;
-    return values.some((item) => item.value === value) ? values : [...values.slice(0, -1), { value, label: value }, values[values.length - 1]];
-  };
-  return <div className="flex w-full flex-col gap-2" aria-label="Guided Build agents">
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="w-20 text-xs font-medium text-[var(--text)]">Coach</span>
-      <OptionMenu ariaLabel="Coach agent or local model" disabled={disabled} icon={<Sparkles size={13} />} onChange={(value) => chooseTarget('coach', value)} options={optionsFor('coach', coachTarget)} title="Choose a CLI agent, cloud provider, or local model for Coach planning and review" value={targetValue(coachTarget)} />
-      <OptionMenu ariaLabel="Coach model" disabled={disabled} onChange={(value) => chooseModel('coach', coachTarget, value)} options={modelsFor('coach', coachTarget, coachModel)} title="Model used for Coach planning and review" value={roleModelOf(coachTarget) || coachModel} />
-    </div>
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="w-20 text-xs font-medium text-[var(--text)]">Builder</span>
-      <OptionMenu ariaLabel="Builder agent or local model" disabled={disabled} icon={<Cpu size={13} />} onChange={(value) => chooseTarget('builder', value)} options={optionsFor('builder', builderTarget)} title="Choose a CLI agent, cloud provider, or local model for the Builder" value={targetValue(builderTarget)} />
-      <OptionMenu ariaLabel="Builder model" disabled={disabled} onChange={(value) => chooseModel('builder', builderTarget, value)} options={modelsFor('builder', builderTarget, builderModel)} title="Model used for implementation steps" value={roleModelOf(builderTarget) || builderModel} />
-    </div>
-    {builderTarget.execution === 'cli' && agents.find((agent) => agent.id === builderAgent)?.available === false && <p className="text-xs text-[var(--waiting)]">The selected Builder is unavailable. Choose a ready agent before sending a build step.</p>}
-  </div>;
-}

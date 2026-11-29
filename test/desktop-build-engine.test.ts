@@ -409,7 +409,9 @@ describe('the build rules', () => {
   it('asks before destroying when someone is there, refuses when nobody is, and leaves other runs alone', () => {
     expect(judge('watched', 'rm -rf dist')).toBe('ask');
     expect(judge('alone', 'rm -rf dist')).toBe('deny');
-    expect(judge('watched', 'npm test')).toBeNull();
+    // The task's own check runs without being asked about; other commands are left to the ordinary permissions.
+    expect(judge('watched', 'npm test')).toBe('allow');
+    expect(judge('watched', 'npm install')).toBeNull();
     expect(judge('alone', 'npm test')).toBe('allow');
     expect(guard.judge('alone', 'ask_user', {})?.decision).toBe('deny');
     expect(judge('elsewhere', 'git push')).toBeNull();

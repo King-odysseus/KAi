@@ -54,6 +54,21 @@ export function RecoveryPanel({ onResume, onChanged }: { onResume: (resume: Reco
         </div>
       )}
       {records.length === 0 && unreadable.length === 0 && <div className="empty-list">No interrupted runs</div>}
+      {records.length > 1 && (
+        <div className="ops-actions">
+          <UiButton type="button" className="secondary-button" disabled={working !== null} onClick={() => void confirmDialog({
+            title: `Discard all ${records.length} interrupted runs?`,
+            detail: 'Their files stay as they are. None of them can be resumed from here afterwards.',
+            confirmLabel: 'Discard all',
+            destructive: true,
+          }).then((confirmed) => {
+            if (confirmed) void act('all', async () => {
+              setRecap(null);
+              for (const record of records) unwrap(await window.kaiDesktop.discardInterruptedRun(record.conversationId));
+            });
+          })}><Trash2 size={14} /><span>Discard all</span></UiButton>
+        </div>
+      )}
       {records.map((record) => (
         <section key={record.conversationId} className="settings-section ops-card">
           <div className="ops-card-head">

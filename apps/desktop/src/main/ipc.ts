@@ -184,6 +184,11 @@ import type { DesktopAutopilot } from './autopilot';
 import type { DesktopAutoSession } from './auto-session';
 import type { DesktopTaskQueue } from './task-queue';
 import type { DesktopBuildWithMe } from './build-with-me-service';
+import type { ProjectStart } from '@kai/contracts';
+import { featuresFromCards, featuresFromCrewTasks } from './feature-sources';
+import { overProjectLimit, projectSpend } from './project-budget';
+import type { DesktopProjectRunner } from './project-runner';
+import type { ProjectStateStore } from './project-state-store';
 import type { ArchitectLoop } from './architect-loop';
 import type { ArchitectReadiness, RoleTarget } from '@kai/contracts';
 import { FileRefusalMemory, syncBrainToMirror } from './brain-mirror';
@@ -304,6 +309,10 @@ export interface IpcContext {
   auto: DesktopAutoSession;
   taskQueue?: DesktopTaskQueue;
   buildWithMe?: DesktopBuildWithMe;
+  projectRunner?: DesktopProjectRunner;
+  projectStates?: ProjectStateStore;
+  /** What a project folder needs before it can be built, and giving it that. */
+  projectFolderStart?: { inspect(projectId: string): Promise<ProjectStart>; start(projectId: string): Promise<{ hash: string; committed: string[]; leftOut: string[] } | { note: string }> };
   /** The Architect / Implementer split for a normal send. Auto runs the same Architect through its own session. */
   architect: ArchitectLoop;
   /** Whether one role's choice can run right now; the composer asks before a run and the engine asks during one. */
@@ -964,10 +973,28 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'build:approve-brief', async (input, request) => context.buildWithMe!.approveBrief(input, request.ownerWindowId));
   handle(context, 'build:approve-tasks', async (input, request) => context.buildWithMe!.approveTasks(input, request.ownerWindowId));
   handle(context, 'build:continue', async ({ projectId, pace, help }, request) => context.buildWithMe!.continue(projectId, request.ownerWindowId, pace, help));
-  handle(context, 'build:pace', async ({ projectId, pace, access }) => context.buildWithMe!.setPace(projectId, pace, access));
+  handle(context, 'build:pace', async ({ projectId, pace, access, commit }) => context.buildWithMe!.setPace(projectId, pace, access, commit));
   handle(context, 'build:task', async ({ projectId, taskId, action, change, help }, request) => context.buildWithMe!.taskAction(projectId, taskId, action, request.ownerWindowId, change, help));
   handle(context, 'build:stop', async ({ projectId }) => context.buildWithMe!.stop(projectId));
   handle(context, 'build:reset', async ({ projectId }) => context.buildWithMe!.reset(projectId));
+  const projectView = (projectId: string) => context.projectRunner!.view(projectId);
+  handle(context, 'project-build:view', async ({ projectId }) => projectView(projectId));
+  handle(context, 'project-build:features', async ({ projectId, features }) => { await context.projectRunner!.setFeatures(projectId, features); return projectView(projectId); });
+  handle(context, 'project-build:budget', async ({ projectId, limitUsd }) => { await context.projectRunner!.setBudget(projectId, limitUsd); return projectView(projectId); });
+  handle(context, 'project-build:start', async ({ projectId, supervision, models, maxHours }, request) => { await context.projectRunner!.start(projectId, { supervision, models, maxHours }, request.ownerWindowId); return projectView(projectId); });
+  handle(context, 'project-build:stop', async ({ projectId }) => { await context.projectRunner!.stop(projectId); return projectView(projectId); });
+  handle(context, 'project-build:answer', async ({ projectId, questionId, choiceId, text }, request) => { await context.projectRunner!.answer(projectId, questionId, { choiceId, text }, request.ownerWindowId); return projectView(projectId); });
+  handle(context, 'project-build:report', async ({ projectId }) => context.projectRunner!.report(projectId));
+  handle(context, 'project-build:inspect-folder', async ({ projectId }) => context.projectFolderStart!.inspect(projectId));
+  handle(context, 'project-build:start-folder', async ({ projectId }) => context.projectFolderStart!.start(projectId));
+  handle(context, 'project-build:import', async ({ from }) => {
+    if (from.kind === 'studio') return featuresFromCards((await context.studio.board(from.studioProjectId)).cards);
+    const run = await context.crew.get(from.runId);
+    if (!run) throw new Error('That Crew run is no longer there.');
+    return featuresFromCrewTasks(run.tasks.filter((task) => !task.proposed));
+  });
+  handle(context, 'build:explain', async ({ projectId, taskId }, request) => context.buildWithMe!.explain(projectId, taskId, request.ownerWindowId));
+  handle(context, 'project-build:draft', async ({ projectId, description, models }, request) => context.buildWithMe!.draftFeatures(projectId, description, models, request.ownerWindowId));
   handle(context, 'architect:run', async (input, request) => context.architect.start(input, request.ownerWindowId));
   handle(context, 'architect:stop', async ({ conversationId }) => context.architect.stop(conversationId));
   handle(context, 'architect:handoff', async ({ conversationId }) => context.architect.handoff(conversationId));
@@ -1616,7 +1643,12 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     await logRegression(context, project.path, project.name, check);
     return run;
   });
-  handle(context, 'recovery:list', async () => context.recovery.list());
+  handle(context, 'recovery:list', async () => {
+    const listing = await context.recovery.list();
+    // A run that is going now keeps a record too. It has not been interrupted, and must not be discarded as if it had.
+    const live = new Set([...context.notifications.activeRunIds(), ...automationRuns.keys()]);
+    return { ...listing, records: listing.records.filter((record) => !live.has(record.conversationId)) };
+  });
   handle(context, 'recovery:recap', async ({ conversationId }) => interruptedRunRecap(context, conversationId));
   handle(context, 'recovery:resume', async ({ conversationId }) => {
     const record = await requireRecoveryRecord(context, conversationId);
@@ -2205,6 +2237,17 @@ export async function runConversationAgent(
   const rulesBriefing = buildExecutionRulesBriefing(authoritativeRules);
 
   const executionMode = request.execution ?? 'cli';
+  if (executionMode === 'api' && !ownModelRun && context.projectStates) {
+    // The project's own limit holds every paid run in it: builds, reviews, help, planning and chat alike.
+    const spend = projectSpend(await context.projectStates.budget(project.id), project.id, await paidRunsFor(context));
+    const over = overProjectLimit(spend);
+    if (over) {
+      context.logger.info('internal', 'Direct API run blocked by the project limit', over);
+      return { conversation, status: 'failed', output: '', error: over };
+    }
+    // What is left is also the most this one run may spend.
+    if (spend.leftUsd !== null) request = { ...request, maxCostUsd: Math.min(request.maxCostUsd ?? 100, Math.min(100, Math.max(0.01, spend.leftUsd))) };
+  }
   if (executionMode === 'api' && !ownModelRun) {
     // Block mode refuses before anything is saved or sent, so the run never reaches the provider.
     // From the usage ledger, not from the conversations: loading every saved conversation for each run, with eight runs
@@ -3121,7 +3164,7 @@ async function conversationPaidRuns(context: IpcContext): Promise<ExternalPaidRu
 }
 
 /** Everything spent so far: the saved conversations plus Learning Mode's own usage. */
-async function paidRunsFor(context: IpcContext): Promise<ExternalPaidRun[]> {
+export async function paidRunsFor(context: IpcContext): Promise<ExternalPaidRun[]> {
   return [...(await conversationPaidRuns(context)), ...(await context.learningUsage.runs())];
 }
 

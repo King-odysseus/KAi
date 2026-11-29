@@ -35,6 +35,8 @@ export const taskQueueSettingsSchema = z.object({
   unattended: z.boolean().optional(),
   /** Work on a new Git branch named after this, so nothing lands on the branch the person was on. */
   ownBranch: z.string().max(200).optional(),
+  /** KAI commits each task that passes, on the build's own branch. It never pushes. */
+  autoCommit: z.boolean().optional(),
   /** The most to spend on rescue and review across the queue, in US dollars. Null: no limit. */
   maxHelpUsd: z.number().min(0).nullable().optional(),
 }).strict();
@@ -69,6 +71,9 @@ export const taskQueueTaskSchema = z.object({
    */
   state: z.enum(TASK_STATES), reason: z.string().max(2_000).nullable(),
   attempts: z.number().int().min(0).optional(),
+  /** How long the task has taken and what its cloud help and reviews have cost, over every try. */
+  seconds: z.number().int().min(0).optional(),
+  costUsd: z.number().min(0).optional(),
   /** The task only runs its check; a model is needed only if that fails. */
   onlyCheck: z.boolean().optional(),
   /** What KAI is doing about a task while no model is visibly working on it. */
@@ -80,6 +85,14 @@ export const taskQueueTaskSchema = z.object({
   /** The files as they were before the task, so it can be undone. */
   checkpoint: taskCheckpointSchema.nullable().optional(),
   changedFiles: z.array(z.string().max(2_000)).max(200).optional(),
+  /** Files that already had uncommitted changes when the task first started, which KAI does not commit for the person. */
+  dirtyBefore: z.array(z.string().max(2_000)).max(5_000).optional(),
+  /** The commit this task's work went into. */
+  commit: z.object({ hash: z.string().min(1).max(64), message: z.string().max(300), files: z.array(z.string().max(2_000)).max(2_000) }).strict().nullable().optional(),
+  /** Why the work was not committed. */
+  commitNote: z.string().max(1_000).nullable().optional(),
+  /** What reviews and cloud help said on earlier tries, which a new try would otherwise erase. */
+  earlier: z.array(z.string().max(2_000)).max(12).optional(),
   /** Work that was put back, kept so it can be brought back: the files, and what each task's state was with them. */
   savedWork: z.object({
     from: taskCheckpointSchema,

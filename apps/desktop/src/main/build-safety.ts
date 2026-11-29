@@ -200,6 +200,51 @@ export async function startBuildBranch(root: string, name: string): Promise<{ br
   }
 }
 
+/** Files KAI never commits for anyone: they usually hold keys. */
+const PRIVATE_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]*)?|\.npmrc|id_rsa|id_ed25519|credentials[^/]*\.json|[^/]*\.(?:pem|key|pfx|p12))$/i;
+
+/** True for a file KAI never commits for anyone. */
+export const isPrivateFile = (file: string): boolean => PRIVATE_FILE.test(file.replace(/\\/g, '/'));
+
+/** Files with changes Git has not committed, relative to the project folder. KAI's own notes are left out. */
+export async function uncommittedFiles(root: string): Promise<string[]> {
+  const prefix = (await git(root, ['rev-parse', '--show-prefix'])).trim();
+  const listed = await git(root, ['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--', '.']);
+  return listed.split('\0').filter(Boolean)
+    .map((entry) => entry.slice(3))
+    .map((file) => (file.startsWith(prefix) ? file.slice(prefix.length) : file))
+    .filter((file) => !file.startsWith('.kai/'));
+}
+
+/**
+ * Commits these files, and nothing else, on a build's own branch. The repository's hooks run as they would for the
+ * person, with pushing blocked. Anything that stops it is returned as a sentence, never thrown.
+ */
+export async function commitBuildFiles(root: string, branch: string, files: readonly string[], message: string): Promise<{ hash: string } | { note: string }> {
+  try {
+    if (!branch.startsWith('kai/build-')) return { note: 'KAI commits only on a build’s own branch.' };
+    const current = (await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '')).trim();
+    if (current !== branch) return { note: `The project is not on ${branch}.` };
+    const gitDir = (await git(root, ['rev-parse', '--git-dir'])).trim();
+    for (const marker of ['MERGE_HEAD', 'rebase-apply', 'rebase-merge', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
+      if (await fs.access(path.resolve(root, gitDir, marker)).then(() => true, () => false)) return { note: 'A Git merge or rebase is in progress.' };
+    }
+    const wanted = files.filter((file) => !file.startsWith('.kai/'));
+    const private_ = wanted.filter((file) => PRIVATE_FILE.test(file));
+    if (private_.length) return { note: `${private_.join(', ')} may hold keys, so KAI does not commit it. Check it and commit yourself.` };
+    if (!wanted.length) return { note: 'There was nothing to commit.' };
+    await git(root, ['--literal-pathspecs', 'add', '-A', '--', ...wanted]);
+    if (!(await git(root, ['--literal-pathspecs', 'diff', '--cached', '--name-only', '--', ...wanted])).trim()) return { note: 'There was nothing to commit: those files match the last commit.' };
+    await execFileAsync('git', ['--literal-pathspecs', 'commit', '--quiet', '-m', message, '--', ...wanted], {
+      cwd: root, windowsHide: true, timeout: 60_000, maxBuffer: 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...pushBlockEnv() },
+    });
+    return { hash: (await git(root, ['rev-parse', '--short', 'HEAD'])).trim() };
+  } catch (error) {
+    const said = (error as { stderr?: string }).stderr?.trim() || errorMessage(error);
+    return { note: `Git did not commit: ${said.slice(-600)}` };
+  }
+}
+
 /** Return the current commit id, or null when the repository has no readable HEAD. */
 export async function headCommit(root: string): Promise<string | null> {
   try { return (await git(root, ['rev-parse', '--verify', 'HEAD'])).trim() || null; } catch { return null; }

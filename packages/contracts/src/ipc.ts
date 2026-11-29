@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { buildApproveBriefInputSchema, buildApproveTasksInputSchema, buildContinueInputSchema, buildPaceInputSchema, type BuildPace, type BuildAccess, type BuildTaskAction, type BuildTaskChange, type BuildHelpChoice, buildTaskActionInputSchema, buildProjectInputSchema, buildSendInputSchema, type BuildApproveBriefInput, type BuildApproveTasksInput, type BuildSendInput, type BuildView } from './build-session';
+import { buildApproveBriefInputSchema, buildApproveTasksInputSchema, buildContinueInputSchema, buildExplainInputSchema, buildPaceInputSchema, type BuildPace, type BuildAccess, type BuildCommit, type BuildTaskAction, type BuildTaskChange, type BuildHelpChoice, buildTaskActionInputSchema, buildProjectInputSchema, buildSendInputSchema, type BuildApproveBriefInput, type BuildApproveTasksInput, type BuildSendInput, type BuildView } from './build-session';
+import { projectAnswerInputSchema, projectBudgetInputSchema, projectDraftInputSchema, type ProjectDraftInput, projectImportInputSchema, type ProjectImportInput, projectFeaturesInputSchema, projectIdInputSchema, projectRunInputSchema, type ProjectAnswerInput, type ProjectFeaturesInput, type ProjectReport, type ProjectRunInput, type ProjectStart, type ProjectView } from './project-plan';
 import { taskQueueApproveInputSchema, taskQueueReadInputSchema, taskQueueSaveInputSchema, taskQueueStopInputSchema, type TaskQueue } from './task-queue';
 import type { PlaywrightViewportStatus } from './playwright-viewport';
 import { leadEditInputSchema, leadEditDecisionSchema } from './lead-edits';
@@ -686,6 +687,7 @@ export const ipcChannels = [
   'auto:status',
   'task-queue:read', 'task-queue:save', 'task-queue:approve', 'task-queue:stop',
   'build:read', 'build:send', 'build:approve-brief', 'build:approve-tasks', 'build:continue', 'build:pace', 'build:task', 'build:stop', 'build:reset',
+  'project-build:view', 'project-build:features', 'project-build:budget', 'project-build:start', 'project-build:stop', 'project-build:answer', 'project-build:report', 'project-build:inspect-folder', 'project-build:start-folder', 'project-build:draft', 'project-build:import', 'build:explain',
   'auto:pause',
   'auto:resume',
   'architect:run',
@@ -1158,6 +1160,18 @@ export const ipcInputSchemas = {
   'build:task': buildTaskActionInputSchema,
   'build:stop': buildProjectInputSchema,
   'build:reset': buildProjectInputSchema,
+  'project-build:view': projectIdInputSchema,
+  'project-build:features': projectFeaturesInputSchema,
+  'project-build:budget': projectBudgetInputSchema,
+  'project-build:start': projectRunInputSchema,
+  'project-build:stop': projectIdInputSchema,
+  'project-build:answer': projectAnswerInputSchema,
+  'project-build:report': projectIdInputSchema,
+  'project-build:inspect-folder': projectIdInputSchema,
+  'project-build:start-folder': projectIdInputSchema,
+  'project-build:draft': projectDraftInputSchema,
+  'project-build:import': projectImportInputSchema,
+  'build:explain': buildExplainInputSchema,
   'auto:pause': autoConversationInputSchema,
   'auto:resume': autoConversationInputSchema,
   'architect:run': architectRunInputSchema,
@@ -1837,7 +1851,22 @@ export interface KaiDesktopBridge {
   approveBuildTasks(request: BuildApproveTasksInput): Promise<IpcResponse<BuildView>>;
   continueBuild(projectId: string, pace?: BuildPace, help?: BuildHelpChoice): Promise<IpcResponse<BuildView>>;
   /** Changes how much a build does on its own, also while it runs. */
-  setBuildPace(projectId: string, pace: BuildPace, access?: BuildAccess): Promise<IpcResponse<BuildView>>;
+  setBuildPace(projectId: string, pace: BuildPace, access?: BuildAccess, commit?: BuildCommit): Promise<IpcResponse<BuildView>>;
+  readProjectBuild(projectId: string): Promise<IpcResponse<ProjectView>>;
+  setProjectFeatures(input: ProjectFeaturesInput): Promise<IpcResponse<ProjectView>>;
+  setProjectBudget(projectId: string, limitUsd: number | null): Promise<IpcResponse<ProjectView>>;
+  startProjectRun(input: ProjectRunInput): Promise<IpcResponse<ProjectView>>;
+  stopProjectRun(projectId: string): Promise<IpcResponse<ProjectView>>;
+  answerProjectQuestion(input: ProjectAnswerInput): Promise<IpcResponse<ProjectView>>;
+  readProjectReport(projectId: string): Promise<IpcResponse<ProjectReport>>;
+  inspectProjectFolder(projectId: string): Promise<IpcResponse<ProjectStart>>;
+  /** The Planner's suggested features for a description. Nothing is saved. */
+  draftProjectFeatures(input: ProjectDraftInput): Promise<IpcResponse<ProjectFeaturesInput['features']>>;
+  /** Studio's board, or what a Crew run had left, as features. Nothing is saved. */
+  importProjectFeatures(input: ProjectImportInput): Promise<IpcResponse<ProjectFeaturesInput['features']>>;
+  explainBuildTask(projectId: string, taskId: string): Promise<IpcResponse<{ text: string }>>;
+  /** Makes the repository and first commit. Only after the person agreed to what `inspectProjectFolder` listed. */
+  startProjectFolder(projectId: string): Promise<IpcResponse<{ hash: string; committed: string[]; leftOut: string[] } | { note: string }>>;
   stopBuild(projectId: string): Promise<IpcResponse<BuildView>>;
   resetBuild(projectId: string): Promise<IpcResponse<BuildView>>;
   /** Retry, skip or undo one task of a build. */

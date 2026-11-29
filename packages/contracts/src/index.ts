@@ -35,6 +35,7 @@ export * from './model-probe';
 export * from './local-first';
 export * from './build-with-me';
 export * from './build-session';
+export * from './project-plan';
 export * from './model-pricing';
 export * from './notifications';
 export * from './permission-rules';

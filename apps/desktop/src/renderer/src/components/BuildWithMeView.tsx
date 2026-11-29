@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { buildChoice, defaultBuildMode, BUILD_STEPS, type AgentCapability, type AppSettings, type BuildAccess, type BuildMode, type BuildPace, type BuildTask, type BuildView, type IpcResponse, type RoleTarget } from '@kai/contracts';
-import { Cloud, Gauge, LoaderCircle, RotateCcw, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
+import { buildChoice, defaultBuildMode, BUILD_STEPS, type AgentCapability, type AppSettings, type BuildAccess, type BuildCommit, type BuildMode, type BuildPace, type BuildTask, type BuildView, type IpcResponse, type RoleTarget } from '@kai/contracts';
+import { Cloud, GitCommitHorizontal, Gauge, LoaderCircle, RotateCcw, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
 import { unwrap } from '../types';
 import { confirmDialog, promptDialog } from './AppDialog';
 import { BuildApprovals, type BuildApprovalRequest } from './BuildApprovals';
@@ -10,10 +10,16 @@ import { Composer, ComposerInput, ComposerPause, ComposerSend, ComposerStop, Com
 import { useRunActivity } from './use-run-activity';
 import { IconButton } from './ui/IconButton';
 import { OptionMenu } from './ui/OptionMenu';
+import { ProjectBuild } from './ProjectBuild';
+import { peekProjectHandoff } from './project-handoff';
 import { UiButton } from './UiButton';
+import { takeBuildLearning } from './build-learn';
 
 const STEP_NAMES = { describe: 'Describe', brief: 'Brief', tasks: 'Tasks', build: 'Build', report: 'Report' } as const;
 const REFRESH_MS = 1_500;
+
+const COMMIT_KEY = 'kai.buildCommit';
+const rememberedCommit = (): BuildCommit => (globalThis.localStorage?.getItem(COMMIT_KEY) === 'auto' ? 'auto' : 'ask');
 
 /**
  * "Build with me": one conversation from a sentence to a checked change. The work is held by the main process; this
@@ -37,6 +43,11 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   const [cloud, setCloud] = useState<RoleTarget | null>(null);
   const [pace, setPace] = useState<BuildPace>('between');
   const [access, setAccess] = useState<BuildAccess>('ask');
+  const [commit, setCommit] = useState<BuildCommit>(rememberedCommit);
+  /** One change at a time, or the project's whole feature list. */
+  const [scope, setScope] = useState<'feature' | 'project'>('feature');
+  // Studio and Crew open this screen on the whole project.
+  useEffect(() => { setScope(project && peekProjectHandoff(project.id) ? 'project' : 'feature'); }, [project?.id]);
   const [maxHelp, setMaxHelp] = useState('1');
   const chooseHelpLimit = (value: string): void => {
     if (value !== OTHER_AMOUNT) { setMaxHelp(value); return; }
@@ -50,6 +61,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   const projectId = project?.id ?? null;
   const open = useRef(projectId);
   open.current = projectId;
+  const teaching = useRef(false);
 
   /** Runs one request and shows what came back, unless the person has moved to another project meanwhile. */
   const act = useCallback(async (work: () => Promise<IpcResponse<BuildView>>): Promise<boolean> => {
@@ -73,6 +85,12 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
     setMode(null);
     setCloud(null);
     setMessage('');
+    teaching.current = false;
+    if (projectId && globalThis.sessionStorage) {
+      const learning = takeBuildLearning(globalThis.sessionStorage);
+      if (learning.draft !== null) setMessage(learning.draft);
+      if (learning.teach) { teaching.current = true; setPace('watch'); }
+    }
     if (projectId) void act(() => window.kaiDesktop.readBuild(projectId));
   }, [projectId, act]);
 
@@ -98,8 +116,10 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   // The list on screen follows the Planner's; the person's edits last until it sends a new one.
   const proposed = JSON.stringify(session?.tasks ?? []);
   useEffect(() => { setTasks(JSON.parse(proposed) as BuildTask[]); }, [proposed]);
-  useEffect(() => { if (session) setPace(session.pace); }, [session?.id, session?.pace]);
+  useEffect(() => { if (session && !teaching.current) setPace(session.pace); }, [session?.id, session?.pace]);
   useEffect(() => { setAccess(session?.access ?? 'ask'); }, [session?.id, session?.access]);
+  // The choice made last carries to the next build, so it is picked once.
+  useEffect(() => { setCommit(session?.queueId ? session.commit : rememberedCommit()); }, [session?.id, session?.commit, session?.queueId]);
   useEffect(() => { setMaxHelp(session?.maxHelpUsd === null ? NO_LIMIT : String(session?.maxHelpUsd ?? 1)); }, [session?.id, session?.maxHelpUsd]);
 
   const taskIds = (queue?.tasks ?? []).map((item) => item.conversationId).filter((id): id is string => Boolean(id)).join('\n');
@@ -161,6 +181,11 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
     setPace(value);
     if (queue && session?.queueId) void act(() => window.kaiDesktop.setBuildPace(project.id, value));
   };
+  const changeCommit = (value: BuildCommit): void => {
+    setCommit(value);
+    globalThis.localStorage?.setItem(COMMIT_KEY, value);
+    if (session) void act(() => window.kaiDesktop.setBuildPace(project.id, pace, undefined, value));
+  };
   const changeAccess = (value: BuildAccess): void => {
     setAccess(value);
     if (session) void act(() => window.kaiDesktop.setBuildPace(project.id, pace, value));
@@ -177,6 +202,11 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
       <span>{project.name}{session?.brief ? ` · ${session.brief.title}` : ''}</span>
       {session && <IconButton aria-label="Start something new" title="Start something new" disabled={busy} onClick={() => void startOver()} icon={<RotateCcw size={14} />} />}
     </header>
+    <div className="bwm-scope" role="tablist" aria-label="What to build">
+      <UiButton type="button" role="tab" aria-selected={scope === 'feature'} className={scope === 'feature' ? 'primary-button' : 'secondary-button'} onClick={() => setScope('feature')}>This feature</UiButton>
+      <UiButton type="button" role="tab" aria-selected={scope === 'project'} className={scope === 'project' ? 'primary-button' : 'secondary-button'} onClick={() => setScope('project')}>Whole project</UiButton>
+    </div>
+    {scope === 'project' ? <ProjectBuild key={project.id} projectId={project.id} settings={settings} choices={choices} onOpenFeature={() => { setScope('feature'); void act(() => window.kaiDesktop.readBuild(project.id)); }} /> : <>
     <ol className="bwm-steps" aria-label="Steps">
       {BUILD_STEPS.map((item, index) => <li key={item} aria-current={item === step ? 'step' : undefined} className={BUILD_STEPS.indexOf(step) > index ? 'done' : ''}>{index + 1} {STEP_NAMES[item]}</li>)}
     </ol>
@@ -197,6 +227,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
           cloud: chosenCloud,
           pace,
           access,
+          commit,
           maxHelpUsd: limitValue(maxHelp),
         }))}>
           <ModePicker mode={chosenMode} cloud={chosenCloud} settings={settings} choices={choices} disabled={busy} onMode={setMode} onCloud={pickCloud} />
@@ -205,6 +236,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
           onAction={(taskId, action, change) => void act(() => window.kaiDesktop.actOnBuildTask(project.id, taskId, action, change, helpNow))}
           onContinue={(next) => void act(() => window.kaiDesktop.continueBuild(project.id, next, helpNow))}
           onOpenConversation={onOpenConversation}
+          onExplain={async (taskId) => unwrap(await window.kaiDesktop.explainBuildTask(project.id, taskId)).text}
           onReviewChanges={onReviewChanges} />}
         <BuildApprovals requests={waiting} onRespond={onRespond} />
       </div>
@@ -222,6 +254,10 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
               { value: 'ask' as BuildAccess, label: 'Ask before commands', description: 'KAI asks before it runs anything on this computer.' },
               { value: 'full' as BuildAccess, label: 'Full access', description: 'Runs commands without asking. A build still never commits or publishes, and asks before destroying.' },
             ]} />
+            <OptionMenu ariaLabel="Commits" icon={<GitCommitHorizontal size={14} />} disabled={planning} value={commit} onChange={changeCommit} options={[
+              { value: 'ask' as BuildCommit, label: 'I commit', description: 'Nothing is committed until you press Commit.' },
+              { value: 'auto' as BuildCommit, label: 'Auto commit', description: 'KAI commits each task that passes, on the build’s own branch. It never pushes.' },
+            ]} />
             <OptionMenu ariaLabel="How much on its own" icon={<Gauge size={14} />} disabled={planning} value={pace} onChange={changePace} options={(Object.keys(PACE_NAMES) as BuildPace[]).map((value) => ({ value, label: PACE_NAMES[value].name, description: PACE_NAMES[value].note }))} />
           </>}
           actions={planning || building
@@ -234,5 +270,6 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
       </Composer>
       {blocked && <small role="status">{blocked}</small>}
     </form>
+    </>}
   </div>;
 }

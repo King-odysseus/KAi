@@ -3,7 +3,8 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { AgentOrb } from './AgentOrb';
 import { deriveAgentActivity } from './AgentActivity';
 import { drawnPageNames, foundationLanded, remainingScreens, screenLanded, screenPageId, screensToRedraw } from '../design-build';
-import { AutopilotPanel, DEFAULT_AUTOPILOT_START } from './AutopilotPanel';
+import { AutopilotPanel } from './AutopilotPanel';
+import { leaveProjectHandoff } from './project-handoff';
 import { GuidePanel, GuideStrip } from './GuidePanel';
 import { StudioTeamPanel } from './StudioTeamPanel';
 import { NeedsYouBanner } from './NeedsYouBanner';
@@ -138,7 +139,9 @@ const IMPORTANCE_LABEL: Record<'must' | 'worth' | 'skip', string> = { must: 'Nee
  * and `.kai/spec/brief.md` out. The artifacts, the board and the design layer all read that brief, so this screen
  * is the front door to the rest of the studio.
  */
-export function StudioView({ activeProject, projects: desktopProjects, planRequest, firstRunRequest, cardRequest, windowId, onOpenSettings, onLaunchProject, onStartGuidedBuild, onPlanForTeam, onLearnCard, onOpenConversation }: {
+export function StudioView({ activeProject, projects: desktopProjects, planRequest, firstRunRequest, cardRequest, windowId, onOpenSettings, onLaunchProject, onStartGuidedBuild, onPlanForTeam, onLearnCard, onOpenConversation, onBuildProject }: {
+  /** Opens Build with me on the whole project, with this plan's board offered as its feature list. */
+  onBuildProject?: (projectId: string) => void;
   activeProject: ProjectRecord | null;
   projects: ProjectRecord[];
   /** Set by the composer's "Plan in Studio" button: open a fresh plan attached to this project's folder. */
@@ -2200,14 +2203,8 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
         const { requeued } = unwrap(await window.kaiDesktop.requeueAutopilot({ projectId }));
         setNotice(requeued === 0
           ? 'No cards parked by an agent were found.'
-          : `${requeued} card${requeued === 1 ? '' : 's'} back in the queue. Start Autopilot when you are ready.`);
-      } else if (action === 'run-autopilot') {
-        // The same settings the Autopilot panel's own Start button uses, said out loud, since the panel is not on
-        // screen to show them.
-        setBusy('guide');
-        await window.kaiDesktop.startAutopilot({ projectId, ...DEFAULT_AUTOPILOT_START }).then(unwrap);
-        setNotice('Autopilot started with the panel’s default settings. Open the Board tab to watch it or stop it.');
-      }
+          : `${requeued} card${requeued === 1 ? '' : 's'} back in the queue. Press Build it when you are ready.`);
+      } else if (action === 'run-autopilot') buildIt();
     } catch (caught) {
       setError(messageOf(caught));
     } finally {
@@ -2533,7 +2530,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
     }
     // Applied and then started, in that order. The finally above has already released the busy state, which is what
     // the Autopilot start checks before it will run.
-    if (startAutopilotAfter && readyCount > 0) await startPlanAutopilot();
+    if (startAutopilotAfter && readyCount > 0) buildIt();
   }
 
   /** The second line under a proposed action: what it will actually touch. */
@@ -2562,20 +2559,16 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
     }
   }
 
-  /** Hands the applied feature to Autopilot with the same defaults the Autopilot panel's own Start button uses. */
-  async function startPlanAutopilot(): Promise<void> {
-    if (!projectId || busy !== null) return;
-    setBusy('guide');
-    setError(null);
-    try {
-      await window.kaiDesktop.startAutopilot({ projectId, ...DEFAULT_AUTOPILOT_START }).then(unwrap);
-      setNotice('Autopilot started with the panel’s default settings. Open the Board tab to watch it.');
-      setTab('board');
-    } catch (caught) {
-      setError(messageOf(caught));
-    } finally {
-      setBusy(null);
+  /** Hands this plan to Build with me, in the code folder the plan is linked to. */
+  function buildIt(): void {
+    if (!projectId) return;
+    const code = state?.linkedProjectId ?? (projectId.startsWith('studio_') ? null : projectId);
+    if (!code || !onBuildProject) {
+      setError('Link a code folder to this plan first, so KAI knows where to build it.');
+      return;
     }
+    leaveProjectHandoff({ projectId: code, from: { kind: 'studio', studioProjectId: projectId }, supervision: 'ask' });
+    onBuildProject(code);
   }
 
   /** A drawn page that is a component page or a working artboard, not a product screen. Kept in open-pencil. */
@@ -3831,7 +3824,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                     {busy === 'plan-chat' ? <Loader2 className="spin" size={14} /> : <Check size={14} />} Apply selected ({planSelected.filter(Boolean).length})
                   </UiButton>
                   <UiButton type="button" className="secondary-button" onClick={() => void applyPlanChanges(true)} disabled={busy !== null || !planSelected.some(Boolean)}>
-                    <Play size={14} /> Apply and start Autopilot
+                    <Play size={14} /> Apply and build it
                   </UiButton>
                   <UiButton type="button" className="secondary-button" onClick={() => { setPlanActions(null); setPlanSelected([]); setEditingAction(null); }} disabled={busy !== null}>Dismiss</UiButton>
                 </div>
@@ -3867,8 +3860,8 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                 </p>
                 <div className="page-actions">
                   {planNext.ready > 0 && (
-                    <UiButton type="button" className="primary-button" onClick={() => void startPlanAutopilot()} disabled={busy !== null}>
-                      {busy === 'guide' ? <Loader2 className="spin" size={14} /> : <Play size={14} />} Start Autopilot
+                    <UiButton type="button" className="primary-button" onClick={buildIt} disabled={busy !== null}>
+                      <Play size={14} /> Build it
                     </UiButton>
                   )}
                   <UiButton type="button" className="secondary-button" onClick={() => setTab('board')} disabled={busy !== null}>Review the board</UiButton>
@@ -3983,6 +3976,14 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
               />
             )}
             {projectId && board && board.cards.length > 0 && (
+              <section className="studio-handoff" aria-label="Build it">
+                <h3><Play size={15} /> Build this plan</h3>
+                <p className="studio-note">KAI turns the board into a feature list, then plans, builds, checks and reviews one feature at a time.</p>
+                <div className="page-actions"><UiButton type="button" className="primary-button" onClick={buildIt} disabled={busy !== null}><Play size={14} /> Build it</UiButton></div>
+              </section>
+            )}
+            {projectId && board && board.cards.length > 0 && autopilot && AUTOPILOT_ACTIVE.has(autopilot.phase) && (
+              // A run started before Build it took Autopilot's place keeps its panel until it ends.
               <AutopilotPanel
                 projectId={projectId}
                 ready={board.cards.filter((card) => card.status === 'ready').length}

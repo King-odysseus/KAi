@@ -560,6 +560,15 @@ async function planContinuation(projectRoot: string, conversationId: string, rou
   return openPlanReminder(plan);
 }
 
+/**
+ * A last request to check changed files before the run ends. Not for a run that may change nothing, nor for a build's
+ * task, whose check KAI runs itself; and never over a question to the person.
+ */
+async function checkBeforeDone(toolRuntime: DesktopProjectToolRuntime, request: AgentRunRequest, roundText: string): Promise<string | null> {
+  if (request.autonomy === 'plan' || request.focusedContext || request.taskScope || awaitsTheUser(roundText)) return null;
+  return toolRuntime.checkReminder();
+}
+
 /** A blank line to put before the first text of a round when earlier rounds already wrote some, so they do not run together. */
 function roundBreak(outputParts: readonly string[]): string {
   const last = outputParts.at(-1);
@@ -1507,7 +1516,7 @@ export class DesktopDirectProviderRuntime {
           }
           // The plan is consulted first, because it answers the question the prose can only guess at: open items mean
           // the work is not done, whatever the wording of the reply looked like.
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
             providerInput = planned;
@@ -1849,7 +1858,7 @@ export class DesktopDirectProviderRuntime {
             messages.push({ role: 'user', content: 'Resume the original task from where you paused. Continue its unfinished steps before you finish this run.' });
             continue;
           }
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (!forceFinalAnswer && planned) {
             nudges += 1;
             messages.push({ role: 'assistant', content: roundText });
@@ -2226,7 +2235,7 @@ export class DesktopDirectProviderRuntime {
             messages.push({ role: 'user', content: [{ type: 'text', text: 'Resume the original task from where you paused. Continue its unfinished steps before you finish this run.' }] });
             continue;
           }
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
             messages.push({ role: 'assistant', content: [{ type: 'text', text: roundText }] });
@@ -2458,7 +2467,7 @@ export class DesktopDirectProviderRuntime {
             contents.push({ role: 'user', parts: [{ text: 'Resume the original task from where you paused. Continue its unfinished steps before you finish this run.' }] });
             continue;
           }
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
             contents.push({ role: 'model', parts: [{ text: roundText }] });

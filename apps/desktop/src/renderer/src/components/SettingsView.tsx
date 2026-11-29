@@ -294,16 +294,20 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
     setCredentialId(preset.credentialId);
     setProviderModels((current) => ({ ...current, direct: null }));
     setModelFeedback((current) => ({ ...current, direct: null }));
-    setDraft((current) => ({
-      ...current,
-      directApi: {
-        ...current.directApi,
-        provider,
-        baseUrl: preset.defaultBaseUrl,
-        model: preset.defaultModel,
-        credentialId: preset.credentialId,
-      },
-    }));
+    setDraft((current) => {
+      // A saved gateway of the person's own is filled in, instead of an example address they would have to replace.
+      const gateway = provider === 'openai-compatible' && current.gatewayOwnHardware ? current.gatewayAwayUrl ?? current.gatewayHomeUrl : null;
+      return {
+        ...current,
+        directApi: {
+          ...current.directApi,
+          provider,
+          baseUrl: gateway ?? preset.defaultBaseUrl,
+          model: gateway ? 'gateway/coding' : preset.defaultModel,
+          credentialId: gateway ? current.gatewayCredentialId ?? preset.credentialId : preset.credentialId,
+        },
+      };
+    });
   };
   const updateLearningProvider = (provider: AppSettings['learningTutor']['provider'], scope: 'learning' | 'guide' = 'learning'): void => {
     const preset = directProviderPreset(provider);

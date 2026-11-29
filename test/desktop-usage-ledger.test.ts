@@ -130,7 +130,7 @@ describe('the usage ledger', () => {
     const first = new UsageLedger(d.ports, 0);
     await first.runs();
     await first.flush();
-    expect(d.ledgerText).toContain('"version":1');
+    expect(d.ledgerText).toContain('"version":2');
 
     d.reads.length = 0;
     const second = new UsageLedger(d.ports, 0);

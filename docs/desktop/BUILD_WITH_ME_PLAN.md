@@ -258,6 +258,17 @@ task showed these, now fixed:
 - The Planner gave checks that already passed. It is now told to give such a task a new test file, and the reviewer is
   told when a check proved nothing.
 
+The rest of the rehearsal, all five tasks passing, led to these:
+
+- Commits. A build still never lets a model commit or push. KAI can now commit for the person, on the build's own
+  branch only: each passed task automatically ("Auto commit"), or everything that passed with one button. It does not
+  commit files that had uncommitted changes before the work, or files that usually hold keys, and it never pushes.
+- A task's own check runs without asking. KAI already runs it itself.
+- The cost of a stopped or skipped cloud call now counts against the limit.
+- What a review and cloud help said on earlier tries is kept in the report.
+- The reviewer and the helper are told they cannot run commands.
+- A check that runs only existing test files is marked as weak on the task list.
+
 ## 7. Benchmark results
 
 2026-11-29, starter set of ten tasks, run from Settings, Project automation, Model benchmark.

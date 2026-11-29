@@ -301,7 +301,6 @@ export function App(): ReactNode {
   const [workspaceFollow, setWorkspaceFollow] = useState(true);
   const [workspaceFileLine, setWorkspaceFileLine] = useState<number | undefined>();
   const [workspaceFileDirty, setWorkspaceFileDirty] = useState(false);
-  const guidedFollowCursor = useRef<{ conversationId: string; eventId: string } | null>(null);
   // The same hand-off for a board card, rather than a file. The card travels whole, because the Studio is the view
   // that holds the board: the Code view is pointed at the card rather than left to look it up in another project.
   const [codeLearnRequest, setCodeLearnRequest] = useState<{ cardId: string; title: string; stale: boolean; staleReason: string | null; nonce: number } | null>(null);
@@ -521,22 +520,6 @@ export function App(): ReactNode {
   // A crew's work log belongs to the Crew screen, so it is left out of the thread list and history as well as the tabs.
   const visibleConversations = conversations.filter((conversation) => !conversation.sideOf && conversation.origin?.kind !== 'lead' && !isCrewConversation(conversation));
   const activeRunning = Boolean(activeConversationId && runningConversationIds.includes(activeConversationId));
-  useEffect(() => {
-    const build = activeConversation?.guidedBuild;
-    if (!activeConversation || !build?.enabled || !build.followEdits) return;
-    const changes = [...activeConversation.events].reverse().find((event) => event.type === 'turn.changes');
-    if (!changes) return;
-    const cursor = guidedFollowCursor.current;
-    if (!cursor || cursor.conversationId !== activeConversation.id) {
-      guidedFollowCursor.current = { conversationId: activeConversation.id, eventId: changes.id };
-      return;
-    }
-    if (cursor.eventId === changes.id || activeRunning || workspaceFileDirty) return;
-    guidedFollowCursor.current = { conversationId: activeConversation.id, eventId: changes.id };
-    const plannedPath = build.steps[build.currentStep]?.where.split(':')[0]?.replaceAll('\\', '/');
-    const file = changes.files.find((entry) => plannedPath && entry.path.replaceAll('\\', '/') === plannedPath) ?? changes.files[0];
-    if (file) void openWorkspaceFile(file.path);
-  }, [activeConversation?.id, activeConversation?.events.length, activeConversation?.guidedBuild, activeRunning, workspaceFileDirty]);
   const activePaused = Boolean(
     activeConversationId
     && (pausedConversationIds.includes(activeConversationId) || autoWaitingConversationIds.includes(activeConversationId)),
@@ -1453,6 +1436,11 @@ export function App(): ReactNode {
     setView('studio');
   }
 
+  async function openProjectInBuild(projectId: string): Promise<void> {
+    const opened = await openProject(projectId, 'stay');
+    if (opened) setView('build');
+  }
+
   async function openProjectInCrew(projectId: string): Promise<void> {
     const opened = await openProject(projectId, 'stay');
     if (opened) setView('crew');
@@ -1461,43 +1449,6 @@ export function App(): ReactNode {
   async function openProjectInWorkflows(projectId: string): Promise<void> {
     const opened = await openProject(projectId, 'stay');
     if (opened) setView('workflows');
-  }
-
-  async function openGuidedBuildInWorkspace(): Promise<void> {
-    if (!activeProject) return;
-    let conversation = activeConversation?.projectId === activeProject.id ? activeConversation : null;
-    if (!conversation) {
-      conversation = await perform(
-        () => window.kaiDesktop.createConversation(activeProject.id, '').then(unwrap),
-        'Opening Guided Build in Workspace',
-      );
-      if (!conversation) return;
-    }
-    const guidedBuild = {
-      enabled: true,
-      // A new plan starts with the person's saved Model team, else a local Builder; one already set up keeps what it has.
-      coachTarget: conversation.guidedBuild?.coachTarget ?? (bootstrap ? startingTargets(bootstrap.settings).coach : null),
-      builderTarget: conversation.guidedBuild?.builderTarget ?? (bootstrap ? startingTargets(bootstrap.settings).builder : null),
-      coachAgent: conversation.guidedBuild?.coachAgent ?? selectedAgent,
-      coachModel: conversation.guidedBuild?.coachModel ?? '',
-      builderAgent: conversation.guidedBuild?.builderAgent ?? selectedAgent,
-      builderModel: conversation.guidedBuild?.builderModel ?? modelFor(selectedAgent, executionMode, modelChoices[`${executionMode}:${selectedAgent}`]),
-      style: conversation.guidedBuild?.style ?? 'tutor' as const,
-      detail: conversation.guidedBuild?.detail ?? 'step-by-step' as const,
-      questions: conversation.guidedBuild?.questions ?? 'blocked' as const,
-      followEdits: conversation.guidedBuild?.followEdits ?? true,
-      handsOn: conversation.guidedBuild?.handsOn ?? 'guided' as const,
-      builderLock: conversation.guidedBuild?.builderLock ?? 'escalate' as const,
-      planTitle: conversation.guidedBuild?.planTitle ?? '',
-      steps: conversation.guidedBuild?.steps ?? [],
-      currentStep: conversation.guidedBuild?.currentStep ?? 0,
-      review: conversation.guidedBuild?.review ?? null,
-    };
-    const updated = { ...conversation, guidedBuild, updatedAt: new Date().toISOString() };
-    await saveConversationRecord(updated);
-    setConversations((current) => [updated, ...current.filter((item) => item.id !== updated.id)]);
-    setActiveConversationId(updated.id);
-    setView('workspace');
   }
 
   async function runCodeGuidedBuild(prompt: string, build: GuidedBuild, mode: 'coach' | 'plan' | 'review' | 'show-code' | 'write-code', userMessage?: string, override?: GuidedRunOverride): Promise<void> {
@@ -1974,13 +1925,6 @@ export function App(): ReactNode {
         result.conversation,
         ...current.filter((item) => item.id !== result.conversation.id),
       ]);
-      if (conversation.guidedBuild?.enabled && (options.displayText === 'Builder task' || options.displayText === 'Write this change in the file' || options.displayText?.startsWith('Builder: implement'))) {
-        const changedPaths = [...new Set(result.conversation.turns.at(-1)?.fileChanges?.map((change) => change.path) ?? [])];
-        if (changedPaths.length) {
-          setCodeOpenRequest({ path: changedPaths[0]!, paths: changedPaths, nonce: Date.now() });
-          setView('code');
-        }
-      }
       if (conversation.origin?.kind !== 'lead' && !options.learningRun && !conversation.guidedBuild?.enabled && result.conversation.leadHandoffs?.length) {
         builderResult = result.conversation;
         builderSucceeded = result.status === 'completed' && !result.cancelled && !result.error;
@@ -3116,7 +3060,7 @@ export function App(): ReactNode {
           approvals={pendingApprovals} onRespond={(requestId, approved, answer) => { void respondToApproval(approved, false, answer, requestId); }} onTaskConversations={setBuildConversationIds}
           onOpenConversation={(id) => void openConversation(id)} onReviewChanges={() => setView('git')} />;
       case 'crew':
-        return <CrewView goalRequest={crewGoalRequest} activeProject={activeProject} agentCapabilities={agentCapabilities} settings={bootstrap.settings} onOpenGit={() => setView('git')} onOpenPreview={() => setPreviewOpen(true)} onOpenConversation={(id) => void openConversation(id)} onRunCommand={(command) => { setTerminalCommand({ command, nonce: Date.now() }); setTerminalOpen(true); }} />;
+        return <CrewView onBuildProject={(id) => void openProjectInBuild(id)} goalRequest={crewGoalRequest} activeProject={activeProject} agentCapabilities={agentCapabilities} settings={bootstrap.settings} onOpenGit={() => setView('git')} onOpenPreview={() => setPreviewOpen(true)} onOpenConversation={(id) => void openConversation(id)} onRunCommand={(command) => { setTerminalCommand({ command, nonce: Date.now() }); setTerminalOpen(true); }} />;
       case 'history':
         return (
           <HistoryView
@@ -3281,6 +3225,8 @@ export function App(): ReactNode {
               onUpdateConversation={saveConversationRecord}
               onChooseProject={() => void chooseProject()}
               onPlanInStudio={planInStudio}
+              onOpenBuild={() => setView('build')}
+              onOpenCommit={() => setView('git')}
               onCreateConversation={(prompt, options) => void createConversation(prompt, options)}
               onBranchTurn={(turnId) => { if (activeConversation) void forkConversation(activeConversation.id, turnId); }}
               onBranchQueued={(id, text) => void branchWithQueued(id, text)}
@@ -3524,6 +3470,7 @@ export function App(): ReactNode {
                   windowId={windowId}
                   onOpenSettings={() => setView('settings')}
                   onLaunchProject={openStudioProject}
+                  onBuildProject={(id) => void openProjectInBuild(id)}
                   onStartGuidedBuild={startStudioInWorkspace}
                   onPlanForTeam={(plan) => { setIncomingTeamPlan(plan); setView('workflows'); }}
                   onOpenConversation={(conversationId) => void openLinkedRunConversation(conversationId)}
@@ -3538,6 +3485,7 @@ export function App(): ReactNode {
             )}
             <div className={`persistent-code-view ${view === 'code' ? 'active' : ''}`} aria-hidden={view !== 'code'}>
               <CodeView
+                onBuildAndLearn={() => { window.sessionStorage.setItem('kai.buildTeach', '1'); setView('build'); }}
                 activeProject={activeProject}
                 editorState={bootstrap.editor}
                 autoSave={bootstrap.settings.editor.autoSave}

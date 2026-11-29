@@ -12,14 +12,16 @@ const HISTORY_CHARS = 8_000;
 const BRIEF_SHAPE = `{
   "say": "one or two plain sentences to the person",
   "questions": [{"text": "a question", "options": ["short answer", "another"]}],
-  "brief": null or {"title": "short name", "building": "what is being built", "included": ["..."], "excluded": ["..."], "works": ["how we will know it works"]}
+  "brief": null or {"title": "short name", "building": "what is being built", "included": ["..."], "excluded": ["..."], "works": ["how we will know it works"]},
+  "notes": ["a lasting fact about this project worth knowing next time, such as where things are or how it is tested"]
 }`;
 const TASKS_SHAPE = `{
   "say": "one or two plain sentences to the person",
-  "tasks": [{"title": "one small step", "instructions": "exactly what to change and why", "files": ["project-relative path"], "check": "a command", "onlyCheck": false}]
+  "tasks": [{"title": "one small step", "instructions": "exactly what to change and why", "files": ["project-relative path"], "check": "a command", "onlyCheck": false}],
+  "notes": ["a lasting fact about this project worth knowing next time, such as where things are or how it is tested"]
 }`;
 
-export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>, stage: PlannerStage): string {
+export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>, stage: PlannerStage, known: readonly string[] = []): string {
   const history: string[] = [];
   let used = 0;
   // The newest messages matter most, so they are kept when there is not room for all of them.
@@ -53,20 +55,26 @@ export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>,
       : 'Be efficient: use find_definition and find_usages for names you know, search for the rest, and read only the parts the tasks depend on, never a whole large file. Stop reading as soon as you can name the files and the check.',
     'Speak plainly and briefly to someone who is learning.',
     ...rules,
+    known.length ? `What you noted about this project earlier. It may be out of date, so check what matters, and do not read again what you can rely on:\n- ${known.join('\n- ')}` : '',
     session.brief ? `The brief so far:\n${JSON.stringify(session.brief)}` : 'There is no brief yet.',
     `The conversation so far:\n${history.join('\n\n')}`,
     `Reply with only one JSON object between a line "${START}" and a line "${END}". Do that even if you are told to stop reading and sum up.`,
-  ].join('\n\n').slice(0, 20_000);
+  ].filter(Boolean).join('\n\n').slice(0, 20_000);
 }
 
 const text = z.string().transform((value) => value.trim());
+/** A few short facts. Anything else in their place is ignored: they are never worth failing a reply for. */
+const notes = z.array(z.string()).optional().catch(undefined)
+  .transform((value) => (value ?? []).map((note) => note.trim().slice(0, 200)).filter(Boolean).slice(0, 8));
 const briefReply = z.object({
   say: text.optional().default(''),
+  notes,
   questions: z.array(buildQuestionSchema.partial({ options: true })).max(5).optional().default([]),
   brief: buildBriefSchema.partial({ excluded: true, included: true, works: true }).nullable().optional().default(null),
 });
 const tasksReply = z.object({
   say: text.optional().default(''),
+  notes,
   tasks: z.array(buildTaskSchema.partial({ files: true, check: true })).min(1).max(30),
 });
 
@@ -75,6 +83,7 @@ export interface PlannerReply {
   questions: Array<z.infer<typeof buildQuestionSchema>>;
   brief: BuildBrief | null;
   tasks: Array<z.infer<typeof buildTaskSchema>>;
+  notes: string[];
 }
 
 /** Reads the Planner's reply, forgiving how a model wraps its JSON but not what must be in it. */
@@ -87,7 +96,7 @@ export function parsePlannerReply(output: string, stage: PlannerStage): PlannerR
   const value: unknown = JSON.parse(jsonrepair(body));
   if (stage === 'tasks') {
     const reply = tasksReply.parse(value);
-    return { say: reply.say, questions: [], brief: null, tasks: reply.tasks.map((task) => ({ ...task, files: task.files ?? [], check: task.check ?? '' })) };
+    return { say: reply.say, notes: reply.notes, questions: [], brief: null, tasks: reply.tasks.map((task) => ({ ...task, files: task.files ?? [], check: task.check ?? '' })) };
   }
   const reply = briefReply.parse(value);
   const questions = reply.questions.map((question) => ({ text: question.text, options: question.options ?? [] }));
@@ -96,7 +105,7 @@ export function parsePlannerReply(output: string, stage: PlannerStage): PlannerR
     ? { ...reply.brief, included: reply.brief.included ?? [], excluded: reply.brief.excluded ?? [], works: reply.brief.works ?? [] }
     : null;
   if (!questions.length && !brief) throw new Error('The reply had neither questions nor a brief.');
-  return { say: reply.say, questions, brief, tasks: [] };
+  return { say: reply.say, notes: reply.notes, questions, brief, tasks: [] };
 }
 
 /** The brief as the file the project keeps, and as the memory every task starts from. */

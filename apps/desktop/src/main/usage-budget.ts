@@ -46,6 +46,8 @@ export function limitLevel(ratio: number): UsageLimitStatus['level'] {
 
 export interface ExternalPaidRun {
   conversationId: string;
+  /** The project it was spent on, for that project's own limit. */
+  projectId?: string;
   title: string;
   provider: string;
   model: string;
@@ -76,6 +78,7 @@ export function collectPaidRuns(
       const usd = event.amountUsd ?? estimateCostUsd(model, inputTokens, outputTokens);
       runs.push({
         conversationId: conversation.id,
+        ...(conversation.projectId ? { projectId: conversation.projectId } : {}),
         title: conversation.title,
         provider: event.provider,
         model,

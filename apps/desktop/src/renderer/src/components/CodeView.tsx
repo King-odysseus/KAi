@@ -245,6 +245,7 @@ function countLines(value: string): number {
 }
 
 export function CodeView({
+  onBuildAndLearn,
   activeProject,
   editorState,
   autoSave,
@@ -263,6 +264,8 @@ export function CodeView({
   onRunGuidedBuild,
   modelSettings,
 }: {
+  /** Opens Build with me at the Watch me pace, where each step can be explained or written by hand. */
+  onBuildAndLearn?: () => void;
   /** A file another part of the app wants shown; a new `nonce` asks again even for the same path. */
   openRequest?: { path: string; paths?: string[]; nonce: number } | null;
   /** A Studio card to learn from, with the project that owns it already open; a new `nonce` asks again for it. */
@@ -2321,6 +2324,10 @@ export function CodeView({
           {/* One grid cell holds the tabs and whichever panel is showing; separate children would each take a cell. */}
           <div className="code-side-panel">
           <CodeLearningTabs value={sidePanel} onChange={openSidePanel} />
+          {onBuildAndLearn && sidePanel !== 'review' && <div className="bwm-actions">
+            <UiButton type="button" className="secondary-button" onClick={onBuildAndLearn}>Build and learn</UiButton>
+            <small>Build a real feature one step at a time. KAI explains each step, or you write it and KAI checks it.</small>
+          </div>}
           {sidePanel === 'guide' ? <CodeGuidePanel
             view={codeGuide}
             explaining={guideExplaining}

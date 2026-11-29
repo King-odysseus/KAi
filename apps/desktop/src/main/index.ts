@@ -44,7 +44,7 @@ import { DesktopBenchmark } from './benchmark';
 import { RunScoreStore } from './run-scores';
 import { AgentExperienceStore } from './experience-store';
 import { DesktopScheduler, ScheduleStore } from './scheduler';
-import { projectBrainAccess, cancelConversationRun, closeCompareRuns, closeMemorySessions, confirmEditorNavigation, ensureStudioDesktopProject, handleRendererWindowClosed, importBrainFromDirectory, cognitive1Ready, mirrorBrainNow, registerIpc, runConversationAgent, runInteractiveAgent, runScheduledGoal, type IpcContext } from './ipc';
+import { projectBrainAccess, cancelConversationRun, closeCompareRuns, closeMemorySessions, confirmEditorNavigation, ensureStudioDesktopProject, handleRendererWindowClosed, importBrainFromDirectory, cognitive1Ready, mirrorBrainNow, paidRunsFor, registerIpc, runConversationAgent, runInteractiveAgent, runScheduledGoal, type IpcContext } from './ipc';
 import { createDesktopPaths } from './paths';
 import { setBundledSkillsRoot } from './skills';
 import { configureProjectKnowledge, stopProjectKnowledge } from './project-knowledge';
@@ -79,7 +79,7 @@ import { CrewBlockerStore } from './crew-blockers';
 import { createProjectCheckpoint, diffFromCheckpoint, git as runGit, restoreCheckpoint, restoreCheckpointFile, textDiffFileFromCheckpoint } from './checkpoints';
 import { buildGuard } from './build-guard';
 import { buildHelper } from './build-helper';
-import { headCommit, pushBlockEnv, startBuildBranch } from './build-safety';
+import { commitBuildFiles, headCommit, pushBlockEnv, startBuildBranch, uncommittedFiles } from './build-safety';
 import { ruleBlock } from './crew-engine';
 import { DesktopCrewInterview } from './crew-interview';
 import { CrewRunStore } from './crew-store';
@@ -91,6 +91,10 @@ import { DesktopAutopilot } from './autopilot';
 import { DesktopAutoSession } from './auto-session';
 import { DesktopTaskQueue } from './task-queue';
 import { DesktopBuildWithMe } from './build-with-me-service';
+import { buildWithMeBuilder } from './feature-builder';
+import { DesktopProjectRunner } from './project-runner';
+import { inspectProjectStart, startProject } from './project-start';
+import { ProjectStateStore } from './project-state-store';
 import { fullAccessGrants } from './full-access';
 import { ArchitectCoach, ArchitectLoop, targetLabel } from './architect-loop';
 import { appendArchitectNote, type ArchitectNote } from './architect-notes';
@@ -1808,6 +1812,8 @@ async function startApplication(): Promise<void> {
     startBranch: async (projectId, name) => startBuildBranch(await projectFolder(projectId), name),
     currentBranch: async (projectId) => (await runGit(await projectFolder(projectId), ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '')).trim() || null,
     head: async (projectId) => headCommit(await projectFolder(projectId)),
+    dirty: async (projectId) => uncommittedFiles(await projectFolder(projectId)),
+    commit: async (projectId, branch, files, message) => commitBuildFiles(await projectFolder(projectId), branch, files, message),
     ...buildHelper({ createConversation: createHiddenConversation, ask: askReadOnly }),
   });
   ipcContext.taskQueue = taskQueue;
@@ -1819,6 +1825,28 @@ async function startApplication(): Promise<void> {
     cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId); },
     setFullAccess: (conversationId, full) => fullAccessGrants.set(conversationId, full),
     queue: taskQueue,
+  });
+  // A whole project, feature by feature, built through the same Build with me session a person can watch.
+  const projectStates = new ProjectStateStore(path.join(paths.root, 'project-builds'));
+  ipcContext.projectStates = projectStates;
+  ipcContext.projectFolderStart = {
+    inspect: async (projectId) => inspectProjectStart(await projectFolder(projectId)),
+    start: async (projectId) => startProject(await projectFolder(projectId)),
+  };
+  ipcContext.projectRunner = new DesktopProjectRunner(projectStates, {
+    builder: buildWithMeBuilder(ipcContext.buildWithMe),
+    lead: (projectId, asked, models, ownerWindowId) => ipcContext!.buildWithMe!.leadAnswer(projectId, asked, models, ownerWindowId),
+    paidRuns: () => paidRunsFor(ipcContext!),
+    notReady: async (projectId) => {
+      const found = await inspectProjectStart(await projectFolder(projectId));
+      if (found.state === 'ready') return null;
+      return found.state === 'unavailable' ? found.note ?? 'Git could not be run.' : 'This folder needs a Git repository with a first commit before KAI can build it feature by feature.';
+    },
+    writeNotes: async (projectId, markdown) => {
+      const file = await resolveInside(await projectFolder(projectId), '.kai/features.md');
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, markdown, 'utf8');
+    },
   });
   ipcContext.architect = architect;
   ipcContext.architectReadiness = architectReadiness;

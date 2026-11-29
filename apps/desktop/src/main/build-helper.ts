@@ -1,6 +1,6 @@
 import type { AgentRunRequest, AgentRunResult, RoleRun, TaskReview } from '@kai/contracts';
 import { parseRescue, rescuePrompt } from './build-rescue';
-import { parseReview, reviewPrompt, type TaskEvidence } from './build-review';
+import { parseReview, reviewPrompt, sizedReviewer, type TaskEvidence } from './build-review';
 import type { TaskQueuePorts, TaskWork } from './task-queue';
 
 /** Stands between a task's own words and the agreed brief that is attached to them. */
@@ -28,8 +28,9 @@ export function workerPrompt(task: { title: string; instructions: string; allowe
   ].filter(Boolean).join('\n\n');
 }
 
-/** How many rounds of reading a reviewer or adviser gets before it must answer. */
+/** How many rounds of reading an adviser gets before it must answer. A reviewer has the change in front of it. */
 const READ_ROUNDS = 6;
+const REVIEW_ROUNDS = 3;
 
 export interface BuildHelperPorts {
   /** A conversation for one call, kept out of the person's list. */
@@ -54,7 +55,7 @@ function evidence(work: TaskWork): TaskEvidence {
 /** The second model of a build: reads a task's changes, or finds a way past a task that keeps failing. */
 export function buildHelper(ports: BuildHelperPorts): Required<Pick<TaskQueuePorts, 'review' | 'advise'>> {
   /** One read-only call, with one chance to put an unreadable reply right. */
-  const consult = async <T>(work: TaskWork, role: RoleRun, budgetUsd: number, title: string, prompt: string, read: (output: string) => T): Promise<{ value: T; costUsd: number | null }> => {
+  const consult = async <T>(work: TaskWork, role: RoleRun, budgetUsd: number, title: string, prompt: string, read: (output: string) => T, rounds: number = READ_ROUNDS): Promise<{ value: T; costUsd: number | null }> => {
     const conversationId = await ports.createConversation(work.projectId, `${title}: ${work.task.title}`.slice(0, 64));
     work.onConversation?.(conversationId);
     let spent: number | null = null;
@@ -65,23 +66,30 @@ export function buildHelper(ports: BuildHelperPorts): Required<Pick<TaskQueuePor
         ...(Number.isFinite(left) && left > 0 ? { maxCostUsd: Math.min(100, Math.max(0.01, left)) } : {}),
       }, work.ownerWindowId);
       if (result.costUsd !== undefined) spent = (spent ?? 0) + result.costUsd;
-      if (result.status !== 'completed' || !result.output.trim()) throw new Error(result.error || 'The model did not finish its reply.');
+      // A call that was stopped still cost what it cost, so the cost travels with the failure.
+      if (result.status !== 'completed' || !result.output.trim()) throw Object.assign(new Error(result.error || 'The model did not finish its reply.'), { costUsd: spent });
       return result.output;
     };
-    const first = await ask(prompt, READ_ROUNDS);
+    const first = await ask(prompt, rounds);
     try {
       return { value: read(first), costUsd: spent };
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       const second = await ask(`${prompt.slice(0, 15_000)}\n\nYour last reply could not be used (${why.slice(0, 300)}). Do not read anything more. Reply again with only the JSON object.\nLast reply:\n${first.slice(0, 3_000)}`, 1);
-      return { value: read(second), costUsd: spent };
+      try {
+        return { value: read(second), costUsd: spent };
+      } catch (again) {
+        throw Object.assign(again instanceof Error ? again : new Error(String(again)), { costUsd: spent });
+      }
     }
   };
 
   return {
     review: async (work, role, budgetUsd) => {
-      const { value, costUsd } = await consult(work, role, budgetUsd, 'Review', reviewPrompt(evidence(work)), parseReview);
-      return { ...value, model: nameOf(role), costUsd } satisfies TaskReview & { costUsd: number | null };
+      const seen = evidence(work);
+      const reviewer = sizedReviewer(role, seen);
+      const { value, costUsd } = await consult(work, reviewer, budgetUsd, 'Review', reviewPrompt(seen), parseReview, REVIEW_ROUNDS);
+      return { ...value, model: nameOf(reviewer), costUsd } satisfies TaskReview & { costUsd: number | null };
     },
     advise: async (work, role, budgetUsd) => {
       const prompt = rescuePrompt({ ...evidence(work), failure: work.failure, problems: work.problems });

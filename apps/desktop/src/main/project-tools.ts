@@ -569,6 +569,9 @@ export function isPublishingCommand(command: string): boolean {
   return PUBLISHING_COMMAND.test(command);
 }
 
+/** A plan step that begins like this says something will be changed. */
+const CHANGE_STEP = /^\s*(?:add|update|create|fix|implement|write|change|remove|delete|refactor|edit|rename|parse|store|wire|move|replace)\b/i;
+
 const EDIT_TOOLS = new Set(['replace_in_file', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file']);
 
 /** A file a text reader has no business opening, and which the refusal should name as such. */
@@ -617,6 +620,12 @@ export class DesktopProjectToolRuntime {
   private refusedForPlanMode = false;
   /** An edit tool has succeeded in this run. */
   private editsMade = 0;
+  /** Files were changed and nothing has been run since to check them. */
+  private uncheckedEdits = false;
+  private checkAsked = false;
+  /** How many changes and commands there were when the plan was last recorded, and whether a tick was refused. */
+  private editsAtPlan: number | null = null;
+  private tickRefused = false;
 
   setPolicy(policy: { permissionRules?: readonly PermissionRule[]; toolHook?: ToolHookRunner }): void {
     this.permissionRules = policy.permissionRules ?? [];
@@ -714,7 +723,25 @@ export class DesktopProjectToolRuntime {
   async execute(name: string, rawInput: unknown, signal?: AbortSignal): Promise<ProjectToolExecution> {
     const result = await this.executeTool(name, rawInput, signal);
     if (result.ok && (EDIT_TOOLS.has(name) || name === 'run_command')) this.editsMade += 1;
+    if (result.ok && EDIT_TOOLS.has(name)) this.uncheckedEdits = true;
+    // A check that ran and failed was still run: the model has its answer.
+    if (name === 'run_command' || name === 'diagnostics') this.uncheckedEdits = false;
     return result;
+  }
+
+  /**
+   * What to say to a model that is about to finish with changes it never checked, once per run, and only where the
+   * project has something to check them with. Null otherwise.
+   */
+  async checkReminder(): Promise<string | null> {
+    if (!this.uncheckedEdits || this.checkAsked) return null;
+    const scripts = await fs.readFile(path.join(this.root, 'package.json'), 'utf8')
+      .then((text) => Object.keys((JSON.parse(text) as { scripts?: Record<string, unknown> }).scripts ?? {}), () => [] as string[])
+      .catch(() => [] as string[]);
+    const other = await Promise.all(['pytest.ini', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'Makefile'].map((file) => fs.access(path.join(this.root, file)).then(() => true, () => false)));
+    if (!scripts.some((name) => /^(?:test|build|check|typecheck|lint)(?::|$)/.test(name)) && !other.some(Boolean)) return null;
+    this.checkAsked = true;
+    return 'Before you finish: you changed files and have not checked them since. Run the project’s tests or build now, or say plainly why you cannot. Then give your answer.';
   }
 
   /** Extra help after a missed edit, for a model on the person's own hardware; nothing for the others. */
@@ -811,7 +838,14 @@ export class DesktopProjectToolRuntime {
         return toolFailure(`Plan not updated: edits were refused in this run (plan mode) and no file has been changed, so no new step can be marked done. Keep those steps as they were and say what blocked you.`);
       }
     }
+    const recorded = await readPlan(this.root, this.conversationId);
+    const newlyDone = input.items.filter((item) => item.state === 'done' && !recorded?.items.some((old) => old.text === item.text && old.state === 'done'));
+    if (recorded && this.editsAtPlan === this.editsMade && !this.tickRefused && newlyDone.some((item) => CHANGE_STEP.test(item.text))) {
+      this.tickRefused = true;
+      return toolFailure(`Plan not updated: “${newlyDone.find((item) => CHANGE_STEP.test(item.text))!.text}” describes a change, but nothing has been changed or run since you last recorded the plan. Mark a step done only after its change exists. If it really is already done, record the plan again.`);
+    }
     const plan = await writePlan(this.root, this.conversationId, input.items, new Date().toISOString());
+    this.editsAtPlan = this.editsMade;
     const done = plan.items.filter((item) => item.state === 'done').length;
     const open = plan.items.length - done;
     return {

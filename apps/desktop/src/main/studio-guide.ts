@@ -151,7 +151,7 @@ export function guideSteps(facts: GuideFacts): StudioGuideStep[] {
     {
       id: 'work',
       title: 'Build the cards',
-      why: 'Autopilot runs one agent per card and only closes a card whose check passes.',
+      why: 'Build it takes the board one feature at a time: planned, checked, reviewed and committed.',
       detail: workDetail(facts),
       action: workAction(facts),
       actionLabel: workActionLabel(facts),
@@ -222,7 +222,7 @@ function workActionLabel(facts: GuideFacts): string | null {
   if (board.done === board.total && board.total > 0) return null;
   if (board.noRoute > 0) return 'Find the routes';
   if (board.parked > 0) return 'Put them back in the queue';
-  if (board.ready > 0 || board.inProgress > 0) return 'Start Autopilot';
+  if (board.ready > 0 || board.inProgress > 0) return 'Build it';
   if (board.review > 0) return 'Look at what is in review';
   return null;
 }

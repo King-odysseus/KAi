@@ -12,7 +12,7 @@ import {
   type BuildHelpChoice,
   type BuildMessage,
   type BuildPace,
-  type BuildAccess,
+  type BuildAccess, type BuildCommit, type BuildTask,
   type BuildRoles,
   type BuildSendInput,
   type BuildTaskAction,
@@ -23,7 +23,9 @@ import {
   type TaskQueue,
 } from '@kai/contracts';
 import { BRIEF_MARK } from './build-helper';
+import type { ModelChoice, ProjectFeaturesInput } from '@kai/contracts';
 import { briefMarkdown, parsePlannerReply, plannerPrompt, type PlannerReply, type PlannerStage } from './build-planner';
+import { explainPrompt, featurePrompt, leadPrompt, parseFeatureReply, parseLeadReply } from './feature-planner';
 import { replaceFile } from './replace-file';
 import type { DesktopTaskQueue } from './task-queue';
 
@@ -37,10 +39,13 @@ export interface BuildWithMePorts {
   cancel(conversationId: string): void;
   /** Gives or takes back full access for a task that is already running. */
   setFullAccess?(conversationId: string, full: boolean): void;
-  queue: Pick<DesktopTaskQueue, 'read' | 'save' | 'approve' | 'stop' | 'setPace' | 'retry' | 'skip' | 'undo' | 'accept' | 'bringBack' | 'configure' | 'skipReview'>;
+  queue: Pick<DesktopTaskQueue, 'read' | 'save' | 'approve' | 'stop' | 'setPace' | 'retry' | 'skip' | 'undo' | 'accept' | 'bringBack' | 'configure' | 'skipReview' | 'commit' | 'claim' | 'judge' | 'changesOf'>;
   now?(): string;
 }
 
+const REVISE_ROUNDS = 4;
+/** Facts about a project the Planner is told again next time. */
+const NOTES_KEPT = 24;
 /** How many rounds of reading the Planner gets before it must answer with what it has. */
 const READ_ROUNDS: Record<PlannerStage, number> = { brief: 8, tasks: 18 };
 /** What cloud advice, review and takeover may cost in one build unless another amount is chosen. */
@@ -132,7 +137,7 @@ export class DesktopBuildWithMe {
       state: 'draft',
       settings: {
         ...runWith(roles.worker),
-        ...paceSettings(input.pace, input.access ?? session.access),
+        ...paceSettings(input.pace, input.access ?? session.access, input.commit ?? session.commit),
         ...helpSettings(input.mode, roles),
         maxHelpUsd: chosenLimit(input.maxHelpUsd, session.maxHelpUsd),
         ownBranch: session.brief.title.slice(0, 200),
@@ -154,7 +159,7 @@ export class DesktopBuildWithMe {
     const saved = await this.ports.queue.save(queue);
     // If it cannot start (another queue is running in this project), the list stays here to be approved later.
     await this.ports.queue.approve(saved.id, ownerWindowId);
-    await this.write({ ...session, step: 'build', mode: input.mode, cloud: input.cloud, pace: input.pace, access: input.access ?? session.access, maxHelpUsd: input.maxHelpUsd === undefined ? session.maxHelpUsd : input.maxHelpUsd, tasks: input.tasks, queueId: saved.id, error: null });
+    await this.write({ ...session, step: 'build', mode: input.mode, cloud: input.cloud, pace: input.pace, access: input.access ?? session.access, commit: input.commit ?? session.commit, maxHelpUsd: input.maxHelpUsd === undefined ? session.maxHelpUsd : input.maxHelpUsd, tasks: input.tasks, queueId: saved.id, error: null });
     return this.read(input.projectId);
   }
 
@@ -162,7 +167,7 @@ export class DesktopBuildWithMe {
   async continue(projectId: string, ownerWindowId: number, pace?: BuildPace, help?: BuildHelpChoice): Promise<BuildView> {
     const { session, queue } = await this.read(projectId);
     if (!session?.queueId || !queue) throw new Error('There is no build to continue.');
-    if (pace) await this.ports.queue.setPace(session.queueId, paceSettings(pace, session.access));
+    if (pace) await this.ports.queue.setPace(session.queueId, paceSettings(pace, session.access, session.commit));
     const chosen = await this.useHelp(session, help);
     await this.ports.queue.approve(session.queueId, ownerWindowId);
     await this.write({ ...chosen, step: 'build', pace: pace ?? session.pace, error: null });
@@ -185,6 +190,9 @@ export class DesktopBuildWithMe {
     else if (action === 'skip') await this.ports.queue.skip(session.queueId!, taskId);
     else if (action === 'undo') await this.ports.queue.undo(session.queueId!, taskId);
     else if (action === 'accept') await this.ports.queue.accept(session.queueId!, taskId);
+    else if (action === 'commit') await this.ports.queue.commit(session.queueId!);
+    else if (action === 'claim') await this.ports.queue.claim(session.queueId!, taskId);
+    else if (action === 'judge') await this.ports.queue.judge(session.queueId!, taskId, ownerWindowId);
     else await this.ports.queue.bringBack(session.queueId!, taskId);
     await this.write({ ...session, step: 'build', error: null });
     return this.read(projectId);
@@ -205,16 +213,17 @@ export class DesktopBuildWithMe {
     return { ...session, mode, cloud, maxHelpUsd };
   }
 
-  async setPace(projectId: string, pace: BuildPace, access?: BuildAccess): Promise<BuildView> {
+  async setPace(projectId: string, pace: BuildPace, access?: BuildAccess, commit?: BuildCommit): Promise<BuildView> {
     const { session, queue } = await this.read(projectId);
     if (!session) return { session: null, queue: null };
     const allowed = access ?? session.access;
-    if (session.queueId) await this.ports.queue.setPace(session.queueId, paceSettings(pace, allowed));
+    const commits = commit ?? session.commit;
+    if (session.queueId) await this.ports.queue.setPace(session.queueId, paceSettings(pace, allowed, commits));
     // The task running now started with the old access, so it is told as well.
     const running = queue?.tasks.find((task) => task.state === 'running')?.conversationId;
     if (access && running) this.ports.setFullAccess?.(running, access === 'full');
     // Not while planning: the Planner's reply is written over the session it started with.
-    if (!session.planning) await this.write({ ...session, pace, access: allowed });
+    if (!session.planning) await this.write({ ...session, pace, access: allowed, commit: commits });
     return this.read(projectId);
   }
 
@@ -267,7 +276,8 @@ export class DesktopBuildWithMe {
     };
     let patch: Partial<BuildSession>;
     try {
-      const prompt = plannerPrompt(session, stage);
+      const known = await this.notes(session.projectId);
+      const prompt = plannerPrompt(session, stage, known);
       const first = await ask(prompt);
       let reply: PlannerReply;
       try {
@@ -277,8 +287,21 @@ export class DesktopBuildWithMe {
         // One chance to put the reply right, with what was wrong with it.
         reply = parsePlannerReply(await ask(`${prompt.slice(0, 14_000)}\n\nYour last reply could not be used (${messageOf(error).slice(0, 300)}). Do not read anything more. Reply again with only the JSON object.\nLast reply:\n${first.slice(0, 3_000)}`, 1), stage);
       }
+      let tasks = stage === 'tasks' ? await this.markWeakChecks(session.projectId, reply.tasks) : [];
+      const weak = tasks.filter((task) => task.weakCheck);
+      if (weak.length && current()) {
+        // One more look at checks that could pass with no work done. What came first stands if this cannot be used.
+        try {
+          const better = parsePlannerReply(await ask(`${prompt.slice(0, 12_000)}\n\nYou wrote these tasks:\n${JSON.stringify(reply.tasks).slice(0, 5_000)}\n\nThese checks can pass before any work is done, because the test files they run already exist: ${weak.map((task) => `“${task.title}” (${task.check})`).join('; ').slice(0, 1_500)}. Give each such task a new test file of its own, name it in "files", and make the check run it. Reply again with the whole task list.`, REVISE_ROUNDS), stage);
+          const marked = await this.markWeakChecks(session.projectId, better.tasks);
+          if (marked.length && marked.filter((task) => task.weakCheck).length < weak.length) tasks = marked;
+        } catch {
+          // The first list is still usable, and says which checks are weak.
+        }
+      }
+      await this.remember(session.projectId, reply.notes);
       patch = stage === 'tasks'
-        ? { step: 'tasks', tasks: reply.tasks, questions: [] }
+        ? { step: 'tasks', tasks, questions: [] }
         : { step: reply.brief ? 'brief' : 'describe', questions: reply.questions, brief: reply.brief ?? session.brief };
       const words = [reply.say, ...reply.questions.map((question, index) => `${index + 1}. ${question.text}`)].filter(Boolean).join('\n');
       if (words) patch.messages = said(session.messages, 'planner', words, this.now());
@@ -291,6 +314,83 @@ export class DesktopBuildWithMe {
     if (current()) this.planning.delete(session.projectId);
   }
 
+  /** What the Planner noted about the project, which outlives any one piece of work. */
+  private async notes(projectId: string): Promise<string[]> {
+    try {
+      const saved: unknown = JSON.parse(await fs.readFile(this.notesFile(projectId), 'utf8'));
+      return Array.isArray(saved) ? saved.filter((note): note is string => typeof note === 'string').slice(-NOTES_KEPT) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async remember(projectId: string, notes: readonly string[]): Promise<void> {
+    if (!notes.length) return;
+    const all = [...new Set([...await this.notes(projectId), ...notes])].slice(-NOTES_KEPT);
+    // Losing a note costs only a little reading next time, so it never fails a reply.
+    await fs.mkdir(this.directory, { recursive: true }).then(() => fs.writeFile(this.notesFile(projectId), JSON.stringify(all, null, 2), 'utf8')).catch(() => undefined);
+  }
+
+  private notesFile(projectId: string): string {
+    return this.file(projectId).replace(/\.json$/, '.notes.json');
+  }
+
+  /** The Planner splits a description of a whole app into features. Nothing is saved: the person edits it first. */
+  async draftFeatures(projectId: string, description: string, models: ModelChoice, ownerWindowId: number): Promise<ProjectFeaturesInput['features']> {
+    const roles = await this.roles(models.mode, models.cloud);
+    const conversationId = await this.ports.createConversation(projectId, `Features: ${description}`.slice(0, 64));
+    const known = await this.notes(projectId);
+    const ask = async (prompt: string, toolRoundLimit: number): Promise<string> => {
+      const result = await this.ports.ask({ conversationId, prompt, ...runWith(roles.planner), autonomy: 'plan', freshSession: true, toolRoundLimit, focusedContext: true }, ownerWindowId);
+      if (result.status !== 'completed' || !result.output.trim()) throw new Error(result.error || 'The Planner did not finish its reply.');
+      return result.output;
+    };
+    const prompt = featurePrompt(description, known);
+    const first = await ask(prompt, READ_ROUNDS.brief);
+    try {
+      return parseFeatureReply(first);
+    } catch (error) {
+      return parseFeatureReply(await ask(`${prompt.slice(0, 14_000)}\n\nYour last reply could not be used (${messageOf(error).slice(0, 300)}). Do not read anything more. Reply again with only the JSON object.\nLast reply:\n${first.slice(0, 3_000)}`, 1));
+    }
+  }
+
+  /** The Lead's answer to a question about a feature. The cloud model leads when there is one. */
+  async leadAnswer(projectId: string, asked: { question: string; detail: string | null; choices: Array<{ id: string; label: string }> }, models: ModelChoice, ownerWindowId: number): Promise<{ choiceId: string | null; text: string | null } | null> {
+    const roles = await this.roles(models.mode, models.cloud);
+    const lead = roles.rescue ?? roles.planner;
+    const conversationId = await this.ports.createConversation(projectId, `Lead: ${asked.question}`.slice(0, 64));
+    const result = await this.ports.ask({ conversationId, prompt: leadPrompt(asked.question, asked.detail, asked.choices), ...runWith(lead), autonomy: 'plan', freshSession: true, toolRoundLimit: 6, focusedContext: true }, ownerWindowId);
+    return result.status === 'completed' ? parseLeadReply(result.output, asked.choices) : null;
+  }
+
+  /** What a task is about to do, or what it changed, explained to someone who is learning. */
+  async explain(projectId: string, taskId: string, ownerWindowId: number): Promise<{ text: string }> {
+    const { session, queue } = await this.read(projectId);
+    const task = queue?.tasks.find((item) => item.id === taskId);
+    if (!session?.queueId || !task) throw new Error('That task is not in this build.');
+    const roles = await this.roles(session.mode, session.cloud);
+    // Explaining is reading, not building, so a person's own gateway uses its general model for it.
+    const model = roles.worker.api?.model === 'gateway/coding' ? { ...roles.worker, api: { ...roles.worker.api, model: 'gateway/general' } } : roles.worker;
+    const changes = task.checkpoint ? await this.ports.queue.changesOf(session.queueId, taskId) : [];
+    const conversationId = await this.ports.createConversation(projectId, `Explain: ${task.title}`.slice(0, 64));
+    const result = await this.ports.ask({
+      conversationId, prompt: explainPrompt({ title: task.title, instructions: task.instructions.split(BRIEF_MARK)[0] ?? '', check: task.checkCommand }, changes),
+      ...runWith(model), autonomy: 'plan', freshSession: true, toolRoundLimit: 4, focusedContext: true,
+    }, ownerWindowId);
+    if (result.status !== 'completed' || !result.output.trim()) throw new Error(result.error || 'The model did not finish its explanation.');
+    return { text: result.output.trim().slice(0, 8_000) };
+  }
+
+  /** Says which checks may pass before any work is done: those that run only test files the project already has. */
+  private async markWeakChecks(projectId: string, tasks: BuildTask[]): Promise<BuildTask[]> {
+    const root = await this.ports.projectRoot(projectId);
+    return Promise.all(tasks.map(async ({ weakCheck: _said, ...task }) => {
+      const files = task.onlyCheck ? [] : testFilesIn(task.check);
+      const exist = await Promise.all(files.map((file) => fs.access(path.resolve(root, file)).then(() => true, () => false)));
+      return files.length && exist.every(Boolean) ? { ...task, weakCheck: true } : task;
+    }));
+  }
+
   private async roles(mode: BuildSendInput['mode'], cloud: RoleTarget | null): Promise<BuildRoles> {
     const choice = buildChoice(mode, { settings: await this.ports.settings(), cloud });
     if ('unavailable' in choice) throw new Error(choice.unavailable);
@@ -298,7 +398,7 @@ export class DesktopBuildWithMe {
   }
 
   private fresh(projectId: string): BuildSession {
-    return { schemaVersion: 1, id: `buildsession_${randomUUID()}`, projectId, step: 'describe', mode: 'own', cloud: null, pace: 'between', access: 'ask', messages: [], questions: [], brief: null, tasks: [], queueId: null, planning: null, error: null, updatedAt: this.now() };
+    return { schemaVersion: 1, id: `buildsession_${randomUUID()}`, projectId, step: 'describe', mode: 'own', cloud: null, pace: 'between', access: 'ask', commit: 'ask', messages: [], questions: [], brief: null, tasks: [], queueId: null, planning: null, error: null, updatedAt: this.now() };
   }
 
   private now(): string { return this.ports.now?.() ?? new Date().toISOString(); }
@@ -330,7 +430,8 @@ export class DesktopBuildWithMe {
   }
 }
 
-const paceSettings = (pace: BuildPace, access: BuildAccess): { autonomy: 'ask' | 'autoEdit' | 'full'; pauseBetween: boolean; unattended: boolean } => ({
+const paceSettings = (pace: BuildPace, access: BuildAccess, commit: BuildCommit): { autonomy: 'ask' | 'autoEdit' | 'full'; pauseBetween: boolean; unattended: boolean; autoCommit: boolean } => ({
+  autoCommit: commit === 'auto',
   // Overnight there is nobody to approve a command; the build rules still refuse what destroys or publishes.
   autonomy: access === 'full' || pace === 'overnight' ? 'full' : pace === 'watch' ? 'ask' : 'autoEdit',
   pauseBetween: pace === 'watch' || pace === 'between',
@@ -347,6 +448,12 @@ function chosenLimit(...choices: Array<number | null | undefined>): number | nul
  * Who reads a task's changes and who steps in when it keeps failing. On your own hardware a fresh run of the same model
  * reviews, and nothing ever goes to a paid service.
  */
+/** The test files a check names, such as `test/store.test.js`. */
+function testFilesIn(check: string): string[] {
+  return check.split(/\s+/).map((word) => word.replace(/^["']|["']$/g, ''))
+    .filter((word) => /\.[a-z]{1,5}$/i.test(word) && /(?:^|[/\\._-])(?:tests?|spec)(?:[/\\._-]|$)/i.test(word) && !word.includes('*'));
+}
+
 function helpSettings(mode: BuildSendInput['mode'], roles: BuildRoles): Pick<TaskQueue['settings'], 'reviewer' | 'rescue'> {
   if (mode === 'own') return { reviewer: runWith(roles.worker), rescue: null };
   const cloud = roles.rescue ? runWith(roles.rescue) : null;

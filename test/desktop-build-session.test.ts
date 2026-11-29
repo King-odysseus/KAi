@@ -105,6 +105,7 @@ describe('Build with me', () => {
     expect(worked[0]).toMatchObject({ apiConnection: { model: 'gateway/coding' }, autonomy: 'autoEdit', apiFallback: false, taskScope: { allowedFiles: ['src/a.ts'], checkCommand: 'npm test' } });
     expect(String(worked[0]!.prompt)).toContain('One page for owners.');
     expect(worked[0]).not.toHaveProperty('pauseBetween');
+    expect(worked[0]).not.toHaveProperty('autoCommit');
 
     // Changed while paused: it goes down the rest of the list without stopping.
     await service.continue('p1', 1, 'through');
@@ -116,6 +117,27 @@ describe('Build with me', () => {
     expect(view.queue!.settings.pauseBetween).toBe(false);
     expect(view.session!.step).toBe('report');
     expect(worked).toHaveLength(2);
+  });
+
+  it('marks a check that runs only test files already there, and keeps the commit choice with the build', async () => {
+    const planned = wrap({ say: 'Two.', tasks: [
+      { title: 'Old file', instructions: 'i', files: [], check: 'node --test test/old.test.js' },
+      { title: 'New file', instructions: 'i', files: [], check: 'node --test test/new.test.js' },
+    ] });
+    const { service, project, until } = await setup([agreed, planned]);
+    await fs.mkdir(path.join(project, 'test'), { recursive: true });
+    await fs.writeFile(path.join(project, 'test', 'old.test.js'), '');
+    await service.send({ projectId: 'p1', text: 'An owner page', mode: 'own', cloud: null }, 1);
+    await until((item) => item.session!.planning === null);
+    await service.approveBrief({ projectId: 'p1', brief }, 1);
+    const view = await until((item) => item.session!.step === 'tasks' && item.session!.planning === null);
+    expect(view.session!.tasks.map((item) => item.weakCheck ?? false)).toEqual([true, false]);
+    await service.approveTasks({ projectId: 'p1', tasks: view.session!.tasks, mode: 'own', cloud: null, pace: 'between', commit: 'auto' }, 1);
+    const built = await until((item) => item.queue?.state === 'paused');
+    expect(built.session!.commit).toBe('auto');
+    expect(built.queue!.settings.autoCommit).toBe(true);
+    await service.setPace('p1', 'between', undefined, 'ask');
+    expect((await service.read('p1')).queue!.settings.autoCommit).toBe(false);
   });
 
   it('goes on with the helpers chosen on the screen, not the ones it was approved with', async () => {

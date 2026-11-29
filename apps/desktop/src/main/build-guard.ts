@@ -40,6 +40,18 @@ export type BuildVerdict = { decision: 'deny'; reason: string } | { decision: 'a
 /** Tools that run a command, and the input field that holds it. */
 const COMMAND_TOOLS: Record<string, string> = { run_command: 'command', terminal_run: 'command', terminal_start: 'command', terminal_write: 'input' };
 
+/** True for the check itself, or `node` running only test files that a `node --test` check already runs. */
+export function runsOwnCheck(command: string, check: string): boolean {
+  const asked = command.trim();
+  const agreed = check.trim();
+  if (!asked || !agreed) return false;
+  if (asked === agreed) return true;
+  const files = /^node(?:\s+--test)?\s+([\w./\s-]+)$/.exec(asked)?.[1]?.trim().split(/\s+/);
+  if (!files || !/^node\s+--test\s/.test(agreed)) return false;
+  const named = agreed.split(/\s+/);
+  return files.every((file) => !file.startsWith('-') && named.includes(file));
+}
+
 /**
  * The rules every build run is held to, whatever access it was given: it never commits, pushes or deploys, and anything
  * that destroys is asked about, or refused when nobody is there to ask.
@@ -111,8 +123,9 @@ export class BuildGuard {
         ? { decision: 'deny', reason: `${risk.reason} Nobody is watching this build, so it cannot be allowed. Find another way, or say what is needed.` }
         : { decision: 'ask', reason: risk.reason };
     }
-    // Nobody is there to approve ordinary commands, and the task cannot pass without running them.
-    return rules.unattended ? { decision: 'allow' } : null;
+    // KAI runs the task's own check without asking, so the model may too. Nobody is there to approve ordinary commands
+    // in an unattended build, and the task cannot pass without running them.
+    return rules.unattended || runsOwnCheck(command, rules.checkCommand) ? { decision: 'allow' } : null;
   }
 
   /** A change to a file that no saved copy holds could not be undone, so it is asked about, or refused with nobody there. */

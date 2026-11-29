@@ -17,6 +17,10 @@ export type BuildPace = (typeof BUILD_PACES)[number];
 export const BUILD_ACCESS = ['ask', 'full'] as const;
 export type BuildAccess = (typeof BUILD_ACCESS)[number];
 
+/** ask: the person commits, with a button when the work is done. auto: KAI commits each task that passes. */
+export const BUILD_COMMIT = ['ask', 'auto'] as const;
+export type BuildCommit = (typeof BUILD_COMMIT)[number];
+
 const projectPath = z.string().trim().min(1).max(500).refine((value) => {
   const normalized = value.replace(/\\/g, '/');
   return !normalized.startsWith('/') && !/^[a-z]:/i.test(normalized) && !normalized.split('/').includes('..');
@@ -43,6 +47,8 @@ export const buildTaskSchema = z.object({
   check: z.string().trim().max(1_000),
   /** The task only runs its check, such as a whole test suite, and needs a model only if that fails. */
   onlyCheck: z.boolean().optional(),
+  /** KAI saw that the check runs only test files that already exist, so it may pass before any work is done. */
+  weakCheck: z.boolean().optional(),
 }).strict();
 export type BuildTask = z.infer<typeof buildTaskSchema>;
 
@@ -64,6 +70,7 @@ export const buildSessionSchema = z.object({
   pace: z.enum(BUILD_PACES),
   /** ask: KAI asks before commands. full: the build runs them without asking. */
   access: z.enum(BUILD_ACCESS).default('ask'),
+  commit: z.enum(BUILD_COMMIT).default('ask'),
   messages: z.array(buildMessageSchema).max(200),
   questions: z.array(buildQuestionSchema).max(5),
   brief: buildBriefSchema.nullable(),
@@ -90,7 +97,7 @@ export const buildProjectInputSchema = z.object({ projectId }).strict();
 export const buildHelpChoiceSchema = z.object({ mode: z.enum(BUILD_MODES), cloud: roleTargetSchema.nullable(), maxHelpUsd: z.number().min(0).nullable().optional() }).strict();
 export type BuildHelpChoice = z.infer<typeof buildHelpChoiceSchema>;
 export const buildContinueInputSchema = z.object({ projectId, pace: z.enum(BUILD_PACES).optional(), help: buildHelpChoiceSchema.optional() }).strict();
-export const buildPaceInputSchema = z.object({ projectId, pace: z.enum(BUILD_PACES), access: z.enum(BUILD_ACCESS).optional() }).strict();
+export const buildPaceInputSchema = z.object({ projectId, pace: z.enum(BUILD_PACES), access: z.enum(BUILD_ACCESS).optional(), commit: z.enum(BUILD_COMMIT).optional() }).strict();
 export const buildSendInputSchema = z.object({
   projectId,
   text: z.string().trim().min(1).max(8_000),
@@ -105,13 +112,16 @@ export const buildApproveTasksInputSchema = z.object({
   cloud: roleTargetSchema.nullable(),
   pace: z.enum(BUILD_PACES),
   access: z.enum(BUILD_ACCESS).optional(),
+  commit: z.enum(BUILD_COMMIT).optional(),
   maxHelpUsd: z.number().min(0).nullable().optional(),
 }).strict();
 /**
  * retry: try a task again. skip: leave it and go on. undo: put its files back as they were before it.
  * accept: take work the review objected to. bring-back: restore work that was put back. skip-review: stop waiting for a review.
+ * commit: commit the work of every task that passed and is not committed yet.
+ * claim: the person writes this task themselves. judge: check and review what they wrote.
  */
-export const BUILD_TASK_ACTIONS = ['retry', 'skip', 'undo', 'accept', 'bring-back', 'skip-review'] as const;
+export const BUILD_TASK_ACTIONS = ['retry', 'skip', 'undo', 'accept', 'bring-back', 'skip-review', 'commit', 'claim', 'judge'] as const;
 export type BuildTaskAction = (typeof BUILD_TASK_ACTIONS)[number];
 /** What the person alters before a task is tried again: its check, or something to add to it. */
 export const buildTaskChangeSchema = z.object({
@@ -119,6 +129,7 @@ export const buildTaskChangeSchema = z.object({
   note: z.string().trim().min(1).max(2_000).optional(),
 }).strict();
 export type BuildTaskChange = z.infer<typeof buildTaskChangeSchema>;
+export const buildExplainInputSchema = z.object({ projectId, taskId: z.string().min(1) }).strict();
 export const buildTaskActionInputSchema = z.object({ projectId, taskId: z.string().min(1), action: z.enum(BUILD_TASK_ACTIONS), change: buildTaskChangeSchema.optional(), help: buildHelpChoiceSchema.optional() }).strict();
 export type BuildSendInput = z.infer<typeof buildSendInputSchema>;
 export type BuildApproveBriefInput = z.infer<typeof buildApproveBriefInputSchema>;

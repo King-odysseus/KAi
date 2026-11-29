@@ -43,6 +43,7 @@ export function planBriefingFor(plan: Plan | null, cliConversationId?: string): 
   // — knowing when the task is finished, surviving a diversion — never gets the chance to work.
   const parts = [
     'Keep a plan for this task, written with update_plan: a short list of steps and which are done.',
+    'A question or a small fix needs no plan: just answer it or do it.',
     'Write one before you start anything that takes more than a couple of steps, and update it as you go. It is what tells KAI whether the task is finished, so do not describe the plan in a reply instead of recording it.',
   ];
   // A CLI agent reaches update_plan through a server that does not know which tab it is serving, so it is told.

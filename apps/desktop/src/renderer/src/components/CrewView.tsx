@@ -20,6 +20,7 @@ import { UiButton } from './UiButton';
 import { usePersistentChoice } from '../persistent-choice';
 import { UiTextInput } from './UiTextInput';
 import { PageHeader } from './ui/PageHeader';
+import { leaveProjectHandoff } from './project-handoff';
 import { crewLimitPolicy } from '../cost-visibility';
 import { collapseFeed } from '../crew-feed';
 import { CrewApprovals } from './CrewApprovals';
@@ -90,7 +91,9 @@ function money(value: number): string {
   return `$${value.toFixed(2)}`;
 }
 
-export function CrewView({ activeProject, agentCapabilities, settings, goalRequest = null, onOpenGit, onOpenPreview, onOpenConversation, onRunCommand }: {
+export function CrewView({ activeProject, agentCapabilities, settings, goalRequest = null, onOpenGit, onOpenPreview, onOpenConversation, onRunCommand, onBuildProject }: {
+  /** Opens Build with me on the whole project, with the Lead deciding what it can. */
+  onBuildProject?: (projectId: string) => void;
   /** Runs a command in the terminal, for the Run and Install buttons of a finished crew. */
   onRunCommand?: (command: string) => void;
   /** Opens a conversation in the Workspace, so the full transcript of what the crew did can be read. */
@@ -422,7 +425,8 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
               {runs.map((item) => <option key={item.id} value={item.id}>{`${crewTitle(item.goal)} · ${RUN_STATUS[item.status].label} · ${relativeTime(item.startedAt)}`}</option>)}
             </Select>
           )}
-          <UiButton type="button" className="secondary-button" onClick={newCrew} disabled={!activeRun}><Plus size={14} /><span>New crew</span></UiButton></>} />
+          <UiButton type="button" className="secondary-button" onClick={newCrew} disabled={!activeRun}><Plus size={14} /><span>New crew</span></UiButton>
+          {onBuildProject && activeProject && <UiButton type="button" className="secondary-button" title="Plan and build a feature list, with the Lead deciding what it can" onClick={() => { leaveProjectHandoff({ projectId: activeProject.id, from: null, supervision: 'lead' }); onBuildProject(activeProject.id); }}><Play size={14} /><span>Build a whole project</span></UiButton>}</>} />
 
       {!activeProject && <div className="empty-list">Open a project to start a crew.</div>}
       {error && <div className="workbench-error" role="alert">{error}</div>}
@@ -430,6 +434,12 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
 
       {activeProject && (
         <>
+          {activeRun && onBuildProject && ['paused', 'stopped', 'needsYou'].includes(activeRun.status) && activeRun.tasks.some((task) => !task.proposed && task.status !== 'accepted' && task.status !== 'skipped') && (
+            <section className="studio-handoff" aria-label="Carry on with the new method">
+              <p className="studio-note">What this run has left can be built with checks, reviews, cloud help and commits.</p>
+              <div className="page-actions"><UiButton type="button" className="secondary-button" onClick={() => { leaveProjectHandoff({ projectId: activeRun.projectId, from: { kind: 'crew', runId: activeRun.id }, supervision: 'lead' }); onBuildProject(activeRun.projectId); }}><Play size={14} /><span>Carry on with the new method</span></UiButton></div>
+            </section>
+          )}
           {activeRun && <RunBar run={activeRun} working={working} onPause={() => void run(async () => unwrap(await window.kaiDesktop.pauseCrew(activeRun.id)))} onResume={() => void run(async () => unwrap(await window.kaiDesktop.resumeCrew(activeRun.id)))} onStop={() => void run(async () => unwrap(await window.kaiDesktop.stopCrew(activeRun.id)))} onApprove={() => void run(async () => unwrap(await window.kaiDesktop.approveCrew(activeRun.id)))} />}
           {activeRun && briefDiff && (
             <div className="workbench-notice" role="status">

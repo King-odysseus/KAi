@@ -17,7 +17,8 @@ import { collectPaidRuns, type ExternalPaidRun } from './usage-budget';
  * A conversation is only ever read one at a time, so the most it holds is the biggest single file.
  */
 
-const LEDGER_VERSION = 1;
+// 2: each run also says which project it was spent on, so an older ledger is built again.
+const LEDGER_VERSION = 2;
 const PERSIST_DELAY_MS = 2_000;
 
 interface Entry {

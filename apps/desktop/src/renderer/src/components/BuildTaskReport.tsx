@@ -47,25 +47,44 @@ export function confirmUndo(title: string): Promise<boolean> {
  * One task of a build: a line that says where it stands, opening to the review, the cloud help, the changed files and
  * what can be done about it. Nothing can be changed while the build is running.
  */
-export function BuildTaskReport({ task, index, running = false, busy = false, onAction, onOpenConversation }: {
+export function BuildTaskReport({ task, index, running = false, busy = false, onAction, onOpenConversation, onExplain }: {
   task: TaskQueueTask;
   index: number;
   running?: boolean;
   busy?: boolean;
   onAction: OnBuildTask;
   onOpenConversation: (id: string) => void;
+  onExplain?: (taskId: string) => Promise<string>;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const [explanation, setExplanation] = useState<string | null>(null);
+  const [explaining, setExplaining] = useState(false);
+  const [explainError, setExplainError] = useState<string | null>(null);
   const unresolved = task.state === 'parked' || task.state === 'set-aside' || task.state === 'skipped' || task.state === 'undone';
   const judging = task.state === 'needs-look';
   const canUndo = !running && Boolean(task.checkpoint) && task.state !== 'undone' && task.state !== 'running' && task.state !== 'pending';
   const canBringBack = !running && Boolean(task.savedWork) && (unresolved || judging);
   const helping = task.state === 'running' ? task.help?.at(-1)?.kind : undefined;
   const stateName = helping === 'takeover' ? 'Cloud model is doing it' : helping === 'advice' ? 'Building with cloud advice' : STATE_NAMES[task.state];
-  const note = task.reason ?? (task.checkNote && task.state === 'passed' ? 'Check this one: its check could not show much.' : null);
+  // A check that passed before the work proves little, unless a review judged the work. A task that is only its check
+  // was meant to pass.
+  const unproven = task.state === 'passed' && task.checkNote?.startsWith('This check already passed') && task.review?.verdict !== 'pass';
+  const said = task.reason ?? (unproven ? 'Check this one: its check could not show much.' : null);
+  const note = [said, task.commit ? `Committed ${task.commit.hash}` : task.commitNote].filter(Boolean).join(' · ') || null;
   const undo = async (): Promise<void> => {
     if (await confirmUndo(task.title)) onAction(task.id, 'undo');
   };
+  const explain = async (): Promise<void> => {
+    if (!onExplain || explaining) return;
+    setOpen(true);
+    setExplaining(true);
+    setExplainError(null);
+    try { setExplanation(await onExplain(task.id)); }
+    catch (error) { setExplainError(error instanceof Error ? error.message : String(error)); }
+    finally { setExplaining(false); }
+  };
+  const claimed = task.reason?.startsWith('Yours to write.') === true || task.reason?.startsWith('Not there yet.') === true;
+  const canClaim = !running && !claimed && task.state !== 'passed' && task.state !== 'running';
   return <div className="bwm-task-report">
     <div className="bwm-row">
       <StateIcon state={task.state} />
@@ -75,10 +94,18 @@ export function BuildTaskReport({ task, index, running = false, busy = false, on
       </button>
       {task.busyWith?.kind === 'review' && <UiButton type="button" className="secondary-button" disabled={busy} title="Stop waiting. The task is judged by its check alone." onClick={() => onAction(task.id, 'skip-review')}><SkipForward size={13} /> Skip review</UiButton>}
       {task.conversationId && <UiButton type="button" className="link-button" onClick={() => onOpenConversation(task.conversationId!)}><ExternalLink size={13} /> {task.state === 'running' ? 'Watch it work' : 'Open'}</UiButton>}
+      {!running && onExplain && <UiButton type="button" className="link-button" disabled={explaining} onClick={() => void explain()}>Explain this</UiButton>}
+      {canClaim && <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => onAction(task.id, 'claim')}>I’ll write this one</UiButton>}
+      {claimed && !running && <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => onAction(task.id, 'judge')}>Check my work</UiButton>}
     </div>
     {open && <div className="bwm-task-report-body">
+      {explaining && <p role="status">Explaining…</p>}
+      {explanation && <p>{explanation}</p>}
+      {explainError && <p role="alert">Could not explain this task: {explainError}</p>}
+      {claimed && <p>{task.state === 'passed' ? 'Your work passed.' : task.reason}</p>}
       {task.checkNote && <p>{task.checkNote}</p>}
       <p className="bwm-check">Check: <code>{task.checkCommand}</code></p>
+      {task.seconds !== undefined && <p>Took {task.seconds < 60 ? `${task.seconds}s` : `${Math.floor(task.seconds / 60)}m ${task.seconds % 60}s`} · ${(task.costUsd ?? 0).toFixed(2)} of cloud help</p>}
       {task.review && <section>
         <h3>Review {REVIEW_NAMES[task.review.verdict]} · {task.review.model}</h3>
         <p>{task.review.summary}</p>
@@ -88,6 +115,7 @@ export function BuildTaskReport({ task, index, running = false, busy = false, on
         <h3>{help.kind === 'advice' ? 'Cloud advice' : 'Cloud took over'} · {help.model}{help.costUsd === null ? '' : ` · $${help.costUsd.toFixed(2)}`}</h3>
         <p>{help.summary}</p>
       </section>)}
+      {Boolean(task.earlier?.length) && <section><h3>Earlier tries</h3><ul>{task.earlier!.map((line, at) => <li key={`${at}:${line}`}>{line}</li>)}</ul></section>}
       {Boolean(task.changedFiles?.length) && <section><h3>Changed files</h3><ul>{task.changedFiles!.map((file) => <li key={file}>{file}</li>)}</ul></section>}
       {!running && (unresolved || judging || canUndo) && <div className="bwm-actions">
         {judging && <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => onAction(task.id, 'accept')}><Check size={13} /> Accept it</UiButton>}
