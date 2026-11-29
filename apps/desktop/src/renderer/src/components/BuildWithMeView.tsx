@@ -109,6 +109,11 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   }, [taskIds, onTaskConversations]);
   const waiting = approvals.filter((item) => taskIds.split('\n').includes(item.conversationId));
 
+  // Whatever has just arrived, and the button that answers it, is at the end of the page, so the end comes into view.
+  const body = useRef<HTMLDivElement>(null);
+  const arrived = JSON.stringify([projectId, session?.step, session?.messages.length, session?.planning, error ?? session?.error, tasks.length, waiting.length, queue?.state, queue?.tasks.map((item) => item.state)]);
+  useEffect(() => { if (body.current) body.current.scrollTop = body.current.scrollHeight; }, [arrived]);
+
   // The run on screen now: the Planner's, or the task being built.
   const runningId = session?.planning ?? (building ? queue?.tasks.find((task) => task.state === 'running')?.conversationId ?? null : null);
   const activity = useRunActivity(runningId, session?.planning ? session.updatedAt : undefined);
@@ -176,7 +181,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
       {BUILD_STEPS.map((item, index) => <li key={item} aria-current={item === step ? 'step' : undefined} className={BUILD_STEPS.indexOf(step) > index ? 'done' : ''}>{index + 1} {STEP_NAMES[item]}</li>)}
     </ol>
 
-    <div className="bwm-body">
+    <div className="bwm-body" ref={body}>
       <div className="bwm-column">
         {!session && <p className="bwm-empty">Say what you want to build or change. The Planner reads the project, asks what it needs to know, and writes a one-page brief for you to correct. Nothing changes until you approve the tasks.</p>}
         {session?.messages.map((item) => <div key={item.id} className={`bwm-message ${item.role}`}><small>{item.role === 'you' ? 'You' : item.role === 'planner' ? 'Planner' : 'KAI'}</small><p>{item.text}</p></div>)}
@@ -196,12 +201,12 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
         }))}>
           <ModePicker mode={chosenMode} cloud={chosenCloud} settings={settings} choices={choices} disabled={busy} onMode={setMode} onCloud={pickCloud} />
         </TasksCard>}
-        <BuildApprovals requests={waiting} onRespond={onRespond} />
         {queue && (step === 'build' || step === 'report') && <QueueCard queue={queue} report={step === 'report'} busy={busy}
           onAction={(taskId, action, change) => void act(() => window.kaiDesktop.actOnBuildTask(project.id, taskId, action, change, helpNow))}
           onContinue={(next) => void act(() => window.kaiDesktop.continueBuild(project.id, next, helpNow))}
           onOpenConversation={onOpenConversation}
           onReviewChanges={onReviewChanges} />}
+        <BuildApprovals requests={waiting} onRespond={onRespond} />
       </div>
     </div>
 

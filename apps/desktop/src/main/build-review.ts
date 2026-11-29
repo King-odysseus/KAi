@@ -1,6 +1,6 @@
 import { jsonrepair } from 'jsonrepair';
 
-export interface TaskEvidence { brief: string; task: { title: string; instructions: string }; diff: ReadonlyArray<{ path: string; diff: string }>; check: { command: string; passed: boolean; output: string } }
+export interface TaskEvidence { brief: string; task: { title: string; instructions: string }; diff: ReadonlyArray<{ path: string; diff: string }>; check: { command: string; passed: boolean; output: string }; notes?: readonly string[] }
 
 const START = 'BUILD_REVIEW_REPLY';
 const END = 'END_BUILD_REVIEW_REPLY';
@@ -46,6 +46,7 @@ export function reviewPrompt(evidence: TaskEvidence): string {
     `Brief:\n${bounded(evidence.brief, 2_200)}`,
     `Task title:\n${bounded(evidence.task.title, 700)}\nTask instructions:\n${bounded(evidence.task.instructions, 1_400)}`,
     `Diff:\n${renderDiffs(evidence.diff)}`,
+    ...(evidence.notes?.length ? [`What KAI noticed, which your verdict must take into account:\n${bounded(evidence.notes.map((note) => `- ${note}`).join('\n'), 1_500)}`] : []),
     `Check command:\n${bounded(evidence.check.command, 700)}\nPassed: ${evidence.check.passed}\nCheck output (start and end kept when cut):\n${bounded(evidence.check.output, 2_700)}`,
   ].join('\n\n');
 }

@@ -592,6 +592,14 @@ describe('auto mode proof of done and recovery', () => {
     expect(h.prompts[1]).toBe('Put the assertion back.');
   });
 
+  it('leaves a weakened test to whoever asked to judge it, and finishes', async () => {
+    const h = harness({ agent: weakened });
+    await start(h, { deferTestReview: true });
+    const final = await settled(h);
+    expect(final.phase).toBe('finished');
+    expect(final.testChanges).toEqual([expect.stringContaining('src/a.test.js')]);
+  });
+
   it('names changes made outside the task’s file list, leaving out what was already changed', async () => {
     let looks = 0;
     const h = harness({ changedFiles: () => (looks++ === 0 ? ['notes.md'] : ['notes.md', 'src/parser.ts', 'src/other.ts']) });

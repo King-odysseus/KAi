@@ -244,6 +244,20 @@ KAI helps by keeping each build on its own branch, running the full tests before
 and permissions for security, and leaving merges and releases to a person. It does not make a product enterprise grade
 by itself.
 
+### What the first rehearsal showed (2026-11-29)
+
+A small build was run from start to finish in the installed app, on a throwaway project. Planning worked. The first
+task showed these, now fixed:
+
+- The Worker got the whole brief with its task, planned the whole feature, started on later tasks and marked steps done
+  that it had been stopped from doing. It now gets a short background, then its task, then the files it may change.
+- A test change the task had asked for stopped the build with "Press Resume", on a screen with no Resume button. An
+  unattended build would have waited all night. The reviewer now judges test changes; with no review, the task shows
+  "Needs your look".
+- New questions and buttons appeared below the visible part of the page. The page now follows them.
+- The Planner gave checks that already passed. It is now told to give such a task a new test file, and the reviewer is
+  told when a check proved nothing.
+
 ## 7. Benchmark results
 
 2026-11-29, starter set of ten tasks, run from Settings, Project automation, Model benchmark.

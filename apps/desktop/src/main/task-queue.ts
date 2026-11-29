@@ -5,6 +5,7 @@ import { autoStartInputSchema, taskQueueSchema, type RoleRun, type TaskHelp, typ
 import type { DesktopAutoSession } from './auto-session';
 import { buildCommandRisk } from './build-safety';
 import { replaceFile } from './replace-file';
+import { workerPrompt } from './build-helper';
 
 type Checkpoint = NonNullable<TaskQueueTask['checkpoint']>;
 
@@ -15,6 +16,8 @@ export interface TaskWork {
   task: { title: string; instructions: string };
   changes: Array<{ path: string; diff: string }>;
   check: { command: string; passed: boolean; output: string };
+  /** Things KAI saw that a reviewer should weigh. */
+  notes?: string[];
   /** Told the conversation a call runs in, so that it can be stopped. */
   onConversation?(conversationId: string): void;
 }
@@ -73,6 +76,8 @@ const STOPPED = 'Stopped by you.';
 const PASSED_BEFORE = 'This check already passed before any work was done, so passing it cannot show that the task was done.';
 const RAN_BY_KAI = 'KAI ran this check itself and it passed, so no model was needed.';
 const NOTHING_CHANGED = 'Nothing needed changing, so there was nothing to review.';
+const TEST_CHANGE_ACCEPTED = 'A test was changed, and the review accepted it.';
+const TEST_CHANGE_UNJUDGED = 'The check passes, but a test was changed and no review judged it.';
 /** A task written as nothing but running a suite, from a plan made before tasks could say so. */
 const RUNS_A_SUITE = /^\s*run the (?:entire|full|whole)\b[^.]{0,80}?\b(?:suite|tests)\b/i;
 const COMMITTED = 'A commit appeared while this task ran. Builds never commit, so check Git before going on.';
@@ -247,8 +252,10 @@ export class DesktopTaskQueue {
     const task = queue.tasks.find((item) => item.id === taskId);
     if (!task) throw new Error('That task is not in this build.');
     if (task.state === 'passed') throw new Error('That task has already passed. Undo it first to do it again.');
-    // Work sent back after a review carries what the review found, or the next try would not know.
-    const found = task.state === 'needs-look' && task.review?.problems.length ? `A review found these problems. Fix them:\n- ${task.review.problems.join('\n- ')}` : '';
+    // Work sent back carries why it was held, or the next try would not know.
+    const held = task.state === 'needs-look';
+    const found = held && task.review?.problems.length ? `A review found these problems. Fix them:\n- ${task.review.problems.join('\n- ')}`
+      : held && task.reason?.startsWith(TEST_CHANGE_UNJUDGED) ? `Your last try was not accepted. Put the test back unless the task asks for the change. ${task.reason}` : '';
     const note = [change.note, found].filter(Boolean).join('\n\n');
     await this.write(this.with(queue, taskId, {
       state: 'pending',
@@ -400,6 +407,10 @@ export class DesktopTaskQueue {
       /** The files as they were after a try whose check passed but whose review objected. */
       let held: { checkpoint: Checkpoint | null; review: TaskReview } | null = null;
       let lastCheckPassed = false;
+      /** Changes to tests that could make a check weaker, kept across tries because the files are. */
+      const testChanges = new Set<string>();
+      /** The try that passed changed a test, and no review judged that. */
+      let unjudged = false;
       // First try, then one with advice, then the helper does it. Without a helper there is one try.
       for (let attempt = 0; attempt < 3 && !passed; attempt += 1) {
         const task = (): TaskQueueTask => queue.tasks.find((item) => item.id === id)!;
@@ -431,7 +442,7 @@ export class DesktopTaskQueue {
         applyPace();
 
         const head = await this.ports.head?.(queue.projectId) ?? null;
-        const result = await this.attempt(queue, task(), worker, `${task().instructions}${advice}`.slice(0, 20_000), ownerWindowId, run, change);
+        const result = await this.attempt(queue, task(), worker, `${workerPrompt(task())}${advice}`.slice(0, 20_000), ownerWindowId, run, change);
         // Once the try is over, anything typed into its conversation has someone there to answer for it.
         if (task().conversationId) this.ports.guard?.(task().conversationId!, { unattended: false, checkCommand: task().checkCommand });
         if (!result || run.stopped) return;
@@ -446,6 +457,7 @@ export class DesktopTaskQueue {
           if (last?.kind === 'takeover') help[help.length - 1] = { ...last, costUsd: result.costUsd };
           await change(id, { help }, id, { helpUsd: (queue.helpUsd ?? 0) + result.costUsd });
         }
+        for (const note of this.ports.auto.status(task().conversationId ?? '')?.testChanges ?? []) testChanges.add(note);
         const changes = checkpoint ? await this.ports.changes?.(queue.projectId, checkpoint) ?? [] : [];
         await change(id, { attempts: attempt + 1, changedFiles: changes.map((item) => item.path).slice(0, 200) });
 
@@ -459,7 +471,11 @@ export class DesktopTaskQueue {
         const unchanged = Boolean(checkpoint && this.ports.changes) && changes.length === 0;
         const reviewer = queue.settings.reviewer;
         if (!unchanged && reviewer && this.ports.review) await change(id, { busyWith: this.busy('review', `${nameOf(reviewer)} is reviewing the changes`) });
-        const review = unchanged ? null : await this.reviewed(queue, task(), changes, result.output, ownerWindowId, run);
+        const notes = [
+          ...(task().checkNote === PASSED_BEFORE ? ['The check already passed before the work was done. Confirm the changes add tests that would fail without them.'] : []),
+          ...[...testChanges].map((note) => `A test may have been weakened: ${note} This is a problem unless the task asks for that change.`),
+        ];
+        const review = unchanged ? null : await this.reviewed(queue, task(), changes, result.output, ownerWindowId, run, notes);
         await change(id, { busyWith: null, ...(unchanged && reviewer ? { reason: NOTHING_CHANGED } : {}) });
         if (run.stopped) return;
         if (review) {
@@ -474,9 +490,19 @@ export class DesktopTaskQueue {
             continue;
           }
         }
+        unjudged = testChanges.size > 0 && review?.review.verdict !== 'pass';
         passed = true;
       }
       if (run.stopped) return;
+
+      // The check that passed may be the one that was changed, so with nobody else to judge it, the person does.
+      if (passed && unjudged) {
+        await change(id, { state: 'needs-look', busyWith: null, reason: reasonText(`${TEST_CHANGE_UNJUDGED} ${[...testChanges].join(' ')}`) });
+        if (run.stopped) return;
+        if (queue.settings.unattended) continue;
+        await this.write({ ...queue, state: 'parked', currentTaskId: id, updatedAt: this.now() });
+        return;
+      }
 
       // Work that passed its check is not thrown away because of a review: it is kept for the person to judge.
       if (!passed && held && (lastCheckPassed || (held.checkpoint && this.ports.restore))) {
@@ -529,7 +555,7 @@ export class DesktopTaskQueue {
         continue;
       }
       const said = queue.tasks.find((item) => item.id === id)!.reason;
-      await change(id, { state: 'passed', reason: said === NOTHING_CHANGED ? said : null, busyWith: null }, null);
+      await change(id, { state: 'passed', reason: said === NOTHING_CHANGED ? said : testChanges.size ? TEST_CHANGE_ACCEPTED : null, busyWith: null }, null);
       if (await this.pausedAfterPass(queue, run)) return;
       applyPace();
     }
@@ -581,6 +607,8 @@ export class DesktopTaskQueue {
       // A queue never moves to another provider by itself.
       apiFallback: false,
       taskScope: { allowedFiles: task.allowedFiles, checkCommand: task.checkCommand },
+      // A queue's task has no tab of its own to answer in, so a changed test goes to the review.
+      deferTestReview: true,
     }), ownerWindowId,
     // No tab of its own: the screen that started the queue shows progress, and each task can be opened from there.
     { opened: true });
@@ -629,7 +657,7 @@ export class DesktopTaskQueue {
   }
 
   /** The second opinion on a task that passed its check. Null when none is asked for. */
-  private async reviewed(queue: TaskQueue, task: TaskQueueTask, changes: TaskWork['changes'], output: string, ownerWindowId: number, run: LiveRun): Promise<{ review: TaskReview; costUsd: number | null } | null> {
+  private async reviewed(queue: TaskQueue, task: TaskQueueTask, changes: TaskWork['changes'], output: string, ownerWindowId: number, run: LiveRun, notes: string[]): Promise<{ review: TaskReview; costUsd: number | null } | null> {
     const reviewer = queue.settings.reviewer;
     if (!reviewer || !this.ports.review) return null;
     // Only a paid reviewer is held to the limit; one on your own hardware costs nothing.
@@ -642,7 +670,7 @@ export class DesktopTaskQueue {
     try {
       const skipped = new Promise<null>((resolve) => { run.skipReview = () => resolve(null); });
       const reviewing = this.ports.review({
-        projectId: queue.projectId, ownerWindowId, task, changes, check: { command: task.checkCommand, passed: true, output },
+        projectId: queue.projectId, ownerWindowId, task, changes, check: { command: task.checkCommand, passed: true, output }, notes,
         onConversation: (id) => { run.conversationId = id; },
       }, reviewer, budget);
       // The one not waited for may still fail later, which then concerns nobody.

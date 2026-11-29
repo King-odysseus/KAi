@@ -83,6 +83,8 @@ export const autoStartInputSchema = z
      */
     checkCommand: z.string().trim().max(1_000).default(''),
     taskScope: taskScopeSchema.optional(),
+    /** Whoever started the run judges its test changes from the status, so a finish does not wait for a person. */
+    deferTestReview: z.boolean().optional(),
     /** Parks for the person after this many turns; zero means no limit, which is the default. */
     maxTurns: z.number().int().min(0).max(500).default(0),
     /** Stops once the run's estimated spend passes this many USD; zero means no limit. */
@@ -170,6 +172,8 @@ export const autoStatusSchema = z
     startedAt: z.string().nullable(),
     updatedAt: z.string().min(1),
     log: z.array(autoLogEntrySchema).max(60),
+    /** With `deferTestReview`: test changes that removed, changed or skipped a check. */
+    testChanges: z.array(z.string().max(600)).max(20).optional(),
   })
   .strict();
 export type AutoStatus = z.infer<typeof autoStatusSchema>;

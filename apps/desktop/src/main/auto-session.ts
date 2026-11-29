@@ -719,6 +719,10 @@ export class DesktopAutoSession {
     const found = [...active.weakened].join(' ');
     for (const note of active.weakened) active.accepted.add(note);
     active.weakened.clear();
+    if (input.deferTestReview) {
+      this.record(conversationId, owner, 'warn', `A test change is left for the review to judge: ${found.slice(0, 380)}`);
+      return true;
+    }
     await this.pauseForHuman(conversationId, active, null,
       `Not called done yet: a test was weakened during this run. ${found.slice(0, 380)} Press Resume to accept it, or say what to put back.`);
     return !active.pendingAnswer && !active.controller.signal.aborted;
@@ -877,7 +881,13 @@ export class DesktopAutoSession {
         thrown = error;
       }
       if (result?.costUsd) this.state(conversationId).costUsd += result.costUsd;
-      for (const note of weakenedNotes(result, startedAt)) if (!active.accepted.has(note)) active.weakened.add(note);
+      for (const note of weakenedNotes(result, startedAt)) {
+        if (active.accepted.has(note)) continue;
+        active.weakened.add(note);
+        if (!input.deferTestReview) continue;
+        const state = this.state(conversationId);
+        state.testChanges = [...new Set([...state.testChanges ?? [], note.slice(0, 600)])].slice(-20);
+      }
 
       // A run the person cancelled is not a failure. Counting it as one fed the repeat detector, and the repeat
       // detector parks the session on a human — so stopping a run made Auto stop and wait to be resumed, which is the

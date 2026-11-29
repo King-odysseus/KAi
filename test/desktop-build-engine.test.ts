@@ -6,7 +6,8 @@ import type { AgentRunRequest, RoleRun, TaskQueue } from '@kai/contracts';
 import { BuildGuard, EDITS_BEFORE_HELP, EDITS_BEFORE_STUCK, SAME_FAILURES_BEFORE_HELP } from '../apps/desktop/src/main/build-guard';
 import { CheckProgress } from '../apps/desktop/src/main/check-progress';
 import { notifyRepeatDetected } from '../apps/desktop/src/main/repeat-watch';
-import { BRIEF_MARK, buildHelper } from '../apps/desktop/src/main/build-helper';
+import { reviewPrompt } from '../apps/desktop/src/main/build-review';
+import { BRIEF_MARK, buildHelper, workerPrompt } from '../apps/desktop/src/main/build-helper';
 import { DesktopTaskQueue, type TaskQueuePorts } from '../apps/desktop/src/main/task-queue';
 
 const worker: RoleRun = { agent: 'claude', execution: 'cli', route: 'direct', model: 'small' };
@@ -412,6 +413,72 @@ describe('the build rules', () => {
     expect(judge('alone', 'npm test')).toBe('allow');
     expect(guard.judge('alone', 'ask_user', {})?.decision).toBe('deny');
     expect(judge('elsewhere', 'git push')).toBeNull();
+  });
+});
+
+describe('what a task’s Worker is told', () => {
+  const brief = '# Due dates\n\nAn optional date.\n\n## Included\n\n- Parse --due in the command line\n\n## Not included\n\n- Saving between runs\n\n## How we will know it works\n\n- node src/cli.js prints the date';
+
+  it('cuts the brief to background, puts the task after it, and names the files it may change', () => {
+    const told = workerPrompt({ title: 'Store the date', instructions: `Add a due field.${BRIEF_MARK}${brief}`, allowedFiles: ['src/tasks.js', 'test/tasks.test.js'] });
+    expect(told).toContain('An optional date.');
+    expect(told).toContain('Saving between runs');
+    expect(told).not.toContain('Parse --due');
+    expect(told).not.toContain('node src/cli.js');
+    expect(told.indexOf('Add a due field.')).toBeGreaterThan(told.indexOf('Saving between runs'));
+    expect(told).toContain('only these files: src/tasks.js, test/tasks.test.js.');
+    expect(told).toContain('covers this task only');
+  });
+
+  it('leaves a task that came with no brief as it was written', () => {
+    expect(workerPrompt({ title: 'Tidy', instructions: 'Tidy up.', allowedFiles: ['a.ts'] })).toBe('Tidy up.');
+  });
+
+  it('tells the reviewer what KAI noticed', () => {
+    const evidence = { brief: 'b', task: { title: 't', instructions: 'i' }, diff: [], check: { command: 'npm test', passed: true, output: '' } };
+    expect(reviewPrompt({ ...evidence, notes: ['A test may have been weakened.'] })).toContain('- A test may have been weakened.');
+    expect(reviewPrompt(evidence)).not.toContain('What KAI noticed');
+  });
+});
+
+describe('a test that changed during a build', () => {
+  const directories: string[] = [];
+  afterEach(async () => { await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true, maxRetries: 5 }))); });
+  const changed = 'test/a.test.js: an expected value changed.';
+
+  async function build(settings: Partial<TaskQueue['settings']>, ports: Partial<TaskQueuePorts> = {}) {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'kai-engine-'));
+    directories.push(directory);
+    const auto = {
+      start: vi.fn(async (_input: unknown) => undefined),
+      isRunning: () => false,
+      status: () => ({ phase: 'finished', checkStatus: 'passing', message: 'Finished', waitDetail: null, costUsd: 0, testChanges: [changed] }),
+      stop: async () => null,
+    };
+    let conversations = 0;
+    const service = new DesktopTaskQueue(directory, { auto: auto as never, createConversation: async () => ({ id: `conv${++conversations}` }), pollMs: 2, ...ports });
+    await service.save(queue(settings));
+    await service.approve('q1', 1);
+    await vi.waitFor(async () => expect((await service.read('p1', 's1'))!.state).not.toBe('running'), { timeout: 10_000 });
+    return { done: (await service.read('p1', 's1'))!, auto, service };
+  }
+
+  it('is left to the reviewer, who is told about it, and passes when the reviewer accepts it', async () => {
+    const review = vi.fn(async (_work: { notes?: string[] }) => ({ verdict: 'pass' as const, summary: 'Asked for.', problems: [], model: 'big', costUsd: 0 }));
+    const { done, auto } = await build({ reviewer: cloud }, { review });
+    expect(auto.start.mock.calls[0]![0]).toMatchObject({ deferTestReview: true });
+    expect(review.mock.calls[0]![0].notes).toEqual([expect.stringContaining(changed)]);
+    expect(done.tasks[0]).toMatchObject({ state: 'passed', reason: 'A test was changed, and the review accepted it.' });
+  });
+
+  it('waits for the person to accept it when nobody else judged it, without stalling the build', async () => {
+    const alone = await build({});
+    expect(alone.done.state).toBe('parked');
+    expect(alone.done.tasks[0]).toMatchObject({ state: 'needs-look', reason: expect.stringContaining(changed) });
+    expect((await alone.service.accept('q1', 't1')).tasks[0]!.state).toBe('passed');
+
+    const unavailable = await build({ reviewer: cloud, unattended: true }, { review: async () => { throw new Error('offline'); }, checkpoint: async () => ({ ref: 'before', untracked: [], createdAt: 'now' }), changes: async () => [{ path: 'test/a.test.js', diff: '+x' }] });
+    expect(unavailable.done.tasks[0]!.state).toBe('needs-look');
   });
 });
 

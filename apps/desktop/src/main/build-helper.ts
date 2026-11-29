@@ -6,6 +6,28 @@ import type { TaskQueuePorts, TaskWork } from './task-queue';
 /** Stands between a task's own words and the agreed brief that is attached to them. */
 export const BRIEF_MARK = '\n\nThis is one task from the agreed brief below. Do only this task.\n\n';
 
+/** The brief's summary and what it leaves out. Its lists of everything to build and prove are for the reviewer. */
+function background(brief: string): string {
+  return brief.split(/\n(?=## )/).filter((part, index) => index === 0 || part.startsWith('## Not included')).join('\n').trim();
+}
+
+/**
+ * What the Worker is told for one task of a build. A smaller model acts on whatever it reads, so the brief is cut to
+ * background, the task comes after it, and the files it may change are said before it tries any other.
+ */
+export function workerPrompt(task: { title: string; instructions: string; allowedFiles: readonly string[] }): string {
+  const [own = '', brief] = task.instructions.split(BRIEF_MARK);
+  if (brief === undefined) return task.instructions;
+  return [
+    'Background only, so you know what the whole change is for. Other tasks build the other parts: do not build them.',
+    background(brief),
+    `YOUR TASK, and the only thing to do now: ${task.title}`,
+    own,
+    task.allowedFiles.length ? `You may change only these files: ${task.allowedFiles.join(', ')}. Every other file belongs to another task, and KAI stops a change to it.` : '',
+    'A plan, if you keep one, covers this task only. Mark a step done only after you have made that change.',
+  ].filter(Boolean).join('\n\n');
+}
+
 /** How many rounds of reading a reviewer or adviser gets before it must answer. */
 const READ_ROUNDS = 6;
 
@@ -25,6 +47,7 @@ function evidence(work: TaskWork): TaskEvidence {
     task: { title: work.task.title, instructions },
     diff: work.changes,
     check: work.check,
+    ...(work.notes?.length ? { notes: work.notes } : {}),
   };
 }
 

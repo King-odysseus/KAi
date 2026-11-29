@@ -3703,7 +3703,7 @@ async function executeToolCalls(
         title: guard.scoped
           ? 'The model wants to change a file outside this task’s list'
           : 'This task is about tests, and the model wants to change app code',
-        detail: `Allow changes to ${unagreed.join(', ')} for the rest of this run?\n\n${truncate(JSON.stringify(argumentsValue, null, 2), MAX_APPROVAL_DETAIL)}`,
+        detail: `Allow changes to ${unagreed.join(', ')}? Allowing lets this run keep changing ${unagreed.length > 1 ? 'them' : 'it'} without asking again.\n\n${truncate(JSON.stringify(argumentsValue, null, 2), MAX_APPROVAL_DETAIL)}`,
         risk: 'medium',
       };
       emit({
