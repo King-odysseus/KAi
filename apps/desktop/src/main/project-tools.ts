@@ -14,6 +14,9 @@ import { runTypeDiagnostics } from './type-diagnostics';
 import { WEB_TOOLS, WebToolRuntime, webFetchToolInputSchema, webSearchToolInputSchema, webToolDefinitionsFor } from './web-tools';
 import { outlineFile } from './repo-map';
 import { closestRegion, matchLines, parseNotice } from './edit-feedback';
+import { findDefinitions, findUsages } from './code-symbols';
+import { buildGuard } from './build-guard';
+import { pushBlockEnv } from './build-safety';
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_READ_LINES = 400;
@@ -101,6 +104,13 @@ const searchFilesInputSchema = z
     max_results: z.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
     regex: z.boolean().optional(),
     glob: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+const findSymbolInputSchema = z
+  .object({
+    name: z.string().min(1).max(200),
+    path: z.string().min(1).max(1_024).optional(),
   })
   .strict();
 
@@ -287,6 +297,34 @@ export const projectToolDefinitions = [
         max_results: { type: 'integer', minimum: 1, maximum: MAX_SEARCH_RESULTS },
       },
       required: ['query'],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: 'function',
+    name: 'find_definition',
+    description: 'Find where a function, class, type or variable is defined, by its exact name. Use this instead of searching text when you know the name.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The exact name, for example "createUser".' },
+        path: { type: 'string', description: 'Optional project-relative file or directory to look in.' },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: 'function',
+    name: 'find_usages',
+    description: 'Find every line that uses a name, across the project, large files included. Use this before changing something that other code depends on.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The exact name, for example "createUser".' },
+        path: { type: 'string', description: 'Optional project-relative file or directory to look in.' },
+      },
+      required: ['name'],
       additionalProperties: false,
     },
   },
@@ -596,7 +634,7 @@ export class DesktopProjectToolRuntime {
 
   policy(name: string, autonomy: AutonomyMode): ProjectToolPolicy {
     // `diagnostics` runs the project's TypeScript compiler without a shell and with --noEmit, so it only reads.
-    if (name === 'view_image' || name === 'read_file' || name === 'outline_file' || name === 'search_files' || name === 'list_files' || name === 'diagnostics') return { decision: 'allow' };
+    if (name === 'view_image' || name === 'read_file' || name === 'outline_file' || name === 'search_files' || name === 'find_definition' || name === 'find_usages' || name === 'list_files' || name === 'diagnostics') return { decision: 'allow' };
     // The plan is the model's own note about where the task has got to, and KAI reads it to decide whether a task
     // is finished — so it is allowed at every level, plan mode included. It writes `.kai/plan.json` and nothing
     // else: it cannot touch project source. Without this line it fell through to the deny below as an unknown tool,
@@ -695,6 +733,11 @@ export class DesktopProjectToolRuntime {
       if (name === 'read_file') return await this.readFile(readFileInputSchema.parse(rawInput));
       if (name === 'outline_file') return await this.outline(outlineInputSchema.parse(rawInput));
       if (name === 'search_files') return await this.searchFiles(searchFilesInputSchema.parse(rawInput));
+      if (name === 'find_definition' || name === 'find_usages') {
+        const input = findSymbolInputSchema.parse(rawInput);
+        const find = name === 'find_definition' ? findDefinitions : findUsages;
+        return { ok: true, output: await find(await this.projectRoot(), input.name, { path: input.path, signal }) };
+      }
       if (name === 'replace_in_file') return await this.replaceInFile(replaceInFileInputSchema.parse(rawInput));
       if (name === 'create_file') return await this.createFile(createFileInputSchema.parse(rawInput));
       if (name === 'list_files') return await this.listFiles(listFilesInputSchema.parse(rawInput));
@@ -1129,6 +1172,7 @@ export class DesktopProjectToolRuntime {
       windowsHide: true,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
+      ...this.buildEnvironment(),
     });
     const onAbort = (): void => {
       cancellationRequested = true;
@@ -1200,11 +1244,16 @@ export class DesktopProjectToolRuntime {
     }
   }
 
+  /** A build's commands run with pushing switched off, so that a script cannot do what the command may not. */
+  private buildEnvironment(): { env?: NodeJS.ProcessEnv } {
+    return this.conversationId && buildGuard.rules(this.conversationId) ? { env: { ...process.env, ...pushBlockEnv() } } : {};
+  }
+
   private async startBackgroundServer(command: string, cwd: string): Promise<ProjectToolExecution> {
     return new Promise((resolve) => {
       const child = spawn(command, {
         cwd,
-        env: { ...process.env, BROWSER: 'none', FORCE_COLOR: '1' },
+        env: { ...process.env, BROWSER: 'none', FORCE_COLOR: '1', ...this.buildEnvironment().env },
         ...backgroundServerOptions(process.platform),
       });
       child.once('error', (error) => resolve(commandFailure(error.message, '', '', undefined)));

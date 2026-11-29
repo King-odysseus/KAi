@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseIpcInput, type AgentRunRequest, type EvalCase, type EvalResult } from '@kai/contracts';
 import { DesktopBenchmark } from '../apps/desktop/src/main/benchmark';
+import { HARD_BENCHMARK_TASKS } from '../apps/desktop/src/main/benchmark-hard-set';
 import { DesktopEvals, EvalStore } from '../apps/desktop/src/main/evals';
 import { runCheckCommand } from '../apps/desktop/src/main/verification';
 import { benchmarkScores } from '../apps/desktop/src/renderer/src/components/benchmark-score';
@@ -26,7 +27,7 @@ describe('the model benchmark', () => {
     const folder = path.join(await temporary(), 'starter');
     const requests: AgentRunRequest[] = [];
     const evals = new DesktopEvals(new EvalStore(await temporary()), {
-      project: async (id) => ({ id, name: 'KAI benchmark', path: folder }),
+      project: async (id) => ({ id, name: id === 'project_hard' ? 'KAI benchmark (harder)' : 'KAI benchmark', path: id === 'project_hard' ? path.join(path.dirname(folder), 'harder') : folder }),
       createConversation: async () => 'conv_eval',
       runAgent: async (request, cwd) => {
         requests.push(request);
@@ -39,7 +40,7 @@ describe('the model benchmark', () => {
       },
       ...extra,
     });
-    const benchmark = new DesktopBenchmark(folder, { evals, registerProject: async () => 'project_bench' });
+    const benchmark = new DesktopBenchmark(folder, { evals, registerProject: async (_directory, name) => name.includes('(harder)') ? 'project_hard' : 'project_bench' });
     await benchmark.setUp();
     return { folder, evals, benchmark, requests };
   }
@@ -53,6 +54,17 @@ describe('the model benchmark', () => {
     expect((await git('git', ['status', '--porcelain'], { cwd: folder })).stdout.trim()).toBe('');
     await benchmark.setUp();
     expect((await evals.overview('project_bench')).cases.map((item) => item.id)).toEqual(cases.map((item) => item.id));
+  });
+
+  it('sets up a separate harder project and protects every test file', async () => {
+    const { evals } = await setup(async () => undefined);
+    const cases = (await evals.overview('project_hard')).cases;
+    expect(cases).toHaveLength(10);
+    for (const item of HARD_BENCHMARK_TASKS) {
+      const saved = cases.find((candidate) => candidate.name === item.name)!;
+      expect(saved.check).toBe(item.check);
+      expect(saved.protect?.sort()).toEqual(Object.keys(item.files).filter((file) => file.endsWith('.test.js')).map((file) => `tasks/${item.slug}/${file}`).sort());
+    }
   });
 
   it('runs on the chosen provider, and cannot be passed by rewriting the check', async () => {

@@ -76,7 +76,10 @@ import { LearningBudgetGuard, LearningUsageStore } from './learning-usage';
 import { DesktopWorkflowRunner } from './workflow-runner';
 import { DesktopCrewRunner } from './crew-runner';
 import { CrewBlockerStore } from './crew-blockers';
-import { createProjectCheckpoint, diffFromCheckpoint, git as runGit, restoreCheckpoint, textDiffFileFromCheckpoint } from './checkpoints';
+import { createProjectCheckpoint, diffFromCheckpoint, git as runGit, restoreCheckpoint, restoreCheckpointFile, textDiffFileFromCheckpoint } from './checkpoints';
+import { buildGuard } from './build-guard';
+import { buildHelper } from './build-helper';
+import { headCommit, pushBlockEnv, startBuildBranch } from './build-safety';
 import { ruleBlock } from './crew-engine';
 import { DesktopCrewInterview } from './crew-interview';
 import { CrewRunStore } from './crew-store';
@@ -1722,7 +1725,8 @@ async function startApplication(): Promise<void> {
     restoreComposer: restoreComposerRecord,
     runCheck: async (projectId, command, signal) => {
       const projectPath = await projectRootFor(projectId);
-      const check = await runCheckCommand(projectPath, command, signal);
+      // A check never needs to push, so it cannot.
+      const check = await runCheckCommand(projectPath, command, signal, pushBlockEnv());
       await recordVerification(ipcContext!.verification, projectId, projectPath, check).catch(() => null);
       return { passed: check.exitCode === 0, exitCode: check.exitCode, output: check.output };
     },
@@ -1764,24 +1768,52 @@ async function startApplication(): Promise<void> {
     now: () => Date.now(),
   }, new AutoWindowStore(path.join(paths.root, 'auto-windows.json')), architect.coach);
   ipcContext.auto = auto;
+  /** A conversation for a Planner, reviewer or adviser call, kept out of the person's list. */
+  const createHiddenConversation = async (projectId: string, title: string): Promise<string> => {
+    const conversation = await createBlankConversation(projectId, title);
+    await conversations.save({ ...conversation, archived: true });
+    return conversation.id;
+  };
+  const projectFolder = async (projectId: string): Promise<string> => {
+    const project = (await projects.list()).find((candidate) => candidate.id === projectId);
+    if (!project) throw new Error('That project is no longer in KAI.');
+    return project.path;
+  };
+  const askReadOnly = (request: AgentRunRequest, ownerWindowId: number) => runConversationAgent(ipcContext!, request, ownerWindowId, { unattended: true });
   taskQueue = new DesktopTaskQueue(path.join(paths.root, 'task-queues'), {
     auto,
-    createConversation: (projectId, title) => createBlankConversation(projectId, title),
+    createConversation: (projectId, title, queueId) => createBlankConversation(projectId, title, { kind: 'build', queueId }),
+    guard: (conversationId, rules) => buildGuard.set(conversationId, rules),
+    check: async (projectId, command) => {
+      const check = await runCheckCommand(await projectFolder(projectId), command, undefined, pushBlockEnv());
+      return { passed: check.exitCode === 0, output: check.output };
+    },
+    checkpoint: async (projectId) => createProjectCheckpoint(await projectFolder(projectId)),
+    restore: async (projectId, checkpoint) => { await restoreCheckpoint(await projectFolder(projectId), checkpoint); },
+    restoreFiles: async (projectId, checkpoint, files) => {
+      const root = await projectFolder(projectId);
+      for (const file of files) await restoreCheckpointFile(root, checkpoint, file);
+    },
+    changes: async (projectId, checkpoint) => {
+      const root = await projectFolder(projectId);
+      // KAI's own notes in the project are not part of the task's work.
+      const changed = (await diffFromCheckpoint(root, checkpoint)).filter((change) => !change.path.startsWith('.kai/'));
+      return Promise.all(changed.map(async (change, index) => ({
+        path: change.path,
+        diff: index < 20 ? await textDiffFileFromCheckpoint(root, checkpoint, change.path, 8_000).catch(() => '') : '',
+      })));
+    },
+    startBranch: async (projectId, name) => startBuildBranch(await projectFolder(projectId), name),
+    currentBranch: async (projectId) => (await runGit(await projectFolder(projectId), ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '')).trim() || null,
+    head: async (projectId) => headCommit(await projectFolder(projectId)),
+    ...buildHelper({ createConversation: createHiddenConversation, ask: askReadOnly }),
   });
   ipcContext.taskQueue = taskQueue;
   ipcContext.buildWithMe = new DesktopBuildWithMe(path.join(paths.root, 'build-with-me'), {
     settings: () => settings.load(),
-    projectRoot: async (projectId) => {
-      const project = (await projects.list()).find((candidate) => candidate.id === projectId);
-      if (!project) throw new Error('That project is no longer in KAI.');
-      return project.path;
-    },
-    createConversation: async (projectId, title) => {
-      const conversation = await createBlankConversation(projectId, title);
-      await conversations.save({ ...conversation, archived: true });
-      return conversation.id;
-    },
-    ask: (request, ownerWindowId) => runConversationAgent(ipcContext!, request, ownerWindowId, { unattended: true }),
+    projectRoot: projectFolder,
+    createConversation: createHiddenConversation,
+    ask: askReadOnly,
     cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId); },
     setFullAccess: (conversationId, full) => fullAccessGrants.set(conversationId, full),
     queue: taskQueue,

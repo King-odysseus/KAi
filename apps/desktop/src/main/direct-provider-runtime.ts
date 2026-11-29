@@ -59,6 +59,7 @@ import { cacheSavingsUsd, estimateCostUsd } from './usage-budget';
 import { WebToolRuntime } from './web-tools';
 import { applyPermissionRules } from './permission-rules';
 import { deferExternalTools } from './deferred-tools';
+import { buildGuard } from './build-guard';
 import type { ToolHookRunner } from './automation';
 import { RateLimitError, RequestPacer } from './rate-limit';
 import { DEFAULT_MAX_RUN_COST_USD, maxRunCostFromEnvironment, REPEAT_STOP_MESSAGE, REPEAT_WARNING, type RunGuard } from './run-guard';
@@ -108,6 +109,8 @@ const SUBAGENT_WRITER_TOOLS: ReadonlySet<string> = new Set([
   'read_file',
   'outline_file',
   'search_files',
+  'find_definition',
+  'find_usages',
   'list_files',
   'diagnostics',
   'web_search',
@@ -184,6 +187,8 @@ const SUBAGENT_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'read_file',
   'outline_file',
   'search_files',
+  'find_definition',
+  'find_usages',
   'list_files',
   'diagnostics',
   'web_search',
@@ -650,6 +655,8 @@ export interface DirectApiApprovalRequest {
   options?: readonly string[];
   /** Whether a typed answer is also acceptable for an `options` question, not only one of the choices. */
   allowFreeText?: boolean;
+  /** Put to the person even when they gave the run full access. */
+  always?: boolean;
 }
 
 export interface DirectApiApprovalPort {
@@ -892,7 +899,7 @@ export class DesktopDirectProviderRuntime {
     // tokens are folded into the parent run's totals by the caller, which is where the parent's guard already is.
     const toolRuntime = new DesktopProjectToolRuntime(projectRoot);
     const readOnlyTools = projectToolDefinitions.filter(
-      (definition) => definition.name === 'view_image' || definition.name === 'read_file' || definition.name === 'outline_file' || definition.name === 'search_files' || definition.name === 'list_files',
+      (definition) => definition.name === 'view_image' || definition.name === 'read_file' || definition.name === 'outline_file' || definition.name === 'search_files' || definition.name === 'find_definition' || definition.name === 'find_usages' || definition.name === 'list_files',
     );
     const messages: AnthropicMessage[] = [{
       role: 'user',
@@ -1341,7 +1348,7 @@ export class DesktopDirectProviderRuntime {
     const cancelledDuringToolRuntime = checkCancelledEarly();
     if (cancelledDuringToolRuntime) return cancelledDuringToolRuntime;
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider)));
+    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit)));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
@@ -1634,7 +1641,7 @@ export class DesktopDirectProviderRuntime {
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider)));
+    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit)));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
@@ -2045,7 +2052,7 @@ export class DesktopDirectProviderRuntime {
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider)));
+    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit)));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
@@ -2335,7 +2342,7 @@ export class DesktopDirectProviderRuntime {
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider)));
+    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit)));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
@@ -3495,7 +3502,7 @@ async function executeToolCalls(
 ): Promise<unknown[]> {
   // Helper tasks are independent, so a round made only of them runs concurrently. Mixed rounds stay sequential:
   // a read or edit later in the same round may depend on what came before it.
-  if (!isLeadRun(request) && calls.length > 1 && calls.every((call) => call.name === 'task')) {
+  if (!isLeadRun(request) && !buildGuard.rules(request.conversationId) && calls.length > 1 && calls.every((call) => call.name === 'task')) {
     return executeTaskBatch(request, toolRuntime, calls, signal, emit, taskRun, formatOutput);
   }
   const results: unknown[] = [];
@@ -3519,6 +3526,15 @@ async function executeToolCalls(
       toolRuntime.guard.requestWrapUp();
       emit(toolCallEvent(request, name, 'failed', argumentsValue, { error, blocked: true }, callId));
       results.push(formatOutput(callId, { error }));
+      continue;
+    }
+    // What a build may never do is refused before anything else is considered, whatever access the run has.
+    const build = await buildGuard.judgeFiles(request.conversationId, name, argumentsValue, toolRuntime.rootPath)
+      ?? buildGuard.judge(request.conversationId, name, argumentsValue);
+    if (build?.decision === 'deny') {
+      toolRuntime.guard.noteToolOutcome(false);
+      emit(toolCallEvent(request, name, 'failed', argumentsValue, { error: build.reason, blocked: true, blockedBy: 'policy' }, callId));
+      results.push(formatOutput(callId, { error: build.reason }));
       continue;
     }
     emit(toolCallEvent(request, name, 'started', argumentsValue, undefined, callId));
@@ -3621,6 +3637,13 @@ async function executeToolCalls(
         risk: 'high',
       };
     }
+    // A build's own answer: something destructive is asked about even with full access, and ordinary commands in an
+    // unattended build do not wait for someone who is not there.
+    if (build?.decision === 'ask' && policy.decision !== 'deny') {
+      policy = { decision: 'ask', title: 'This could destroy something. Allow it once?', detail: build.reason, risk: 'high' };
+    } else if (build?.decision === 'allow' && policy.decision === 'ask') {
+      policy = { decision: 'allow' };
+    }
     if (policy.decision === 'deny') {
       // The access level refused this, which is the one refusal that means "the run could not work", as opposed to
       // "the person said no" or "the call failed". See RunGuard.walledOffByPolicy.
@@ -3665,6 +3688,14 @@ async function executeToolCalls(
       ? changeGuard(toolRuntime, request.taskText ?? request.prompt, taskFiles)
       : undefined;
     const unagreed = policy.decision === 'allow' ? guard?.unagreedChanges(name, argumentsValue) ?? [] : [];
+    if (guard && unagreed.length > 0 && buildGuard.rules(request.conversationId)?.unattended) {
+      // Nobody is there to widen the task, so the file list stands.
+      const reason = `Nobody is watching this build, so ${unagreed.join(', ')} cannot be added to the task. Work inside ${taskFiles.join(', ') || 'the files the task is about'}, or say why another file is needed and stop.`;
+      toolRuntime.guard.noteToolOutcome(false);
+      emit(toolCallEvent(request, name, 'failed', argumentsValue, { error: reason, blocked: true, blockedBy: 'policy' }, callId));
+      results.push(formatOutput(callId, { error: reason }));
+      continue;
+    }
     if (guard && unagreed.length > 0) {
       const question: DirectApiApprovalRequest = {
         requestId: `approval_${randomUUID()}`,
@@ -3707,6 +3738,7 @@ async function executeToolCalls(
         title: policy.title,
         detail: `${policy.detail}\n\n${truncate(JSON.stringify(argumentsValue, null, 2), MAX_APPROVAL_DETAIL)}`,
         risk: policy.risk,
+        ...(build?.decision === 'ask' ? { always: true } : {}),
       };
       emit({
         schemaVersion: 1,

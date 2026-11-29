@@ -52,6 +52,11 @@ function lineFor(event: ToolCallLike): string | undefined {
       const query = stringField(input, 'query');
       return query ? `Searched for "${query}"` : undefined;
     }
+    case 'find_definition':
+    case 'find_usages': {
+      const name = stringField(input, 'name');
+      return name ? `Looked up "${name}"` : undefined;
+    }
     case 'list_files':
       return 'Listed project files';
     case 'write_file':

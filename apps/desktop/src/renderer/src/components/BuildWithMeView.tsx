@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { buildChoice, defaultBuildMode, BUILD_STEPS, type AgentCapability, type AppSettings, type BuildAccess, type BuildMode, type BuildPace, type BuildTask, type BuildView, type IpcResponse, type RoleTarget } from '@kai/contracts';
-import { Cloud, Gauge, LoaderCircle, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
+import { Cloud, Gauge, LoaderCircle, RotateCcw, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
 import { unwrap } from '../types';
 import { confirmDialog } from './AppDialog';
+import { BuildApprovals, type BuildApprovalRequest } from './BuildApprovals';
 import { cloudChoices, cloudKey, type CloudChoice } from './build-with-me';
 import { BriefCard, ModePicker, MODE_NAMES, PACE_NAMES, QuestionsCard, QueueCard, TasksCard } from './BuildWithMeSteps';
 import { Composer, ComposerInput, ComposerPause, ComposerSend, ComposerStop, ComposerToolbar } from './ui/Composer';
@@ -18,10 +19,15 @@ const REFRESH_MS = 1_500;
  * "Build with me": one conversation from a sentence to a checked change. The work is held by the main process; this
  * screen shows it and passes on what the person decides.
  */
-export function BuildWithMeView({ project, settings, agentCapabilities, onOpenConversation, onReviewChanges }: {
+export function BuildWithMeView({ project, settings, agentCapabilities, approvals, onRespond, onTaskConversations, onOpenConversation, onReviewChanges }: {
   project: { id: string; name: string } | null;
   settings: AppSettings;
   agentCapabilities: AgentCapability[];
+  /** Everything any run is waiting on; the ones belonging to this build are answered here. */
+  approvals: BuildApprovalRequest[];
+  onRespond: (requestId: string, approved: boolean, answer?: string) => void;
+  /** Says which conversations this screen answers for, so they get no pop-up as well. */
+  onTaskConversations: (ids: string[]) => void;
   onOpenConversation: (id: string) => void;
   onReviewChanges: () => void;
 }): ReactNode {
@@ -31,6 +37,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, onOpenCo
   const [cloud, setCloud] = useState<RoleTarget | null>(null);
   const [pace, setPace] = useState<BuildPace>('between');
   const [access, setAccess] = useState<BuildAccess>('ask');
+  const [maxHelp, setMaxHelp] = useState('1');
   const [tasks, setTasks] = useState<BuildTask[]>([]);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -88,6 +95,14 @@ export function BuildWithMeView({ project, settings, agentCapabilities, onOpenCo
   useEffect(() => { setTasks(JSON.parse(proposed) as BuildTask[]); }, [proposed]);
   useEffect(() => { if (session) setPace(session.pace); }, [session?.id, session?.pace]);
   useEffect(() => { setAccess(session?.access ?? 'ask'); }, [session?.id, session?.access]);
+  useEffect(() => { setMaxHelp(String(session?.maxHelpUsd ?? 1)); }, [session?.id, session?.maxHelpUsd]);
+
+  const taskIds = (queue?.tasks ?? []).map((item) => item.conversationId).filter((id): id is string => Boolean(id)).join('\n');
+  useEffect(() => {
+    onTaskConversations(taskIds ? taskIds.split('\n') : []);
+    return () => onTaskConversations([]);
+  }, [taskIds, onTaskConversations]);
+  const waiting = approvals.filter((item) => taskIds.split('\n').includes(item.conversationId));
 
   // The run on screen now: the Planner's, or the task being built.
   const runningId = session?.planning ?? (building ? queue?.tasks.find((task) => task.state === 'running')?.conversationId ?? null : null);
@@ -169,10 +184,13 @@ export function BuildWithMeView({ project, settings, agentCapabilities, onOpenCo
           cloud: chosenCloud,
           pace,
           access,
+          maxHelpUsd: Number(maxHelp),
         }))}>
           <ModePicker mode={chosenMode} cloud={chosenCloud} settings={settings} choices={choices} disabled={busy} onMode={setMode} onCloud={pickCloud} />
         </TasksCard>}
+        <BuildApprovals requests={waiting} onRespond={onRespond} />
         {queue && (step === 'build' || step === 'report') && <QueueCard queue={queue} report={step === 'report'} busy={busy}
+          onAction={(taskId, action, change) => void act(() => window.kaiDesktop.actOnBuildTask(project.id, taskId, action, change))}
           onContinue={(next) => void act(() => window.kaiDesktop.continueBuild(project.id, next))}
           onOpenConversation={onOpenConversation}
           onReviewChanges={onReviewChanges} />}
@@ -186,9 +204,10 @@ export function BuildWithMeView({ project, settings, agentCapabilities, onOpenCo
           leading={<>
             <OptionMenu ariaLabel="Who does the work" icon={<Cloud size={14} />} disabled={planning || building} value={chosenMode} onChange={setMode} options={(Object.keys(MODE_NAMES) as BuildMode[]).map((value) => ({ value, label: MODE_NAMES[value].name, description: MODE_NAMES[value].note }))} />
             {chosenMode !== 'own' && choices.length > 0 && <OptionMenu ariaLabel="Cloud model" icon={<Sparkles size={14} />} disabled={planning || building} value={cloudKey(chosenCloud)} onChange={pickCloud} options={choices.map((item) => ({ value: item.key, label: item.label }))} />}
+            {chosenMode !== 'own' && <OptionMenu ariaLabel="Most to spend on cloud help in a build" icon={<Wallet size={14} />} disabled={planning || building} value={maxHelp} onChange={setMaxHelp} options={['0.5', '1', '3', '10'].map((value) => ({ value, label: `Help up to $${Number(value)}`, description: 'The most cloud advice, review and takeover may cost in one build.' }))} />}
             <OptionMenu ariaLabel="Access" icon={<ShieldCheck size={14} />} disabled={planning} value={access} onChange={changeAccess} options={[
               { value: 'ask' as BuildAccess, label: 'Ask before commands', description: 'KAI asks before it runs anything on this computer.' },
-              { value: 'full' as BuildAccess, label: 'Full access', description: 'Runs commands without asking, including ones that delete or publish.' },
+              { value: 'full' as BuildAccess, label: 'Full access', description: 'Runs commands without asking. A build still never commits or publishes, and asks before destroying.' },
             ]} />
             <OptionMenu ariaLabel="How much on its own" icon={<Gauge size={14} />} disabled={planning} value={pace} onChange={changePace} options={(Object.keys(PACE_NAMES) as BuildPace[]).map((value) => ({ value, label: PACE_NAMES[value].name, description: PACE_NAMES[value].note }))} />
           </>}

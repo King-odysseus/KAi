@@ -598,6 +598,8 @@ export const conversationOriginSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('crew'), runId: z.string().min(1) }).strict(),
   // The Workspace Lead's independent chat, one saved thread for each project.
   z.object({ kind: z.literal('lead'), projectId: z.string().min(1) }).strict(),
+  // One task of a queued build. Its runs may never commit, push or deploy.
+  z.object({ kind: z.literal('build'), queueId: z.string().min(1) }).strict(),
 ]);
 
 export const conversationRecordV1Schema = z

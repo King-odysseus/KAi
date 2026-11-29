@@ -11,8 +11,8 @@ export class FullAccessGrants {
   }
 
   /** True when a permission request needs no asking. Questions put to the person are always put to them. */
-  answers(conversationId: string, request: { runQuestion?: unknown; options?: unknown }): boolean {
-    return this.granted.has(conversationId) && !request.runQuestion && !request.options;
+  answers(conversationId: string, request: { runQuestion?: unknown; options?: unknown; always?: boolean }): boolean {
+    return this.granted.has(conversationId) && !request.runQuestion && !request.options && !request.always;
   }
 }
 

@@ -1,0 +1,68 @@
+import type { AgentRunRequest, AgentRunResult, RoleRun, TaskReview } from '@kai/contracts';
+import { parseRescue, rescuePrompt } from './build-rescue';
+import { parseReview, reviewPrompt, type TaskEvidence } from './build-review';
+import type { TaskQueuePorts, TaskWork } from './task-queue';
+
+/** Stands between a task's own words and the agreed brief that is attached to them. */
+export const BRIEF_MARK = '\n\nThis is one task from the agreed brief below. Do only this task.\n\n';
+
+/** How many rounds of reading a reviewer or adviser gets before it must answer. */
+const READ_ROUNDS = 6;
+
+export interface BuildHelperPorts {
+  /** A conversation for one call, kept out of the person's list. */
+  createConversation(projectId: string, title: string): Promise<string>;
+  /** Read-only, and never waiting for an approval. */
+  ask(request: AgentRunRequest, ownerWindowId: number): Promise<Pick<AgentRunResult, 'status' | 'output' | 'error' | 'costUsd'>>;
+}
+
+const nameOf = (role: RoleRun): string => role.apiConnection?.model ?? role.model ?? role.agent;
+
+function evidence(work: TaskWork): TaskEvidence {
+  const [instructions = '', brief = ''] = work.task.instructions.split(BRIEF_MARK);
+  return {
+    brief: brief || '(No brief.)',
+    task: { title: work.task.title, instructions },
+    diff: work.changes,
+    check: work.check,
+  };
+}
+
+/** The second model of a build: reads a task's changes, or finds a way past a task that keeps failing. */
+export function buildHelper(ports: BuildHelperPorts): Required<Pick<TaskQueuePorts, 'review' | 'advise'>> {
+  /** One read-only call, with one chance to put an unreadable reply right. */
+  const consult = async <T>(work: TaskWork, role: RoleRun, budgetUsd: number, title: string, prompt: string, read: (output: string) => T): Promise<{ value: T; costUsd: number | null }> => {
+    const conversationId = await ports.createConversation(work.projectId, `${title}: ${work.task.title}`.slice(0, 64));
+    let spent: number | null = null;
+    const ask = async (text: string, toolRoundLimit: number): Promise<string> => {
+      const left = budgetUsd - (spent ?? 0);
+      const result = await ports.ask({
+        conversationId, prompt: text.slice(0, 20_000), ...role, autonomy: 'plan', freshSession: true, toolRoundLimit,
+        ...(left > 0 ? { maxCostUsd: Math.min(100, Math.max(0.01, left)) } : {}),
+      }, work.ownerWindowId);
+      if (result.costUsd !== undefined) spent = (spent ?? 0) + result.costUsd;
+      if (result.status !== 'completed' || !result.output.trim()) throw new Error(result.error || 'The model did not finish its reply.');
+      return result.output;
+    };
+    const first = await ask(prompt, READ_ROUNDS);
+    try {
+      return { value: read(first), costUsd: spent };
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      const second = await ask(`${prompt.slice(0, 15_000)}\n\nYour last reply could not be used (${why.slice(0, 300)}). Do not read anything more. Reply again with only the JSON object.\nLast reply:\n${first.slice(0, 3_000)}`, 1);
+      return { value: read(second), costUsd: spent };
+    }
+  };
+
+  return {
+    review: async (work, role, budgetUsd) => {
+      const { value, costUsd } = await consult(work, role, budgetUsd, 'Review', reviewPrompt(evidence(work)), parseReview);
+      return { ...value, model: nameOf(role), costUsd } satisfies TaskReview & { costUsd: number | null };
+    },
+    advise: async (work, role, budgetUsd) => {
+      const prompt = rescuePrompt({ ...evidence(work), failure: work.failure, problems: work.problems });
+      const { value, costUsd } = await consult(work, role, budgetUsd, 'Advice', prompt, parseRescue);
+      return { ...value, model: nameOf(role), costUsd };
+    },
+  };
+}

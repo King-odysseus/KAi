@@ -207,6 +207,7 @@ const bridge: KaiDesktopBridge = {
   setBuildPace: (projectId, pace, access) => ipcRenderer.invoke('build:pace', { projectId, pace, ...(access ? { access } : {}) }),
   stopBuild: (projectId) => ipcRenderer.invoke('build:stop', { projectId }),
   resetBuild: (projectId) => ipcRenderer.invoke('build:reset', { projectId }),
+  actOnBuildTask: (projectId, taskId, action, change) => ipcRenderer.invoke('build:task', { projectId, taskId, action, ...(change ? { change } : {}) }),
   onAutoChanged: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: import('@kai/contracts').AutoStatus): void => listener(payload);
     ipcRenderer.on('auto:changed', handler);

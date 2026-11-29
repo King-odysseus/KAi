@@ -56,16 +56,16 @@ import { Dropdown, DropdownItem } from 'flowbite-react';
 
 const themeLabel = (theme: ThemeMode): string => THEME_MODES.find((item) => item.id === theme)?.label ?? theme;
 
-export const navigation: Array<{ id: ViewId; label: string; group: 'Work' | 'Learn' | 'Project' | 'Brain' | 'Control'; icon: typeof Brain }> = [
+export const navigation: Array<{ id: ViewId; label: string; group: 'Work' | 'Advanced' | 'Learn' | 'Project' | 'Brain' | 'Control'; icon: typeof Brain }> = [
   { id: 'build', label: 'Build with me', group: 'Work', icon: Hammer },
   { id: 'workspace', label: 'Workspace', group: 'Work', icon: Layers3 },
   { id: 'studio', label: 'Project Studio', group: 'Work', icon: DraftingCompass },
   { id: 'graph', label: 'Project Graph', group: 'Work', icon: Network },
-  { id: 'workflows', label: 'Workflows', group: 'Work', icon: Workflow },
-  { id: 'crew', label: 'Crew', group: 'Work', icon: UsersRound },
   { id: 'review', label: 'Review', group: 'Work', icon: ScanSearch },
   { id: 'history', label: 'History', group: 'Work', icon: History },
   { id: 'tasks', label: 'Tasks', group: 'Work', icon: Kanban },
+  { id: 'crew', label: 'Crew', group: 'Advanced', icon: UsersRound },
+  { id: 'workflows', label: 'Workflows', group: 'Advanced', icon: Workflow },
   { id: 'code', label: 'Learn & Code', group: 'Learn', icon: Code2 },
   { id: 'commands', label: 'Terminal Commands', group: 'Learn', icon: SquareTerminal },
   { id: 'projects', label: 'Projects', group: 'Project', icon: FolderKanban },

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { buildApproveBriefInputSchema, buildApproveTasksInputSchema, buildContinueInputSchema, buildPaceInputSchema, type BuildPace, type BuildAccess, buildProjectInputSchema, buildSendInputSchema, type BuildApproveBriefInput, type BuildApproveTasksInput, type BuildSendInput, type BuildView } from './build-session';
+import { buildApproveBriefInputSchema, buildApproveTasksInputSchema, buildContinueInputSchema, buildPaceInputSchema, type BuildPace, type BuildAccess, type BuildTaskAction, type BuildTaskChange, buildTaskActionInputSchema, buildProjectInputSchema, buildSendInputSchema, type BuildApproveBriefInput, type BuildApproveTasksInput, type BuildSendInput, type BuildView } from './build-session';
 import { taskQueueApproveInputSchema, taskQueueReadInputSchema, taskQueueSaveInputSchema, taskQueueStopInputSchema, type TaskQueue } from './task-queue';
 import type { PlaywrightViewportStatus } from './playwright-viewport';
 import { leadEditInputSchema, leadEditDecisionSchema } from './lead-edits';
@@ -685,7 +685,7 @@ export const ipcChannels = [
   'auto:stop',
   'auto:status',
   'task-queue:read', 'task-queue:save', 'task-queue:approve', 'task-queue:stop',
-  'build:read', 'build:send', 'build:approve-brief', 'build:approve-tasks', 'build:continue', 'build:pace', 'build:stop', 'build:reset',
+  'build:read', 'build:send', 'build:approve-brief', 'build:approve-tasks', 'build:continue', 'build:pace', 'build:task', 'build:stop', 'build:reset',
   'auto:pause',
   'auto:resume',
   'architect:run',
@@ -1155,6 +1155,7 @@ export const ipcInputSchemas = {
   'build:approve-tasks': buildApproveTasksInputSchema,
   'build:continue': buildContinueInputSchema,
   'build:pace': buildPaceInputSchema,
+  'build:task': buildTaskActionInputSchema,
   'build:stop': buildProjectInputSchema,
   'build:reset': buildProjectInputSchema,
   'auto:pause': autoConversationInputSchema,
@@ -1839,6 +1840,8 @@ export interface KaiDesktopBridge {
   setBuildPace(projectId: string, pace: BuildPace, access?: BuildAccess): Promise<IpcResponse<BuildView>>;
   stopBuild(projectId: string): Promise<IpcResponse<BuildView>>;
   resetBuild(projectId: string): Promise<IpcResponse<BuildView>>;
+  /** Retry, skip or undo one task of a build. */
+  actOnBuildTask(projectId: string, taskId: string, action: BuildTaskAction, change?: BuildTaskChange): Promise<IpcResponse<BuildView>>;
   stopAuto(request: AutoConversationInput): Promise<IpcResponse<AutoStatus | null>>;
   autoStatus(request: AutoConversationInput): Promise<IpcResponse<AutoStatus | null>>;
   /** Stops Auto from starting another turn; the turn in flight is left alone. */
@@ -1920,7 +1923,7 @@ export interface KaiDesktopBridge {
   deleteEvalCase(projectId: string, caseId: string): Promise<IpcResponse<{ deleted: boolean }>>;
   runEval(request: EvalRunInput): Promise<IpcResponse<EvalResult>>;
   /** Creates or refreshes the starter benchmark project and its ten saved tasks. */
-  setupBenchmark(): Promise<IpcResponse<{ projectId: string }>>;
+  setupBenchmark(): Promise<IpcResponse<{ projectId: string; hardProjectId: string }>>;
   scorecards(): Promise<IpcResponse<AgentScorecard[]>>;
   stopWorkflow(workflowId: string): Promise<IpcResponse<WorkflowRun>>;
   resumeWorkflow(workflowId: string): Promise<IpcResponse<WorkflowRun>>;

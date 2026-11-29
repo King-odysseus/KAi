@@ -14,6 +14,8 @@ import type {
   PersistedEvent,
 } from '@kai/contracts';
 import { CLI_API_KEY_ENV, effortFitsAgent } from '@kai/contracts';
+import { buildGuard } from './build-guard';
+import { pushBlockEnv } from './build-safety';
 import { withRepeatNotice } from './repeat-watch';
 
 /** How long to keep reading a finished process's output before giving up on pipes a background process still holds. */
@@ -562,6 +564,9 @@ export class DesktopAgentRuntime {
       const cancelledDuringProxyLookup = checkCancelledEarly();
       if (cancelledDuringProxyLookup) return cancelledDuringProxyLookup;
     }
+
+    // A command-line agent cannot be stopped command by command, so pushing is switched off for all it starts.
+    if (buildGuard.rules(request.conversationId)) environment = { ...environment, ...pushBlockEnv(environment) };
 
     const proxyBaseUrl = request.route === 'proxy' && (request.agent === 'qwen' || request.agent === 'codex')
       ? environment.OPENAI_BASE_URL

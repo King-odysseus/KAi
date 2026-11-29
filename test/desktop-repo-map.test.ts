@@ -53,6 +53,18 @@ describe('repo map', () => {
     expect(map!.text).toContain('omitted');
   });
 
+  it('includes files up to 4 MB and names files skipped as minified', async () => {
+    await writeFile(path.join(root, 'src', 'large.ts'), `export const largeMarker = 1;\n${'// filler\n'.repeat(25_000)}`);
+    await writeFile(path.join(root, 'src', 'bundle.js'), `export const bundled = 1;${'x'.repeat(5_000)}\n`);
+    invalidateRepoMap(root);
+    const map = await buildRepoMap(root);
+    expect(map!.text).toContain('largeMarker');
+    expect(map!.text).not.toContain('bundled');
+    expect(map!.text).toContain('bundle.js');
+    expect(map!.truncated).toBe(true);
+    expect(map!.text.length).toBeLessThanOrEqual(32_000);
+  });
+
   it('returns null for a folder with no source files', async () => {
     const empty = await mkdtemp(path.join(tmpdir(), 'kai-map-empty-'));
     try {

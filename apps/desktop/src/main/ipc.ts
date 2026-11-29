@@ -98,7 +98,7 @@ import { buildProjectContext, namedPaths } from './context-builder';
 import { resolveApiConnection, withGatewayProfile } from './api-connection';
 import type { DesktopDirectProviderRuntime, DirectApiApprovalPort, DirectApiApprovalRequest } from './direct-provider-runtime';
 import { awaitsTheUser } from './direct-provider-runtime';
-import { applyExecutionRulesToRequest, buildExecutionRulesBriefing, compactRules, injectRulesIntoProjects, plainDashes, RULES_MARKER, shouldCarryRules, withAutopilotException, withCrewException, withCrewReadOnlyException } from './execution-rules';
+import { applyExecutionRulesToRequest, buildExecutionRulesBriefing, compactRules, injectRulesIntoProjects, plainDashes, RULES_MARKER, shouldCarryRules, withAutopilotException, withBuildException, withCrewException, withCrewReadOnlyException } from './execution-rules';
 import type { DesktopExecutionRules } from './execution-rules';
 import type { DesktopMcpRuntime } from './mcp-runtime';
 import type { Cognitive1Client } from './cognitive1-client';
@@ -167,6 +167,7 @@ import type { DesktopChangeReviewer } from './change-review';
 import type { DesktopBenchmark } from './benchmark';
 import { compactionTarget, type RunTarget } from './compaction-target';
 import { fullAccessGrants } from './full-access';
+import { buildGuard } from './build-guard';
 import type { DesktopEvals } from './evals';
 import { escalatedLevel, summarizeScores, type RunScoreStore } from './run-scores';
 import { makeAgentExperience, type AgentExperienceStore } from './experience-store';
@@ -964,6 +965,7 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'build:approve-tasks', async (input, request) => context.buildWithMe!.approveTasks(input, request.ownerWindowId));
   handle(context, 'build:continue', async ({ projectId, pace }, request) => context.buildWithMe!.continue(projectId, request.ownerWindowId, pace));
   handle(context, 'build:pace', async ({ projectId, pace, access }) => context.buildWithMe!.setPace(projectId, pace, access));
+  handle(context, 'build:task', async ({ projectId, taskId, action, change }, request) => context.buildWithMe!.taskAction(projectId, taskId, action, request.ownerWindowId, change));
   handle(context, 'build:stop', async ({ projectId }) => context.buildWithMe!.stop(projectId));
   handle(context, 'build:reset', async ({ projectId }) => context.buildWithMe!.reset(projectId));
   handle(context, 'architect:run', async (input, request) => context.architect.start(input, request.ownerWindowId));
@@ -1224,6 +1226,7 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     // None" for every project while the runs themselves did carry them, which looked exactly like rules being ignored.
     let rules = await context.executionRules.read().catch(() => '');
     if (rules && conversation?.origin?.kind === 'autopilot') rules = withAutopilotException(rules);
+    if (rules && conversation?.origin?.kind === 'build') rules = withBuildException(rules);
     return (await buildConversationContext(context, project.path, project.name, project.id, conversation, prompt, rules)).preview;
   });
   handle(context, 'preview:info', async ({ projectId }) => {
@@ -2181,6 +2184,11 @@ export async function runConversationAgent(
   // Autopilot promises to work on this machine only, so its runs are told, inside the rules, that the commit and push
   // step does not apply to them. Everything built from the rules below (the briefing and the project context) sees it.
   if (conversation.origin?.kind === 'autopilot') authoritativeRules = withAutopilotException(authoritativeRules);
+  if (conversation.origin?.kind === 'build') {
+    authoritativeRules = withBuildException(authoritativeRules);
+    // A follow-up typed into a task's conversation later, or after a restart, is held to the same rules.
+    if (!buildGuard.rules(conversation.id)) buildGuard.set(conversation.id, { unattended: false, checkCommand: '' });
+  }
   // A crew whose builders do not commit is told so inside the rules, which otherwise call commit and push mandatory.
   if (conversation.origin?.kind === 'crew') {
     const crewRun = await context.crew.get(conversation.origin.runId).catch(() => null);
@@ -2493,7 +2501,7 @@ ${BRAIN_TOOLS_GUIDANCE}`
     }),
   ].slice(0, 120);
   // Autopilot tells its own cards how to use helpers, so the composer's choice is not added to those runs.
-  const helpersNote = conversation.origin?.kind === 'autopilot' ? '' : `${helpersBriefing(request.helpers, executionMode)}\n\n`;
+  const helpersNote = conversation.origin?.kind === 'autopilot' || conversation.origin?.kind === 'build' ? '' : `${helpersBriefing(request.helpers, executionMode)}\n\n`;
   let effectivePrompt = `${workingMethodBriefing()}\n\n${responseStyleBriefing(request.responseStyle)}\n\n${helpersNote}${longRunningCommandBriefing()}\n\n${buildSkillPrompt(selectedSkills, request.prompt)}`;
   if (activeGoal) effectivePrompt = buildGoalPrompt(activeGoal, effectivePrompt);
   if (chipContext.text) effectivePrompt = `${chipContext.text}\n\n${effectivePrompt}`;

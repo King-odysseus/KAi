@@ -1,6 +1,7 @@
 # Build with me: the plan
 
-Written 2026-11-29. Status: agreed. B1 done (section 7). B2 built, waiting for its first real use.
+Written 2026-11-29. Status: B1 done, B2 in first real use, and S0, R1, T1, P1, B4 and part of U1 built the same day and
+covered by tests. None of those have been tried on real models yet. Section 6 says what each one does and what is left.
 
 ## 1. Goal
 
@@ -79,8 +80,8 @@ KAI is shared with people who have no capable hardware of their own, so cloud an
 | Replaying a task on any model | `evals.ts` |
 | Undo points | the per-run checkpoints |
 
-Not built yet: the single flow and its screen, the project brief, the three-way switch, cloud rescue, undo per task,
-overnight runs and the morning report.
+Not built yet: safety rules for builds, cloud rescue, review by a second model, undo per task, overnight runs and the
+morning report.
 
 ## 6. Steps
 
@@ -117,28 +118,104 @@ task, an access choice and a changeable pace on the screen, no jumping to Worksp
 and a read limit for the Planner. Seen and still open: a task's tests can be wrong, and its check can be one that passes
 before the task is done.
 
-### B3. Rescue and undo
+Further first-use findings (2026-11-29), which set the order below:
 
-Cloud rescue after two failed tries, with the spending limit and a visible notice. An undo point per task: keep on
-pass, return to it on failure. Committing stays your setting.
+- A task run **committed and pushed** to the project's main branch. The standing rules tell agents to commit and push,
+  builds did not override them, and full access removed the question. A project that deploys from that branch may have
+  published unreviewed work.
+- When the same check kept failing, KAI only asked to continue or finish. Cloud help never stepped in, although the
+  switch said "cloud help".
+- A model wrote a test that expected the wrong thing, and passed work that did not allow something the brief called
+  optional.
+- The code map leaves out files over 200 KB.
 
-Done when: a task the Worker cannot do is either finished by the rescue model or undone and explained.
+### Order of the work, and where it stands
 
-### B4. Unattended runs
+Built 2026-11-29. "Built" means in the code with automated tests, not yet proven on real work.
 
-Run the approved list overnight, set aside what fails and carry on with what does not depend on it, and write a morning
-report. Offered only for a model that meets the gate.
+**S0. Safety (built)**
 
-Done when: a list of five tasks runs unattended with nothing left broken.
+- A build never commits, pushes, deploys or publishes. Its runs are told so in the rules, and KAI refuses those commands
+  during a build whatever the access setting, in its own tools, its terminal and outside tools that publish.
+- Each build works on its own branch. The person merges. A project without Git, or in the middle of a merge, builds in
+  its working files and says so.
+- A command that destroys (deleting folders, wiping a database, ending programs) is asked about even with full access,
+  and refused when the build runs on its own.
+- If a commit appears during a task anyway, the build stops and says so.
+
+- Everything a build starts (its commands, its checks and a command-line agent) runs with Git pushing to other
+  computers switched off, which also covers a push made from inside a script.
+- Changing or deleting a file that no saved copy holds, such as an ignored settings file, is asked about, or refused
+  when nobody is there.
+- With nobody there, outside tools that change things are not used.
+
+Limits: KAI judges the command text. A script that deploys without Git, or a command that overwrites an ignored file,
+is not stopped. Commands typed into KAI's terminal sessions are judged by their text only. A command-line agent as the
+Worker cannot be stopped command by command. The report does not list commands that changed things outside the project.
+
+**R1. Cloud rescue (built)**
+
+| When | What happens |
+|---|---|
+| A task fails once (after Auto's own retries) | The cloud model reads the task, the changes and the failure, and gives the Worker a new approach |
+| It still fails | The cloud model takes over that task, within the spending limit |
+| That fails too | KAI explains, says what the cloud model thinks is wrong, and offers: try again with a changed check or note, skip it, or undo it |
+
+- The default limit for cloud help is $1 a build and can be changed on the screen. Every step in shows its cost.
+  Reviews may use up to half of it, so some is left for a task that gets stuck. A command-line agent that reports no
+  cost is not held back by the limit.
+- "Gateway only" never calls it.
+
+**T1. Trust (built)**
+
+- The code map includes files up to 4 MB, and every model has tools that find a definition and its uses.
+- A task whose check already passes before any work is marked, and the Planner is told next time.
+- A second model reviews the changes against the brief before a task counts as done. On "Gateway only" a fresh run of
+  the same model reviews, which is weaker. What it finds gets the Worker one more try. Work that passes its check but
+  still draws objections is kept and marked "Needs your look": accept it, have the problems fixed, or undo it.
+- Undo per task puts the files back, and takes later tasks built on it with it. A copy is kept first, and "Bring back"
+  restores the files that have not changed since. A project without Git keeps only its 20 newest copies, so an old task
+  may no longer be undoable there.
+- Approvals and questions appear inside Build with me.
+- A model on your own hardware is offered outside tools through search, through a gateway as well as a local server.
+
+Left: planning is guided to read less but has not been measured.
+
+**P1. Proof (partly built)**
+
+Ten harder tasks (several files, existing tests) are in the benchmark beside the starter set, and the unattended gate
+(8 of 10) is judged on them. Left: run them on own hardware and cloud, and add tasks taken from real projects.
+
+**B4. Unattended runs (built, untried)**
+
+"Run on your own" never waits for a person. It will not run when no copy of the project can be saved (a large project
+without Git), because nothing could be undone. A task that cannot pass is set aside and its changes are put back, with a
+copy kept. Tasks on the same files wait with it, the rest carries on, and a morning report says what happened. Try 3
+tasks watched, then 5 overnight, then one phase of a project.
+
+Done when: five tasks run unattended with nothing left broken, committed or published.
 
 What to expect overnight: a feature or one phase of a larger project, already agreed in the brief and split into tasks
 with real checks. Not a large project from an idea to finished product in one night: decisions only the owner can make,
-how screens look and feel, and anything without a check still need a person. A large project is a run of such nights,
-each reviewed in the morning.
+how screens look and feel, and anything without a check still need a person.
 
-### After a few weeks of use
+**U1. One way of working (partly built)**
 
-Remove the older screens that were not used.
+Crew and Workflows moved under "Advanced"; nothing is deleted. Left: Planner and Worker replacing the other role names,
+Guided Build's teaching features in the new screen, and removing screens that go unused.
+
+**Later**
+
+- Search over documents, decisions and past solutions (RAG).
+- Compare other models on own hardware with the benchmark before switching.
+- Training only if the harder tasks show a repeated weakness that tools and instructions do not fix. Approved tasks and
+  corrections can be kept, with permission, as examples; check first that the training tools support the model.
+
+### Enterprise work
+
+KAI helps by keeping each build on its own branch, running the full tests before "done", reviewing changes to sign-in
+and permissions for security, and leaving merges and releases to a person. It does not make a product enterprise grade
+by itself.
 
 ## 7. Benchmark results
 
@@ -157,5 +234,6 @@ projects (several files, the project's own tests) are to be added before unatten
 ## 8. Open decisions
 
 - Whether the brief is committed with the project or kept private to each person.
-- The default spending limit for rescue.
+- Whether KAI should offer to commit a finished build, after review, or leave all commits to the person.
+- Whether $1 is the right default limit for cloud help.
 - Which of Guided Build's teaching features move into the new screen first.

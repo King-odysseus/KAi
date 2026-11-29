@@ -6,7 +6,8 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 const MAX_FILES = 1_500;
-const MAX_FILE_BYTES = 200 * 1024;
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_AVERAGE_LINE_LENGTH = 1_000;
 const CACHE_TTL_MS = 60_000;
 // Keep enough of a large, multi-package project visible for planning. The map is an index rather than full source;
 // agents still use file search and reading tools to inspect the code behind these declarations.
@@ -124,10 +125,13 @@ async function computeRepoMap(root: string, maxCharacters: number): Promise<Repo
   if (sourceFiles.length === 0) return null;
 
   const outline: Array<{ file: string; symbols: string[] }> = [];
+  const skipped: string[] = [];
   let filesRead = 0;
   for (const file of sourceFiles.slice(0, MAX_FILES)) {
     filesRead += 1;
-    outline.push({ file, symbols: await readSymbols(root, file) });
+    const result = await readSymbols(root, file);
+    if (result.skipped) skipped.push(file);
+    outline.push({ file, symbols: result.symbols });
   }
 
   const overflow = sourceFiles.length > MAX_FILES;
@@ -139,12 +143,13 @@ async function computeRepoMap(root: string, maxCharacters: number): Promise<Repo
       const notes = [
         overflow ? `${sourceFiles.length - MAX_FILES} more source files were not scanned.` : '',
         omitted > 0 ? `${omitted} more files omitted to keep this short. Use list_files or search_files to find them.` : '',
+        skipped.length > 0 ? `Skipped files over 4 MB or with very long lines: ${skipped.slice(0, 10).join(', ')}${skipped.length > 10 ? `, and ${skipped.length - 10} more` : ''}.` : '',
       ].filter(Boolean);
       return {
         text: [...fitted.lines, ...notes.map((note) => `(${note})`)].join('\n'),
         files: filesRead,
         symbols: outline.reduce((sum, item) => sum + item.symbols.length, 0),
-        truncated: overflow || omitted > 0,
+        truncated: overflow || omitted > 0 || skipped.length > 0,
       };
     }
   }
@@ -168,14 +173,18 @@ function fit(lines: string[], maxCharacters: number): { fits: boolean; lines: st
   return { fits: true, lines: kept };
 }
 
-async function readSymbols(root: string, file: string): Promise<string[]> {
+async function readSymbols(root: string, file: string): Promise<{ symbols: string[]; skipped: boolean }> {
   try {
     const target = path.join(root, file);
     const stat = await fs.stat(target);
-    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return [];
-    return extractSymbols(file, await fs.readFile(target, 'utf8'));
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return { symbols: [], skipped: stat.size > MAX_FILE_BYTES };
+    const source = await fs.readFile(target, 'utf8');
+    const lines = source.split(/\r?\n/);
+    const averageLineLength = source.length / Math.max(1, lines.length);
+    if (averageLineLength > MAX_AVERAGE_LINE_LENGTH) return { symbols: [], skipped: true };
+    return { symbols: extractSymbols(file, source), skipped: false };
   } catch {
-    return [];
+    return { symbols: [], skipped: false };
   }
 }
 

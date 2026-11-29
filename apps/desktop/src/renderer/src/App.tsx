@@ -441,6 +441,8 @@ export function App(): ReactNode {
    */
   const runGeneration = useRef(new Map<string, number>());
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
+  // The conversations Build with me answers for on its own screen.
+  const [buildConversationIds, setBuildConversationIds] = useState<string[]>([]);
   const [agentNotice, setAgentNotice] = useState<string | null>(null);
   const [proxyContinuationAgent, setProxyContinuationAgent] = useState<AgentId | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -456,7 +458,8 @@ export function App(): ReactNode {
   const runningConversationIdsRef = useRef<string[]>([]);
   const shortcutsRef = useRef(bootstrap?.settings.shortcuts ?? {});
   const shortcutSheetOpenRef = useRef(false);
-  const globalPendingApprovals = pendingApprovals.filter((approval) => !conversations.some((conversation) => conversation.id === approval.conversationId && conversation.origin?.kind === 'lead'));
+  const globalPendingApprovals = pendingApprovals.filter((approval) => !conversations.some((conversation) => conversation.id === approval.conversationId && conversation.origin?.kind === 'lead')
+    && !(view === 'build' && buildConversationIds.includes(approval.conversationId)));
   const pendingApproval = globalPendingApprovals.find((approval) => approval.conversationId === activeConversationId && !approval.options)
     ?? globalPendingApprovals.find((approval) => !approval.options)
     ?? null;
@@ -3109,7 +3112,9 @@ export function App(): ReactNode {
           />
         );
       case 'build':
-        return <BuildWithMeView project={activeProject ?? null} settings={bootstrap.settings} agentCapabilities={agentCapabilities} onOpenConversation={(id) => void openConversation(id)} onReviewChanges={() => setView('git')} />;
+        return <BuildWithMeView project={activeProject ?? null} settings={bootstrap.settings} agentCapabilities={agentCapabilities}
+          approvals={pendingApprovals} onRespond={(requestId, approved, answer) => { void respondToApproval(approved, false, answer, requestId); }} onTaskConversations={setBuildConversationIds}
+          onOpenConversation={(id) => void openConversation(id)} onReviewChanges={() => setView('git')} />;
       case 'crew':
         return <CrewView goalRequest={crewGoalRequest} activeProject={activeProject} agentCapabilities={agentCapabilities} settings={bootstrap.settings} onOpenGit={() => setView('git')} onOpenPreview={() => setPreviewOpen(true)} onOpenConversation={(id) => void openConversation(id)} onRunCommand={(command) => { setTerminalCommand({ command, nonce: Date.now() }); setTerminalOpen(true); }} />;
       case 'history':

@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import { buildChoice, BUILD_MODES, type AppSettings, type BuildBrief, type BuildMode, type BuildPace, type BuildQuestion, type BuildTask, type RoleTarget, type TaskQueue } from '@kai/contracts';
 import { Textarea } from 'flowbite-react';
-import { Check, Circle, CircleAlert, ExternalLink, LoaderCircle, Trash2 } from 'lucide-react';
+import { CircleAlert, Eye, Trash2 } from 'lucide-react';
 import { answersText, briefOfDraft, cloudKey, draftOfBrief, type BriefDraft, type CloudChoice } from './build-with-me';
 import { Select } from './ui/Select';
 import { UiButton } from './UiButton';
 import { UiTextInput } from './UiTextInput';
+import { BuildTaskReport, confirmUndo, suspectOf, type OnBuildTask } from './BuildTaskReport';
 
 export const MODE_NAMES: Record<BuildMode, { name: string; note: string }> = {
   own: { name: 'Gateway only', note: 'Free and private. A failed task waits for you.' },
@@ -17,6 +18,7 @@ export const PACE_NAMES: Record<BuildPace, { name: string; note: string }> = {
   watch: { name: 'Watch me', note: 'You approve each edit, and each task before the next.' },
   between: { name: 'Ask between tasks', note: 'See each result before the next starts.' },
   through: { name: 'Work down the list', note: 'Goes on while tasks pass. It may still ask before commands.' },
+  overnight: { name: 'Run on your own', note: 'Never waits for you. A task that cannot pass is set aside.' },
 };
 
 export function QuestionsCard({ questions, busy, onAnswer }: { questions: BuildQuestion[]; busy: boolean; onAnswer: (text: string) => void }): ReactNode {
@@ -117,46 +119,91 @@ export function TasksCard({ tasks, pace, busy, blocked, onChange, onPace, onAppr
   </>;
 }
 
-function StateIcon({ state }: { state: TaskQueue['tasks'][number]['state'] }): ReactNode {
-  if (state === 'passed') return <Check size={16} className="bwm-passed" aria-label="Passed" />;
-  if (state === 'running') return <LoaderCircle size={16} className="spin" aria-label="Running" />;
-  if (state === 'parked') return <CircleAlert size={16} className="bwm-needs-you" aria-label="Needs you" />;
-  return <Circle size={16} aria-label="Waiting" />;
-}
-
 /** The build while it runs, and the report once nothing more will happen by itself. */
-export function QueueCard({ queue, report, busy, onContinue, onOpenConversation, onReviewChanges }: {
-  queue: TaskQueue; report: boolean; busy: boolean;
+export function QueueCard({ queue, report, busy, onAction, onContinue, onOpenConversation, onReviewChanges }: {
+  queue: TaskQueue; report: boolean; busy: boolean; onAction: OnBuildTask;
   onContinue: (pace?: BuildPace) => void; onOpenConversation: (id: string) => void; onReviewChanges: () => void;
 }): ReactNode {
-  const passed = queue.tasks.filter((task) => task.state === 'passed').length;
+  const count = (state: TaskQueue['tasks'][number]['state']): number => queue.tasks.filter((task) => task.state === state).length;
+  const passed = count('passed');
   const stuck = queue.tasks.find((task) => task.state === 'parked');
+  const toJudge = queue.tasks.filter((task) => task.state === 'needs-look');
+  const running = queue.state === 'running';
+  const limit = queue.settings.maxHelpUsd ?? 1;
+  const others = [
+    count('set-aside') ? `${count('set-aside')} set aside` : '',
+    count('skipped') ? `${count('skipped')} skipped` : '',
+    count('undone') ? `${count('undone')} undone` : '',
+    toJudge.length ? `${toJudge.length} ${toJudge.length === 1 ? 'needs' : 'need'} your look` : '',
+    stuck ? '1 needs you' : '',
+  ].filter(Boolean);
   const heading = report
-    ? stuck ? `${passed} of ${queue.tasks.length} passed. 1 needs you.` : `All ${queue.tasks.length} tasks passed.`
+    ? passed === queue.tasks.length ? `All ${passed} tasks passed.` : [`${passed} of ${queue.tasks.length} passed`, ...others].join(' · ')
     : queue.state === 'paused' ? `${passed} of ${queue.tasks.length} passed. Ready for the next one.` : `Building: ${passed} of ${queue.tasks.length} passed`;
   return <>
     <h2 className="bwm-heading">{heading}</h2>
-    {report && stuck && <section className="bwm-card bwm-attention" role="alert">
-      <strong><CircleAlert size={16} /> {stuck.title}</strong>
-      <p>{stuck.reason ?? 'The check did not pass.'}</p>
-      <div className="bwm-actions">
-        <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => onContinue()}>Try this task again</UiButton>
-        {stuck.conversationId && <UiButton type="button" className="secondary-button" onClick={() => onOpenConversation(stuck.conversationId!)}>See what happened</UiButton>}
-      </div>
+    {queue.branch && <p className="bwm-branch">Changes are on the branch <code>{queue.branch}</code>. A build commits nothing: review them, then commit and merge yourself.</p>}
+    {queue.branchNote && <p className="bwm-branch">No branch of its own: {queue.branchNote} Changes are in your working files.</p>}
+    {queue.settings.rescue && <p className="bwm-branch">Cloud help: ${(queue.helpUsd ?? 0).toFixed(2)} of ${limit.toFixed(2)} used, ${(queue.reviewUsd ?? 0).toFixed(2)} of it on reviews. Reviews may use up to half.</p>}
+    {report && stuck && <StuckTask key={stuck.id} task={stuck} busy={busy} onAction={onAction} onOpenConversation={onOpenConversation} />}
+    {!running && toJudge.map((task) => <JudgeTask key={task.id} task={task} busy={busy} onAction={onAction} onOpenConversation={onOpenConversation} />)}
+    {report && queue.settings.unattended && <section className="bwm-card bwm-morning-report" aria-label="Morning report">
+      <h2>Morning report</h2>
+      <p>{passed} passed. {count('set-aside') ? `${count('set-aside')} set aside for you:` : 'Nothing was set aside.'}</p>
+      {count('set-aside') > 0 && <ul>{queue.tasks.filter((task) => task.state === 'set-aside').map((task) => <li key={task.id}>{task.title}: {task.reason ?? 'The check did not pass.'}</li>)}</ul>}
+      {toJudge.length > 0 && <p>{toJudge.length} passed {toJudge.length === 1 ? 'its' : 'their'} check but the review objected. The changes are in your files for you to judge.</p>}
     </section>}
     <section className="bwm-card" aria-label="Task progress">
-      {queue.tasks.map((task, index) => <div className="bwm-row" key={task.id}>
-        <StateIcon state={task.state} />
-        <span>{index + 1}. {task.title}{task.state === 'running' && task.reason ? <small className="bwm-waiting">{task.reason}</small> : null}</span>
-        {task.conversationId && <UiButton type="button" className="link-button" onClick={() => onOpenConversation(task.conversationId!)}><ExternalLink size={13} /> {task.state === 'running' ? 'Watch it work' : 'Open'}</UiButton>}
-      </div>)}
+      {queue.tasks.map((task, index) => <BuildTaskReport key={task.id} task={task} index={index} running={running} busy={busy} onAction={onAction} onOpenConversation={onOpenConversation} />)}
     </section>
     <div className="bwm-actions">
       {queue.state === 'paused' && <>
         <UiButton type="button" className="primary-button" disabled={busy} onClick={() => onContinue()}>Continue to the next task</UiButton>
         <UiButton type="button" className="secondary-button" disabled={busy} title="Goes on while tasks pass. It may still ask before commands." onClick={() => onContinue('through')}>Continue without stopping</UiButton>
       </>}
-      {passed > 0 && <UiButton type="button" className={report ? 'primary-button' : 'secondary-button'} onClick={onReviewChanges}>Review the changes</UiButton>}
+      {report && !stuck && queue.tasks.some((task) => task.state === 'set-aside' || task.state === 'undone' || task.state === 'pending') && <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => onContinue()}>Try the unfinished tasks again</UiButton>}
+      {passed > 0 && <UiButton type="button" className={report && !stuck ? 'primary-button' : 'secondary-button'} onClick={onReviewChanges}>Review the changes</UiButton>}
     </div>
   </>;
+}
+
+/** A task whose check passes but whose review objects: the person decides. */
+function JudgeTask({ task, busy, onAction, onOpenConversation }: {
+  task: TaskQueue['tasks'][number]; busy: boolean; onAction: OnBuildTask; onOpenConversation: (id: string) => void;
+}): ReactNode {
+  return <section className="bwm-card bwm-judge" aria-label={`Needs your look: ${task.title}`}>
+    <strong><Eye size={16} /> {task.title}</strong>
+    <p>The check passes, but the review objects. The changes are kept.</p>
+    {Boolean(task.review?.problems.length) && <ul>{task.review!.problems.map((problem, at) => <li key={`${at}:${problem}`}>{problem}</li>)}</ul>}
+    <div className="bwm-actions">
+      <UiButton type="button" className="primary-button" disabled={busy} onClick={() => onAction(task.id, 'accept')}>Accept it</UiButton>
+      <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => onAction(task.id, 'retry')}>Fix these problems</UiButton>
+      {task.checkpoint && <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => { void confirmUndo(task.title).then((yes) => { if (yes) onAction(task.id, 'undo'); }); }}>Undo its changes</UiButton>}
+      {task.savedWork && <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => onAction(task.id, 'bring-back')}>Bring back the later try</UiButton>}
+      {task.conversationId && <UiButton type="button" className="link-button" onClick={() => onOpenConversation(task.conversationId!)}>See what happened</UiButton>}
+    </div>
+  </section>;
+}
+
+/** A task that could not pass: what happened, and every way forward. */
+function StuckTask({ task, busy, onAction, onOpenConversation }: {
+  task: TaskQueue['tasks'][number]; busy: boolean; onAction: OnBuildTask; onOpenConversation: (id: string) => void;
+}): ReactNode {
+  const [check, setCheck] = useState(task.checkCommand);
+  const [note, setNote] = useState('');
+  const suspect = suspectOf(task);
+  const change = { ...(check.trim() && check.trim() !== task.checkCommand ? { check: check.trim() } : {}), ...(note.trim() ? { note: note.trim() } : {}) };
+  return <section className="bwm-card bwm-attention" role="alert">
+    <strong><CircleAlert size={16} /> {task.title}</strong>
+    <p>{task.reason ?? 'The check did not pass.'}</p>
+    {suspect && <p>The cloud model thinks the problem is {suspect}.</p>}
+    <label className="bwm-field">Check command<UiTextInput value={check} onChange={(event) => setCheck(event.target.value)} /></label>
+    <label className="bwm-field">Anything to add to the task<Textarea rows={2} value={note} onChange={(event) => setNote(event.target.value)} /></label>
+    <div className="bwm-actions">
+      <UiButton type="button" className="primary-button" disabled={busy} onClick={() => onAction(task.id, 'retry', change)}>{Object.keys(change).length ? 'Try again with this change' : 'Try again'}</UiButton>
+      <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => onAction(task.id, 'skip')}>Skip it</UiButton>
+      {task.checkpoint && <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => { void confirmUndo(task.title).then((yes) => { if (yes) onAction(task.id, 'undo'); }); }}>Undo its changes</UiButton>}
+      {task.conversationId && <UiButton type="button" className="link-button" onClick={() => onOpenConversation(task.conversationId!)}>See what happened</UiButton>}
+    </div>
+  </section>;
 }

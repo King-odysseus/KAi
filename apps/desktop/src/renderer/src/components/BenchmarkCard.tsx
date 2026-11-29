@@ -11,7 +11,7 @@ import { UiTextInput } from './UiTextInput';
 
 type Runner = Pick<EvalRunInput, 'agent' | 'execution' | 'apiConnection'> & { key: string; label: string; model: string };
 
-const duration = (ms: number): string => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1_000))} s` : `${Math.round(ms / 60_000)} min`);
+const duration = (ms: number): string => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1_000))} sec` : `${Math.round(ms / 60_000)} min`);
 
 /** Everything that can be asked to do the benchmark: each ready API provider and each ready command-line agent. */
 async function runners(): Promise<Runner[]> {
@@ -46,6 +46,8 @@ export function BenchmarkCard(): ReactNode {
   const [chosen, setChosen] = useState('');
   const [model, setModel] = useState('');
   const [projectId, setProjectId] = useState<string | null>(null);
+  const [hardProjectId, setHardProjectId] = useState<string | null>(null);
+  const [setChoice, setSetChoice] = useState<'starter' | 'hard'>('starter');
   const [overview, setOverview] = useState<EvalOverview>({ cases: [], results: [] });
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -57,11 +59,21 @@ export function BenchmarkCard(): ReactNode {
   };
 
   const load = useCallback(async () => {
-    const { projectId: id } = unwrap(await window.kaiDesktop.setupBenchmark());
+    const setup = unwrap(await window.kaiDesktop.setupBenchmark());
+    const id = setup.projectId;
     setProjectId(id);
-    setOverview(unwrap(await window.kaiDesktop.listEvals(id)));
+    setHardProjectId(setup.hardProjectId ?? null);
+    setOverview(unwrap(await window.kaiDesktop.listEvals(setup.hardProjectId && setChoice === 'hard' ? setup.hardProjectId : id)));
     return id;
-  }, []);
+  }, [setChoice]);
+
+  async function chooseSet(choice: 'starter' | 'hard'): Promise<void> {
+    setSetChoice(choice);
+    const id = choice === 'hard' ? hardProjectId : projectId;
+    if (!id) return;
+    try { setOverview(unwrap(await window.kaiDesktop.listEvals(id))); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
+  }
 
   async function open(): Promise<void> {
     setError(null);
@@ -81,7 +93,7 @@ export function BenchmarkCard(): ReactNode {
     stopping.current = false;
     setError(null);
     try {
-      const id = projectId ?? await load();
+      const id = (setChoice === 'hard' ? hardProjectId : projectId) ?? await load();
       const cases = unwrap(await window.kaiDesktop.listEvals(id)).cases;
       for (const [index, testCase] of cases.entries()) {
         if (stopping.current) break;
@@ -106,7 +118,7 @@ export function BenchmarkCard(): ReactNode {
 
   useEffect(() => () => { stopping.current = true; }, []);
 
-  const scores = benchmarkScores(overview.cases, overview.results);
+  const scores = benchmarkScores(overview.cases, overview.results, setChoice === 'hard');
   const runner = choices.find((item) => item.key === chosen);
   return (
     <div className="automation-card">
@@ -116,6 +128,13 @@ export function BenchmarkCard(): ReactNode {
       </p>
       {error && <p className="settings-feedback error" role="alert">{error}</p>}
       {!projectId ? <UiButton type="button" className="secondary-button compact" onClick={() => void open()}>Set up the benchmark</UiButton> : <>
+        <div className="automation-row-actions">
+          <Select aria-label="Benchmark set" value={setChoice} disabled={progress !== null} onChange={(event) => void chooseSet(event.target.value as 'starter' | 'hard')}>
+            <option value="starter">Starter set (first check)</option>
+            {hardProjectId && <option value="hard">Harder set</option>}
+          </Select>
+          <span className="settings-note">Scores shown for the {setChoice === 'hard' ? 'harder set' : 'starter set (first check)'}</span>
+        </div>
         <div className="automation-row-actions">
           <Select aria-label="Run the benchmark on" value={chosen} disabled={progress !== null} onChange={(event) => pick(choices, event.target.value)}>
             {choices.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
@@ -128,8 +147,9 @@ export function BenchmarkCard(): ReactNode {
         {progress && <p className="settings-note" role="status">{progress}</p>}
         {choices.length === 0 && <p className="settings-note">No model is ready. Set up a provider or a command-line agent in Settings first.</p>}
         {scores.length > 0 && <table className="automation-table">
-          <thead><tr><th>Model</th><th>Passed</th><th>Time</th><th>Cost</th><th>Unattended</th></tr></thead>
+          <thead><tr><th>Set</th><th>Model</th><th>Passed</th><th>Time</th><th>Cost</th><th>Unattended</th></tr></thead>
           <tbody>{scores.map((score) => <tr key={score.label}>
+            <td>{setChoice === 'hard' ? 'Harder' : 'Starter (first check)'}</td>
             <td>{score.label}</td>
             <td>{score.passed} of {score.total}{score.tried < score.total ? ` (${score.tried} tried)` : ''}</td>
             <td>{duration(score.durationMs)}</td>

@@ -7,8 +7,11 @@ import type { TaskQueue } from './task-queue';
 export const BUILD_STEPS = ['describe', 'brief', 'tasks', 'build', 'report'] as const;
 export type BuildStep = (typeof BUILD_STEPS)[number];
 
-/** watch: approve each edit and each task. between: pause after each task. through: work down the whole list. */
-export const BUILD_PACES = ['watch', 'between', 'through'] as const;
+/**
+ * watch: approve each edit and each task. between: pause after each task. through: work down the whole list.
+ * overnight: nobody is watching; a task that cannot pass is set aside and the rest carries on.
+ */
+export const BUILD_PACES = ['watch', 'between', 'through', 'overnight'] as const;
 export type BuildPace = (typeof BUILD_PACES)[number];
 
 export const BUILD_ACCESS = ['ask', 'full'] as const;
@@ -64,6 +67,8 @@ export const buildSessionSchema = z.object({
   brief: buildBriefSchema.nullable(),
   tasks: z.array(buildTaskSchema).max(30),
   queueId: z.string().min(1).nullable(),
+  /** The most cloud help may cost in one build, in US dollars. */
+  maxHelpUsd: z.number().min(0).max(1_000).optional(),
   /** The conversation the Planner is working in right now, while it is. */
   planning: z.string().min(1).nullable(),
   error: z.string().max(2_000).nullable(),
@@ -95,7 +100,21 @@ export const buildApproveTasksInputSchema = z.object({
   cloud: roleTargetSchema.nullable(),
   pace: z.enum(BUILD_PACES),
   access: z.enum(BUILD_ACCESS).optional(),
+  maxHelpUsd: z.number().min(0).max(1_000).optional(),
 }).strict();
+/**
+ * retry: try a task again. skip: leave it and go on. undo: put its files back as they were before it.
+ * accept: take work the review objected to. bring-back: restore work that was put back.
+ */
+export const BUILD_TASK_ACTIONS = ['retry', 'skip', 'undo', 'accept', 'bring-back'] as const;
+export type BuildTaskAction = (typeof BUILD_TASK_ACTIONS)[number];
+/** What the person alters before a task is tried again: its check, or something to add to it. */
+export const buildTaskChangeSchema = z.object({
+  check: z.string().trim().min(1).max(1_000).optional(),
+  note: z.string().trim().min(1).max(2_000).optional(),
+}).strict();
+export type BuildTaskChange = z.infer<typeof buildTaskChangeSchema>;
+export const buildTaskActionInputSchema = z.object({ projectId, taskId: z.string().min(1), action: z.enum(BUILD_TASK_ACTIONS), change: buildTaskChangeSchema.optional() }).strict();
 export type BuildSendInput = z.infer<typeof buildSendInputSchema>;
 export type BuildApproveBriefInput = z.infer<typeof buildApproveBriefInputSchema>;
 export type BuildApproveTasksInput = z.infer<typeof buildApproveTasksInputSchema>;

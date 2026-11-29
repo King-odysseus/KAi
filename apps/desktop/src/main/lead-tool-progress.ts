@@ -19,7 +19,7 @@ export class LeadToolProgress {
   private repeats = 0;
 
   observe(name: string, input: unknown, output: unknown): { finish: boolean; notice?: string } {
-    if (!['read_file', 'outline_file', 'search_files', 'list_files'].includes(name)) return { finish: false };
+    if (!['read_file', 'outline_file', 'search_files', 'find_definition', 'find_usages', 'list_files'].includes(name)) return { finish: false };
     let repeated = false;
     const value = output && typeof output === 'object' ? output as Record<string, unknown> : null;
     if (name === 'read_file' && typeof value?.path === 'string' && typeof value.text === 'string' && value.text) {

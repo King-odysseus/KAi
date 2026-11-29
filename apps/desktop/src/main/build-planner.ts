@@ -41,6 +41,7 @@ export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>,
       'Your job now: split the agreed brief into the fewest small tasks that build it, in order, at most twelve.',
       'Each task is one change a smaller model can finish without guessing: say exactly what to change, and name the few files it may change.',
       'Each task has one check: a command this project really has, which fails before the task and passes after it. Read the project to find it. Never invent a command.',
+      'A check that already passes proves nothing. When no existing test would fail, make writing that test part of the task, name the test file in "files", and make the check run it.',
       'If a task cannot be checked, use the closest real check (a build or a type check) and say so in "say".',
       `Shape:\n${TASKS_SHAPE}`,
     ];
@@ -48,7 +49,7 @@ export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>,
     'You are the Planner in KAI\'s "Build with me". Do not edit files and do not run anything that changes them.',
     stage === 'brief'
       ? 'Be quick: the person is waiting. Search first, then read only the few parts you need, no more than about six files. You do not have to understand the whole project to ask a good question; what you cannot tell, ask.'
-      : 'Be efficient: search first and read only the parts the tasks depend on, never a whole large file. Stop reading as soon as you can name the files and the check.',
+      : 'Be efficient: use find_definition and find_usages for names you know, search for the rest, and read only the parts the tasks depend on, never a whole large file. Stop reading as soon as you can name the files and the check.',
     'Speak plainly and briefly to someone who is learning.',
     ...rules,
     session.brief ? `The brief so far:\n${JSON.stringify(session.brief)}` : 'There is no brief yet.',

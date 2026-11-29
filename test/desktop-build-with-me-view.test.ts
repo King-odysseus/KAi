@@ -14,7 +14,7 @@ const queue = (state: TaskQueue['state'], second: 'pending' | 'parked'): TaskQue
   settings: { agent: 'claude', execution: 'api', route: 'direct', autonomy: 'autoEdit' },
   tasks: ['passed', second].map((value, index) => ({ id: `t${index}`, title: `Task ${index + 1}`, instructions: 'i', allowedFiles: [], checkCommand: 'npm test', state: value as 'passed', reason: value === 'parked' ? 'The check still fails.' : null, conversationId: `c${index}` })),
 });
-const queueCard = (value: TaskQueue, report: boolean) => renderToStaticMarkup(createElement(QueueCard, { queue: value, report, busy: false, onContinue: nothing, onStop: nothing, onOpenConversation: nothing, onReviewChanges: nothing }));
+const queueCard = (value: TaskQueue, report: boolean) => renderToStaticMarkup(createElement(QueueCard, { queue: value, report, busy: false, onContinue: nothing, onAction: nothing, onOpenConversation: nothing, onReviewChanges: nothing }));
 
 describe('the Build with me screen', () => {
   it('cannot start a task that has no check', () => {
@@ -26,7 +26,9 @@ describe('the Build with me screen', () => {
   it('waits to be told between tasks, and says plainly what needs you', () => {
     expect(queueCard(queue('paused', 'pending'), false)).toContain('Continue to the next task');
     const report = queueCard(queue('parked', 'parked'), true);
-    expect(report).toContain('1 of 2 passed. 1 needs you.');
+    expect(report).toContain('1 of 2 passed · 1 needs you');
+    expect(report).toContain('Try again');
+    expect(report).toContain('Skip it');
     expect(report).toContain('The check still fails.');
   });
 

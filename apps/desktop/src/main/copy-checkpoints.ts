@@ -120,6 +120,8 @@ function lineDelta(before: Buffer, after: Buffer): { added: number; removed: num
 
 export async function diffAgainstCopy(cwd: string, ref: string): Promise<CopyChange[]> {
   const base = snapshotDirectory(ref);
+  // Old copies are cleared away. Compared with a missing one, every file would look new, and restoring would delete it.
+  if (!(await fs.stat(base).catch(() => null))?.isDirectory()) throw new Error('That saved copy of the project is no longer available.');
   const before = (await listFilesIn(base)) ?? [];
   const now = (await listFiles(cwd)) ?? [];
   const beforeSet = new Set(before);

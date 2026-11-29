@@ -77,6 +77,15 @@ describe('checkpoints for a folder that is not a Git repository', () => {
     await expect(restoreCheckpointFile(project, checkpoint, '../escape.txt')).rejects.toThrow(/escapes/);
   });
 
+  it('refuses to restore from a copy that has been cleared away, and deletes nothing', async () => {
+    const checkpoint = (await createProjectCheckpoint(project))!;
+    await fs.rm(path.join(store, checkpoint.ref.slice('copy:'.length)), { recursive: true, force: true });
+    await expect(restoreCheckpoint(project, checkpoint)).rejects.toThrow('no longer available');
+    await expect(restoreCheckpointFile(project, checkpoint, 'keep.txt')).rejects.toThrow('no longer available');
+    expect(await fs.readFile(path.join(project, 'keep.txt'), 'utf8')).toBe('keep\n');
+    expect(await fs.readFile(path.join(project, 'src', 'a.txt'), 'utf8')).toBe('one\ntwo\n');
+  });
+
   it('keeps only the most recent snapshots', async () => {
     for (let index = 0; index < 23; index += 1) await createProjectCheckpoint(project);
     expect((await fs.readdir(store)).length).toBe(20);

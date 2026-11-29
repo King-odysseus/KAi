@@ -14,11 +14,14 @@ import {
   type BuildAccess,
   type BuildRoles,
   type BuildSendInput,
+  type BuildTaskAction,
+  type BuildTaskChange,
   type BuildSession,
   type BuildView,
   type RoleTarget,
   type TaskQueue,
 } from '@kai/contracts';
+import { BRIEF_MARK } from './build-helper';
 import { briefMarkdown, parsePlannerReply, plannerPrompt, type PlannerReply, type PlannerStage } from './build-planner';
 import { replaceFile } from './replace-file';
 import type { DesktopTaskQueue } from './task-queue';
@@ -33,12 +36,14 @@ export interface BuildWithMePorts {
   cancel(conversationId: string): void;
   /** Gives or takes back full access for a task that is already running. */
   setFullAccess?(conversationId: string, full: boolean): void;
-  queue: Pick<DesktopTaskQueue, 'read' | 'save' | 'approve' | 'stop' | 'setPace'>;
+  queue: Pick<DesktopTaskQueue, 'read' | 'save' | 'approve' | 'stop' | 'setPace' | 'retry' | 'skip' | 'undo' | 'accept' | 'bringBack'>;
   now?(): string;
 }
 
 /** How many rounds of reading the Planner gets before it must answer with what it has. */
 const READ_ROUNDS: Record<PlannerStage, number> = { brief: 8, tasks: 18 };
+/** What cloud advice, review and takeover may cost in one build unless another amount is chosen. */
+const DEFAULT_HELP_USD = 1;
 const CLOSED = 'KAI closed while the Planner was working. Send your message again.';
 const BUSY = 'The Planner is still working. Wait for it, or stop it.';
 const BUILDING = 'The build is running. Stop it before changing the plan.';
@@ -84,7 +89,12 @@ export class DesktopBuildWithMe {
     if (view.queue?.state === 'running') throw new Error(BUILDING);
     const roles = await this.roles(input.mode, input.cloud);
     // After a build, the next message starts the next piece of work. The brief stays: it is the project's memory.
-    if (session.step === 'build' || session.step === 'report') session = { ...session, step: 'describe', tasks: [], questions: [], queueId: null };
+    if (session.step === 'build' || session.step === 'report') {
+      // The Planner is told which of the last build's checks could not show anything, so it does not write them again.
+      const weak = view.queue?.tasks.filter((task) => task.checkNote).map((task) => `“${task.title}” (${task.checkCommand})`) ?? [];
+      const messages = weak.length ? said(session.messages, 'kai', `These checks passed before any work was done, so they showed nothing: ${weak.join(', ')}.`, this.now()) : session.messages;
+      session = { ...session, messages, step: 'describe', tasks: [], questions: [], queueId: null };
+    }
     session = { ...session, mode: input.mode, cloud: input.cloud, error: null, messages: said(session.messages, 'you', input.text, this.now()) };
     return this.plan(session, session.step === 'tasks' ? 'tasks' : 'brief', roles, ownerWindowId);
   }
@@ -119,11 +129,17 @@ export class DesktopBuildWithMe {
       projectId: input.projectId,
       sourceConversationId: session.id,
       state: 'draft',
-      settings: { ...runWith(roles.worker), ...paceSettings(input.pace, input.access ?? session.access) },
+      settings: {
+        ...runWith(roles.worker),
+        ...paceSettings(input.pace, input.access ?? session.access),
+        ...helpSettings(input.mode, roles),
+        maxHelpUsd: input.maxHelpUsd ?? session.maxHelpUsd ?? DEFAULT_HELP_USD,
+        ownBranch: session.brief.title.slice(0, 200),
+      },
       tasks: input.tasks.map((task) => ({
         id: `task_${randomUUID()}`,
         title: task.title,
-        instructions: `${task.instructions}\n\nThis is one task from the agreed brief below. Do only this task.\n\n${brief}`.slice(0, 20_000),
+        instructions: `${task.instructions}${BRIEF_MARK}${brief}`.slice(0, 20_000),
         allowedFiles: task.files,
         checkCommand: task.check,
         state: 'pending' as const,
@@ -136,7 +152,7 @@ export class DesktopBuildWithMe {
     const saved = await this.ports.queue.save(queue);
     // If it cannot start (another queue is running in this project), the list stays here to be approved later.
     await this.ports.queue.approve(saved.id, ownerWindowId);
-    await this.write({ ...session, step: 'build', mode: input.mode, cloud: input.cloud, pace: input.pace, access: input.access ?? session.access, tasks: input.tasks, queueId: saved.id, error: null });
+    await this.write({ ...session, step: 'build', mode: input.mode, cloud: input.cloud, pace: input.pace, access: input.access ?? session.access, maxHelpUsd: input.maxHelpUsd ?? session.maxHelpUsd, tasks: input.tasks, queueId: saved.id, error: null });
     return this.read(input.projectId);
   }
 
@@ -147,6 +163,19 @@ export class DesktopBuildWithMe {
     if (pace) await this.ports.queue.setPace(session.queueId, paceSettings(pace, session.access));
     await this.ports.queue.approve(session.queueId, ownerWindowId);
     await this.write({ ...session, step: 'build', pace: pace ?? session.pace, error: null });
+    return this.read(projectId);
+  }
+
+  /** Tries a task again, leaves it out, takes it, puts its files back or brings them back. */
+  async taskAction(projectId: string, taskId: string, action: BuildTaskAction, ownerWindowId: number, change?: BuildTaskChange): Promise<BuildView> {
+    const { session } = await this.read(projectId);
+    if (!session?.queueId) throw new Error('There is no build here.');
+    if (action === 'retry') await this.ports.queue.retry(session.queueId, taskId, ownerWindowId, change);
+    else if (action === 'skip') await this.ports.queue.skip(session.queueId, taskId);
+    else if (action === 'undo') await this.ports.queue.undo(session.queueId, taskId);
+    else if (action === 'accept') await this.ports.queue.accept(session.queueId, taskId);
+    else await this.ports.queue.bringBack(session.queueId, taskId);
+    await this.write({ ...session, step: 'build', error: null });
     return this.read(projectId);
   }
 
@@ -275,10 +304,22 @@ export class DesktopBuildWithMe {
   }
 }
 
-const paceSettings = (pace: BuildPace, access: BuildAccess): { autonomy: 'ask' | 'autoEdit' | 'full'; pauseBetween: boolean } => ({
-  autonomy: access === 'full' ? 'full' : pace === 'watch' ? 'ask' : 'autoEdit',
-  pauseBetween: pace !== 'through',
+const paceSettings = (pace: BuildPace, access: BuildAccess): { autonomy: 'ask' | 'autoEdit' | 'full'; pauseBetween: boolean; unattended: boolean } => ({
+  // Overnight there is nobody to approve a command; the build rules still refuse what destroys or publishes.
+  autonomy: access === 'full' || pace === 'overnight' ? 'full' : pace === 'watch' ? 'ask' : 'autoEdit',
+  pauseBetween: pace === 'watch' || pace === 'between',
+  unattended: pace === 'overnight',
 });
+
+/**
+ * Who reads a task's changes and who steps in when it keeps failing. On your own hardware a fresh run of the same model
+ * reviews, and nothing ever goes to a paid service.
+ */
+function helpSettings(mode: BuildSendInput['mode'], roles: BuildRoles): Pick<TaskQueue['settings'], 'reviewer' | 'rescue'> {
+  if (mode === 'own') return { reviewer: runWith(roles.worker), rescue: null };
+  const cloud = roles.rescue ? runWith(roles.rescue) : null;
+  return { reviewer: cloud, rescue: cloud };
+}
 
 function said(messages: readonly BuildMessage[], role: BuildMessage['role'], text: string, createdAt: string): BuildMessage[] {
   return [...messages, { id: `msg_${randomUUID()}`, role, text: text.slice(0, 20_000), createdAt }].slice(-200);

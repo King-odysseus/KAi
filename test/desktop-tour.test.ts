@@ -17,6 +17,15 @@ describe('guided tour lessons', () => {
     expect(TOUR_LESSONS.map((lesson) => lesson.view).sort()).toEqual(screens);
   });
 
+  it('keeps Crew and Workflows under Advanced after the Work screens', () => {
+    const workEnd = navigation.findLastIndex((item) => item.group === 'Work');
+    const advanced = navigation.filter((item) => item.group === 'Advanced');
+    expect(advanced.map((item) => item.id)).toEqual(['crew', 'workflows']);
+    expect(navigation.findIndex((item) => item.group === 'Advanced')).toBe(workEnd + 1);
+    expect(lessonFor('crew')?.title).toBe('Crew');
+    expect(lessonFor('workflows')?.title).toBe('Workflows');
+  });
+
   it('gives every lesson a title, a summary and steps that each say something', () => {
     for (const lesson of TOUR_LESSONS) {
       expect(lesson.title.trim()).not.toBe('');

@@ -121,6 +121,20 @@ export const CREW_EXCEPTION = [
 ].join('\n');
 
 /**
+ * What a run building one task of a queued build is told. It lives in the rules for the same reason as the others: the
+ * rules call commit and push mandatory, and a task run once committed and pushed to a project's main branch.
+ */
+export const BUILD_EXCEPTION = [
+  '## Exception for build tasks',
+  '',
+  'This run builds one task of a plan the person approved. For this run the Commit & Push rules and the end-of-session commit and push step do not apply: never commit, push, tag, merge, rebase, deploy or publish, do not switch or create branches, and do not run a brain or memory sync script. Leave your changes in the working tree. KAI runs the task check, and the person reviews the changes and publishes them. Every other rule still applies.',
+].join('\n');
+
+export function withBuildException(markdown: string): string {
+  return `${markdown.trim()}\n\n${BUILD_EXCEPTION}\n`;
+}
+
+/**
  * What a read-only Crew role (the Lead, a planner, a reviewer) is told about the session tools in the standing rules.
  * The rules ask agents to open sessions and record plans through Cognitive1; a read-only run cannot get the approval
  * those calls need, so they only fail and clutter the answer. It lives in the rules for the same reason as the others.

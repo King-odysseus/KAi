@@ -21,7 +21,7 @@ export function resultLabel(result: Pick<EvalResult, 'execution' | 'provider' | 
 }
 
 /** One line per model, from its latest result on each task. The gate counts only when every task has been tried. */
-export function benchmarkScores(cases: readonly EvalCase[], results: readonly EvalResult[]): BenchmarkScore[] {
+export function benchmarkScores(cases: readonly EvalCase[], results: readonly EvalResult[], unattendedEligible = true): BenchmarkScore[] {
   const known = new Set(cases.map((item) => item.id));
   const latest = new Map<string, Map<string, EvalResult>>();
   for (const result of results) {
@@ -43,7 +43,7 @@ export function benchmarkScores(cases: readonly EvalCase[], results: readonly Ev
       total: cases.length,
       durationMs: rows.reduce((sum, row) => sum + row.durationMs, 0),
       costUsd: costs.length ? costs.reduce((sum, cost) => sum + cost, 0) : undefined,
-      meetsGate: cases.length > 0 && rows.length === cases.length && passed / cases.length >= GATE_PASS_RATE,
+      meetsGate: unattendedEligible && cases.length > 0 && rows.length === cases.length && passed / cases.length >= GATE_PASS_RATE,
     };
   }).sort((left, right) => right.passed - left.passed || left.durationMs - right.durationMs);
 }
