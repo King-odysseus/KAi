@@ -16,5 +16,8 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      # npm installs Playwright but not its browser, which the rendered screen test needs.
+      - name: Install the test browser
+        run: npx playwright install chromium --only-shell
       - name: Fast checks, then the full test tiers
         run: npm run test:closeout
