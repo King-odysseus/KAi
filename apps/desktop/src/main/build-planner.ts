@@ -45,12 +45,15 @@ export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>,
       `Shape:\n${TASKS_SHAPE}`,
     ];
   return [
-    'You are the Planner in KAI\'s "Build with me". Read the project to answer well. Do not edit files and do not run anything that changes them.',
+    'You are the Planner in KAI\'s "Build with me". Do not edit files and do not run anything that changes them.',
+    stage === 'brief'
+      ? 'Be quick: the person is waiting. Search first, then read only the few parts you need, no more than about six files. You do not have to understand the whole project to ask a good question; what you cannot tell, ask.'
+      : 'Be efficient: search first and read only the parts the tasks depend on, never a whole large file. Stop reading as soon as you can name the files and the check.',
     'Speak plainly and briefly to someone who is learning.',
     ...rules,
     session.brief ? `The brief so far:\n${JSON.stringify(session.brief)}` : 'There is no brief yet.',
     `The conversation so far:\n${history.join('\n\n')}`,
-    `Reply with only one JSON object between a line "${START}" and a line "${END}".`,
+    `Reply with only one JSON object between a line "${START}" and a line "${END}". Do that even if you are told to stop reading and sum up.`,
   ].join('\n\n').slice(0, 20_000);
 }
 

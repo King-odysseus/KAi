@@ -86,7 +86,8 @@ describe('Build with me', () => {
     await service.send({ projectId: 'p1', text: 'An owner page', mode: 'own-with-cloud', cloud }, 1);
     let view = await until((item) => item.session!.planning === null);
     expect(view.session).toMatchObject({ step: 'describe', questions: [{ text: 'Who can open it?' }], brief: null });
-    expect(asked[0]).toMatchObject({ autonomy: 'plan', execution: 'api', apiConnection: { provider: 'deepseek' } });
+    expect(asked[0]).toMatchObject({ autonomy: 'plan', execution: 'api', apiConnection: { provider: 'deepseek' }, toolRoundLimit: 8 });
+    expect(asked[0]!.prompt).toContain('no more than about six files');
 
     await service.send({ projectId: 'p1', text: 'Owners only', mode: 'own-with-cloud', cloud }, 1);
     view = await until((item) => item.session!.step === 'brief' && item.session!.planning === null);
@@ -105,8 +106,14 @@ describe('Build with me', () => {
     expect(String(worked[0]!.prompt)).toContain('One page for owners.');
     expect(worked[0]).not.toHaveProperty('pauseBetween');
 
-    await service.continue('p1', 1);
+    // Changed while paused: it goes down the rest of the list without stopping.
+    await service.continue('p1', 1, 'through');
     view = await until((item) => item.queue?.state === 'finished');
+    expect(view.session!.pace).toBe('through');
+    // Full access chosen on the screen is what later tasks run with.
+    await service.setPace('p1', 'through', 'full');
+    expect((await service.read('p1')).queue!.settings.autonomy).toBe('full');
+    expect(view.queue!.settings.pauseBetween).toBe(false);
     expect(view.session!.step).toBe('report');
     expect(worked).toHaveLength(2);
   });

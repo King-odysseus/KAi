@@ -28,7 +28,8 @@ const MAX_SEARCH_RESULTS = 50;
 const MAX_LIST_RESULTS = 500;
 const MAX_WRITE_TEXT = 400_000;
 const MAX_MULTI_EDITS = 40;
-const MAX_SEARCH_FILE_BYTES = 256 * 1024;
+/** Source files get large. A search that quietly skipped one told the model something did not exist when it did. */
+const MAX_SEARCH_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_EDIT_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_EDIT_TEXT = 100_000;
 const MAX_COMMAND_LENGTH = 20_000;
@@ -163,9 +164,19 @@ const createFileInputSchema = z
 
 const updatePlanInputSchema = z
   .object({
-    items: z.array(z.object({ text: z.string().trim().min(1).max(300), state: planItemStateSchema }).strict()).max(50),
+    items: z.array(z.object({ text: z.string().trim().min(1).max(300), state: z.preprocess(planStateWord, planItemStateSchema) }).strict()).max(50),
   })
   .strict();
+
+/** The other words models use for the three plan states, so a plan is not refused and sent again over one of them. */
+function planStateWord(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const word = value.trim().toLowerCase().replace(/[ _]+/g, '-');
+  if (['in-progress', 'inprogress', 'doing', 'current', 'started'].includes(word)) return 'active';
+  if (['completed', 'complete', 'finished'].includes(word)) return 'done';
+  if (['todo', 'to-do', 'not-started'].includes(word)) return 'pending';
+  return word;
+}
 
 const diagnosticsInputSchema = z.object({ path: z.string().trim().min(1).max(1_024).optional() }).strict();
 
@@ -852,10 +863,14 @@ export class DesktopProjectToolRuntime {
       : candidates;
     const matches: Array<{ path: string; line: number; text: string }> = [];
 
+    const skipped: string[] = [];
     for (const file of files) {
       if (matches.length >= maxResults) break;
       const fileStat = await fs.stat(file);
-      if (fileStat.size > MAX_SEARCH_FILE_BYTES) continue;
+      if (fileStat.size > MAX_SEARCH_FILE_BYTES) {
+        skipped.push(normalizeRelative(path.relative(root, file)));
+        continue;
+      }
       let content: string;
       try {
         content = await fs.readFile(file, 'utf8');
@@ -881,7 +896,7 @@ export class DesktopProjectToolRuntime {
         query: input.query,
         matches,
         truncated: walked.stopped || matches.length >= maxResults,
-        ...(walked.stopped ? { kaiNotice: `Only the first ${MAX_SEARCH_FILES} files were searched. Give a folder as path to search inside it.` } : {}),
+        ...searchNotice(walked.stopped, skipped),
       },
     };
   }
@@ -1463,4 +1478,13 @@ function silentCommandNote(command: string): string {
     ? ' git diff on its own shows only changes that are not committed. To see committed changes, name two commits, for example: git diff <older-commit> HEAD -- <file>.'
     : '';
   return `The command succeeded and printed nothing. That is its answer; running it again, or a slight variation, will print nothing too.${diff}`;
+}
+
+/** What a search did not look at, said with the result so that no matches is never mistaken for not there. */
+function searchNotice(stopped: boolean, skipped: readonly string[]): { kaiNotice?: string } {
+  const notes = [
+    stopped ? `Only the first ${MAX_SEARCH_FILES} files were searched. Give a folder as path to search inside it.` : '',
+    skipped.length ? `Too large to search, so not looked at: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ''}.` : '',
+  ].filter(Boolean);
+  return notes.length ? { kaiNotice: notes.join(' ') } : {};
 }

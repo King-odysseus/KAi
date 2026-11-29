@@ -88,6 +88,7 @@ import { DesktopAutopilot } from './autopilot';
 import { DesktopAutoSession } from './auto-session';
 import { DesktopTaskQueue } from './task-queue';
 import { DesktopBuildWithMe } from './build-with-me-service';
+import { fullAccessGrants } from './full-access';
 import { ArchitectCoach, ArchitectLoop, targetLabel } from './architect-loop';
 import { appendArchitectNote, type ArchitectNote } from './architect-notes';
 import { readStepNotes, tickStepInFile, writeStepFile } from './step-file';
@@ -1782,6 +1783,7 @@ async function startApplication(): Promise<void> {
     },
     ask: (request, ownerWindowId) => runConversationAgent(ipcContext!, request, ownerWindowId, { unattended: true }),
     cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId); },
+    setFullAccess: (conversationId, full) => fullAccessGrants.set(conversationId, full),
     queue: taskQueue,
   });
   ipcContext.architect = architect;

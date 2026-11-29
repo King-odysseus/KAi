@@ -166,6 +166,7 @@ import { runWithAutomation, type AutomationPorts } from './automation';
 import type { DesktopChangeReviewer } from './change-review';
 import type { DesktopBenchmark } from './benchmark';
 import { compactionTarget, type RunTarget } from './compaction-target';
+import { fullAccessGrants } from './full-access';
 import type { DesktopEvals } from './evals';
 import { escalatedLevel, summarizeScores, type RunScoreStore } from './run-scores';
 import { makeAgentExperience, type AgentExperienceStore } from './experience-store';
@@ -961,7 +962,8 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'build:send', async (input, request) => context.buildWithMe!.send(input, request.ownerWindowId));
   handle(context, 'build:approve-brief', async (input, request) => context.buildWithMe!.approveBrief(input, request.ownerWindowId));
   handle(context, 'build:approve-tasks', async (input, request) => context.buildWithMe!.approveTasks(input, request.ownerWindowId));
-  handle(context, 'build:continue', async ({ projectId }, request) => context.buildWithMe!.continue(projectId, request.ownerWindowId));
+  handle(context, 'build:continue', async ({ projectId, pace }, request) => context.buildWithMe!.continue(projectId, request.ownerWindowId, pace));
+  handle(context, 'build:pace', async ({ projectId, pace, access }) => context.buildWithMe!.setPace(projectId, pace, access));
   handle(context, 'build:stop', async ({ projectId }) => context.buildWithMe!.stop(projectId));
   handle(context, 'build:reset', async ({ projectId }) => context.buildWithMe!.reset(projectId));
   handle(context, 'architect:run', async (input, request) => context.architect.start(input, request.ownerWindowId));
@@ -1252,11 +1254,12 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'agents:resume', async ({ conversationId }) => context.runControl.resume(conversationId));
   handle(context, 'agents:sign-in', async ({ agent }) => context.agents.signIn(agent));
   handle(context, 'agents:install', async ({ agent }) => context.agents.install(agent));
-  handle(context, 'agents:approval-response', async ({ conversationId, requestId, approved, answer }, request) => {
+  handle(context, 'agents:approval-response', async ({ conversationId, requestId, approved, answer, fullAccess }, request) => {
     const pending = context.pendingApprovals.get(requestId);
     if (!pending || pending.conversationId !== conversationId) return false;
     if (pending.ownerWindowId !== null && pending.ownerWindowId !== request.ownerWindowId) return false;
     context.pendingApprovals.delete(requestId);
+    if (approved && fullAccess) fullAccessGrants.set(conversationId, true);
     pending.resolve({ approved, answer });
     return true;
   });
@@ -1778,6 +1781,7 @@ export async function runInteractiveAgent(
   request: AgentRunRequest,
   ownerWindowId: number | null,
 ): Promise<AgentRunResult> {
+  if (request.autonomy !== 'full') fullAccessGrants.set(request.conversationId, false);
   const conversation = await context.conversations.get(request.conversationId);
   if (!conversation) throw new NotFoundError('Conversation not found.');
   request = scopeConversationRequest(conversation, request);
@@ -2407,7 +2411,7 @@ export async function runConversationAgent(
     ...(approval.options ? { options: [...approval.options], ...(approval.allowFreeText ? { allowFreeText: true } : {}) } : {}),
   });
   const approvals: DirectApiApprovalPort = {
-    request: (approval) => options.unattended ? Promise.resolve(false) : new Promise<boolean>((resolve) => {
+    request: (approval) => options.unattended ? Promise.resolve(false) : fullAccessGrants.answers(conversation.id, approval) ? Promise.resolve(true) : new Promise<boolean>((resolve) => {
       context.pendingApprovals.set(approval.requestId, {
         conversationId: conversation.id,
         ownerWindowId,

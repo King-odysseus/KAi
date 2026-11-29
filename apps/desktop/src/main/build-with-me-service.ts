@@ -10,6 +10,8 @@ import {
   type BuildApproveBriefInput,
   type BuildApproveTasksInput,
   type BuildMessage,
+  type BuildPace,
+  type BuildAccess,
   type BuildRoles,
   type BuildSendInput,
   type BuildSession,
@@ -29,10 +31,14 @@ export interface BuildWithMePorts {
   /** Runs the Planner: read-only, and never waiting for an approval. */
   ask(request: AgentRunRequest, ownerWindowId: number): Promise<Pick<AgentRunResult, 'status' | 'output' | 'error'>>;
   cancel(conversationId: string): void;
-  queue: Pick<DesktopTaskQueue, 'read' | 'save' | 'approve' | 'stop'>;
+  /** Gives or takes back full access for a task that is already running. */
+  setFullAccess?(conversationId: string, full: boolean): void;
+  queue: Pick<DesktopTaskQueue, 'read' | 'save' | 'approve' | 'stop' | 'setPace'>;
   now?(): string;
 }
 
+/** How many rounds of reading the Planner gets before it must answer with what it has. */
+const READ_ROUNDS: Record<PlannerStage, number> = { brief: 8, tasks: 18 };
 const CLOSED = 'KAI closed while the Planner was working. Send your message again.';
 const BUSY = 'The Planner is still working. Wait for it, or stop it.';
 const BUILDING = 'The build is running. Stop it before changing the plan.';
@@ -113,7 +119,7 @@ export class DesktopBuildWithMe {
       projectId: input.projectId,
       sourceConversationId: session.id,
       state: 'draft',
-      settings: { ...runWith(roles.worker), autonomy: input.pace === 'watch' ? 'ask' : 'autoEdit', pauseBetween: input.pace !== 'through' },
+      settings: { ...runWith(roles.worker), ...paceSettings(input.pace, input.access ?? session.access) },
       tasks: input.tasks.map((task) => ({
         id: `task_${randomUUID()}`,
         title: task.title,
@@ -130,16 +136,30 @@ export class DesktopBuildWithMe {
     const saved = await this.ports.queue.save(queue);
     // If it cannot start (another queue is running in this project), the list stays here to be approved later.
     await this.ports.queue.approve(saved.id, ownerWindowId);
-    await this.write({ ...session, step: 'build', mode: input.mode, cloud: input.cloud, pace: input.pace, tasks: input.tasks, queueId: saved.id, error: null });
+    await this.write({ ...session, step: 'build', mode: input.mode, cloud: input.cloud, pace: input.pace, access: input.access ?? session.access, tasks: input.tasks, queueId: saved.id, error: null });
     return this.read(input.projectId);
   }
 
   /** Goes on after a pause, or tries again from the first task that has not passed. */
-  async continue(projectId: string, ownerWindowId: number): Promise<BuildView> {
+  async continue(projectId: string, ownerWindowId: number, pace?: BuildPace): Promise<BuildView> {
     const { session, queue } = await this.read(projectId);
     if (!session?.queueId || !queue) throw new Error('There is no build to continue.');
+    if (pace) await this.ports.queue.setPace(session.queueId, paceSettings(pace, session.access));
     await this.ports.queue.approve(session.queueId, ownerWindowId);
-    await this.write({ ...session, step: 'build', error: null });
+    await this.write({ ...session, step: 'build', pace: pace ?? session.pace, error: null });
+    return this.read(projectId);
+  }
+
+  async setPace(projectId: string, pace: BuildPace, access?: BuildAccess): Promise<BuildView> {
+    const { session, queue } = await this.read(projectId);
+    if (!session) return { session: null, queue: null };
+    const allowed = access ?? session.access;
+    if (session.queueId) await this.ports.queue.setPace(session.queueId, paceSettings(pace, allowed));
+    // The task running now started with the old access, so it is told as well.
+    const running = queue?.tasks.find((task) => task.state === 'running')?.conversationId;
+    if (access && running) this.ports.setFullAccess?.(running, access === 'full');
+    // Not while planning: the Planner's reply is written over the session it started with.
+    if (!session.planning) await this.write({ ...session, pace, access: allowed });
     return this.read(projectId);
   }
 
@@ -185,8 +205,8 @@ export class DesktopBuildWithMe {
   private async runPlanner(session: BuildSession, stage: PlannerStage, roles: BuildRoles, ownerWindowId: number): Promise<void> {
     const conversationId = session.planning!;
     const current = (): boolean => this.planning.get(session.projectId) === conversationId;
-    const ask = async (prompt: string): Promise<string> => {
-      const result = await this.ports.ask({ conversationId, prompt, ...runWith(roles.planner), autonomy: 'plan', freshSession: true }, ownerWindowId);
+    const ask = async (prompt: string, toolRoundLimit: number = READ_ROUNDS[stage]): Promise<string> => {
+      const result = await this.ports.ask({ conversationId, prompt, ...runWith(roles.planner), autonomy: 'plan', freshSession: true, toolRoundLimit }, ownerWindowId);
       if (result.status !== 'completed' || !result.output.trim()) throw new Error(result.error || 'The Planner did not finish its reply.');
       return result.output;
     };
@@ -200,7 +220,7 @@ export class DesktopBuildWithMe {
       } catch (error) {
         if (!current()) return;
         // One chance to put the reply right, with what was wrong with it.
-        reply = parsePlannerReply(await ask(`${prompt.slice(0, 14_000)}\n\nYour last reply could not be used (${messageOf(error).slice(0, 300)}). Reply again with only the JSON object.\nLast reply:\n${first.slice(0, 3_000)}`), stage);
+        reply = parsePlannerReply(await ask(`${prompt.slice(0, 14_000)}\n\nYour last reply could not be used (${messageOf(error).slice(0, 300)}). Do not read anything more. Reply again with only the JSON object.\nLast reply:\n${first.slice(0, 3_000)}`, 1), stage);
       }
       patch = stage === 'tasks'
         ? { step: 'tasks', tasks: reply.tasks, questions: [] }
@@ -223,7 +243,7 @@ export class DesktopBuildWithMe {
   }
 
   private fresh(projectId: string): BuildSession {
-    return { schemaVersion: 1, id: `buildsession_${randomUUID()}`, projectId, step: 'describe', mode: 'own', cloud: null, pace: 'between', messages: [], questions: [], brief: null, tasks: [], queueId: null, planning: null, error: null, updatedAt: this.now() };
+    return { schemaVersion: 1, id: `buildsession_${randomUUID()}`, projectId, step: 'describe', mode: 'own', cloud: null, pace: 'between', access: 'ask', messages: [], questions: [], brief: null, tasks: [], queueId: null, planning: null, error: null, updatedAt: this.now() };
   }
 
   private now(): string { return this.ports.now?.() ?? new Date().toISOString(); }
@@ -254,6 +274,11 @@ export class DesktopBuildWithMe {
     return saved;
   }
 }
+
+const paceSettings = (pace: BuildPace, access: BuildAccess): { autonomy: 'ask' | 'autoEdit' | 'full'; pauseBetween: boolean } => ({
+  autonomy: access === 'full' ? 'full' : pace === 'watch' ? 'ask' : 'autoEdit',
+  pauseBetween: pace !== 'through',
+});
 
 function said(messages: readonly BuildMessage[], role: BuildMessage['role'], text: string, createdAt: string): BuildMessage[] {
   return [...messages, { id: `msg_${randomUUID()}`, role, text: text.slice(0, 20_000), createdAt }].slice(-200);

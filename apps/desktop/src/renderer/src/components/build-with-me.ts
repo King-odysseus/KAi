@@ -13,15 +13,15 @@ export function cloudChoices(settings: AppSettings, credentialIds: readonly stri
   const inventory = buildLeadModelInventory({ settings, credentialIds, agents });
   const api = workspaceProviders(inventory.apiProviders, settings.directApi, null)
     .filter((item) => item.available)
-    .map((item): CloudChoice => ({
-      key: providerChoiceKey(item),
-      label: `${item.label}${item.defaultModel ? ` · ${item.defaultModel}` : ''}`,
-      target: { execution: 'api', api: { provider: item.provider, credentialId: item.credentialId, ...(item.baseUrl ? { baseUrl: item.baseUrl } : {}), ...(item.defaultModel ? { model: item.defaultModel } : {}) } },
-    }))
+    .flatMap((item): CloudChoice[] => [...new Set([item.defaultModel, ...item.models])].filter(Boolean).slice(0, 8).map((model) => ({
+      key: `${providerChoiceKey(item)}:${model}`,
+      label: `${item.label} · ${model}`,
+      target: { execution: 'api', api: { provider: item.provider, credentialId: item.credentialId, ...(item.baseUrl ? { baseUrl: item.baseUrl } : {}), model } },
+    })))
     .filter((choice) => !runsOnOwnHardware(choice.target, settings));
   // The provider in Settings comes first, because it is the one the person already works with.
   const preferred = `${settings.directApi.provider}:${settings.directApi.credentialId}`;
-  api.sort((left, right) => Number(right.key === preferred) - Number(left.key === preferred));
+  api.sort((left, right) => Number(right.key.startsWith(`${preferred}:`)) - Number(left.key.startsWith(`${preferred}:`)));
   const cli = inventory.cliAgents.filter((item) => item.available)
     .map((item): CloudChoice => ({ key: `cli:${item.agent}`, label: `${item.label} (command line)`, target: { execution: 'cli', agent: item.agent } }));
   return [...api, ...cli];
@@ -30,7 +30,7 @@ export function cloudChoices(settings: AppSettings, credentialIds: readonly stri
 export function cloudKey(target: RoleTarget | null): string {
   if (!target) return '';
   if (target.execution === 'cli') return `cli:${target.agent}`;
-  return target.api ? providerChoiceKey({ provider: target.api.provider, credentialId: target.api.credentialId }) : '';
+  return target.api ? `${providerChoiceKey({ provider: target.api.provider, credentialId: target.api.credentialId })}:${target.api.model ?? ''}` : '';
 }
 
 /** The answers as the message the Planner reads. Nothing is sent for a question left blank. */

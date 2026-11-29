@@ -1,8 +1,9 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { createDefaultSettings, runsOnOwnHardware, type TaskQueue } from '@kai/contracts';
-import { answersText, briefOfDraft, cloudChoices } from '../apps/desktop/src/renderer/src/components/build-with-me';
+import { createDefaultSettings, runsOnOwnHardware, type PersistedEvent, type TaskQueue } from '@kai/contracts';
+import { activityLine, elapsed } from '../apps/desktop/src/renderer/src/components/use-run-activity';
+import { answersText, briefOfDraft, cloudChoices, cloudKey } from '../apps/desktop/src/renderer/src/components/build-with-me';
 import { QueueCard, TasksCard } from '../apps/desktop/src/renderer/src/components/BuildWithMeSteps';
 
 const task = { title: 'Add the field', instructions: 'Add it.', files: [], check: '' };
@@ -39,5 +40,23 @@ describe('the Build with me screen', () => {
   it('sends only the questions that were answered, and tidies an edited brief', () => {
     expect(answersText([{ text: 'Who?', options: [] }, { text: 'Where?', options: [] }], { 1: ' Here ' })).toBe('Where?\nHere');
     expect(briefOfDraft({ title: ' T ', building: 'B', included: '- one\n\n* two', excluded: '', works: '' }).included).toEqual(['one', 'two']);
+  });
+});
+
+describe('what a run is doing', () => {
+  const event = (value: Record<string, unknown>) => value as unknown as PersistedEvent;
+
+  it('is said in a few words', () => {
+    expect(activityLine(event({ type: 'tool.call', status: 'started', name: 'read_file', input: { path: 'src/app.js' } }))).toBe('Reading src/app.js');
+    expect(activityLine(event({ type: 'tool.call', status: 'completed', name: 'read_file', input: {} }))).toBeNull();
+    expect(elapsed(125_000)).toBe('2 min 5 s');
+  });
+
+  it('offers each model a cloud provider has, so a quicker one can be picked', () => {
+    const settings = createDefaultSettings();
+    const choices = cloudChoices(settings, ['provider.deepseek'], []);
+    expect(new Set(choices.map((choice) => choice.key)).size).toBe(choices.length);
+    expect(choices.filter((choice) => choice.target.api?.provider === 'deepseek').length).toBeGreaterThan(1);
+    expect(cloudKey(choices[0]!.target)).toBe(choices[0]!.key);
   });
 });

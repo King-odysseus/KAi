@@ -13,7 +13,7 @@ export const MODE_NAMES: Record<BuildMode, { name: string; note: string }> = {
   cloud: { name: 'Cloud only', note: 'Paid. Works without a gateway.' },
 };
 
-const PACE_NAMES: Record<BuildPace, { name: string; note: string }> = {
+export const PACE_NAMES: Record<BuildPace, { name: string; note: string }> = {
   watch: { name: 'Watch me', note: 'You approve each edit, and each task before the next.' },
   between: { name: 'Ask between tasks', note: 'See each result before the next starts.' },
   through: { name: 'Work down the list', note: 'Goes on while tasks pass. It may still ask before commands.' },
@@ -110,7 +110,7 @@ export function TasksCard({ tasks, pace, busy, blocked, onChange, onPace, onAppr
         </label>)}
       </fieldset>
     </div>
-    <div className="bwm-actions">
+    <div className="bwm-actions bwm-approve">
       <UiButton type="button" className="primary-button" disabled={busy || unfinished > 0 || Boolean(blocked)} onClick={onApprove}>Approve and start</UiButton>
       <small>{blocked ?? (unfinished ? 'Every task needs a title, what to change and a check.' : 'Say what to change below to have the list redone.')}</small>
     </div>
@@ -125,9 +125,9 @@ function StateIcon({ state }: { state: TaskQueue['tasks'][number]['state'] }): R
 }
 
 /** The build while it runs, and the report once nothing more will happen by itself. */
-export function QueueCard({ queue, report, busy, onContinue, onStop, onOpenConversation, onReviewChanges }: {
+export function QueueCard({ queue, report, busy, onContinue, onOpenConversation, onReviewChanges }: {
   queue: TaskQueue; report: boolean; busy: boolean;
-  onContinue: () => void; onStop: () => void; onOpenConversation: (id: string) => void; onReviewChanges: () => void;
+  onContinue: (pace?: BuildPace) => void; onOpenConversation: (id: string) => void; onReviewChanges: () => void;
 }): ReactNode {
   const passed = queue.tasks.filter((task) => task.state === 'passed').length;
   const stuck = queue.tasks.find((task) => task.state === 'parked');
@@ -140,7 +140,7 @@ export function QueueCard({ queue, report, busy, onContinue, onStop, onOpenConve
       <strong><CircleAlert size={16} /> {stuck.title}</strong>
       <p>{stuck.reason ?? 'The check did not pass.'}</p>
       <div className="bwm-actions">
-        <UiButton type="button" className="secondary-button" disabled={busy} onClick={onContinue}>Try this task again</UiButton>
+        <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => onContinue()}>Try this task again</UiButton>
         {stuck.conversationId && <UiButton type="button" className="secondary-button" onClick={() => onOpenConversation(stuck.conversationId!)}>See what happened</UiButton>}
       </div>
     </section>}
@@ -152,8 +152,10 @@ export function QueueCard({ queue, report, busy, onContinue, onStop, onOpenConve
       </div>)}
     </section>
     <div className="bwm-actions">
-      {queue.state === 'paused' && <UiButton type="button" className="primary-button" disabled={busy} onClick={onContinue}>Continue to the next task</UiButton>}
-      {queue.state === 'running' && <UiButton type="button" className="secondary-button" disabled={busy} onClick={onStop}>Stop the build</UiButton>}
+      {queue.state === 'paused' && <>
+        <UiButton type="button" className="primary-button" disabled={busy} onClick={() => onContinue()}>Continue to the next task</UiButton>
+        <UiButton type="button" className="secondary-button" disabled={busy} title="Goes on while tasks pass. It may still ask before commands." onClick={() => onContinue('through')}>Continue without stopping</UiButton>
+      </>}
       {passed > 0 && <UiButton type="button" className={report ? 'primary-button' : 'secondary-button'} onClick={onReviewChanges}>Review the changes</UiButton>}
     </div>
   </>;

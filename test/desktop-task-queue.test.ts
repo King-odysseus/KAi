@@ -41,6 +41,8 @@ describe('desktop task queue', () => {
     expect(auto.start.mock.calls.map((call) => (call[0] as { conversationId: string }).conversationId)).toEqual(['conv1', 'conv2']);
     expect(auto.start.mock.calls[0]![0]).toMatchObject({ taskScope: { allowedFiles: ['src/a.ts'], checkCommand: 'npm test' }, apiFallback: false, maxHours: 12, maxRepeatedFailures: 3 });
     expect((await state()).tasks.map((item) => item.state)).toEqual(['passed', 'passed']);
+    // No tab is opened, so the person stays where they started the queue.
+    expect(auto.start.mock.calls[0]![2 as never]).toEqual({ opened: true });
   });
 
   it('parks without a passing check, then continues from that task and keeps the earlier pass', async () => {
@@ -94,6 +96,18 @@ describe('desktop task queue', () => {
     expect((await service.read('p1', 'lead9'))?.state).toBe('parked');
     await service.save(makeQueue('q3', [{ ...task('t1'), checkCommand: '' }], 'lead3'));
     await expect(service.approve('q3', 1)).rejects.toThrow('needs a check command');
+  });
+
+  it('takes a new pace while it is running', async () => {
+    const { service, auto, running, state } = await setup([passing, passing], { ...makeQueue('q1', [task('t1'), task('t2')]), settings: { ...settings, pauseBetween: true } });
+    const counted = auto.start.getMockImplementation()!;
+    auto.start.mockImplementationOnce(async (input: unknown, owner: number) => { await counted(input, owner); running.add((input as { conversationId: string }).conversationId); });
+    await service.approve('q1', 1);
+    await vi.waitFor(() => expect(running.size).toBe(1), { timeout: 10_000 });
+    await service.setPace('q1', { pauseBetween: false, autonomy: 'autoEdit' });
+    running.clear();
+    await vi.waitFor(async () => expect((await state()).state).toBe('finished'), { timeout: 10_000 });
+    expect((await state()).settings.pauseBetween).toBe(false);
   });
 
   it('rejects extra IPC fields', () => {

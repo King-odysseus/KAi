@@ -2256,13 +2256,14 @@ export function App(): ReactNode {
     if (useFullAccess) {
       setSelectedAutonomy('full');
       updateComposerSelection({ autonomy: 'full' });
-      setAgentNotice('Full access is selected for this conversation’s next run.');
+      setAgentNotice('Full access is on for this conversation, including the run in progress.');
     }
     const response = () => window.kaiDesktop.respondToApproval({
         conversationId: approval.conversationId,
         requestId: approval.requestId,
         approved,
         ...(answer ? { answer } : {}),
+        ...(useFullAccess ? { fullAccess: true } : {}),
       }).then(unwrap);
     if (conversations.some((conversation) => conversation.id === approval.conversationId && conversation.origin?.kind === 'lead')) {
       try { await response(); }

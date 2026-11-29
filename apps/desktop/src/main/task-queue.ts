@@ -18,7 +18,11 @@ interface LiveRun {
   projectId: string;
   conversationId: string | null;
   stopped: boolean;
+  /** A pace chosen while the loop is going; it applies from the next point the loop looks. */
+  pace?: Pace;
 }
+
+type Pace = Pick<TaskQueue['settings'], 'pauseBetween' | 'autonomy'>;
 
 const RESTARTED = 'KAI closed while this task was running. Approve the queue again to continue.';
 const STOPPED = 'Stopped by you.';
@@ -102,6 +106,19 @@ export class DesktopTaskQueue {
     return started;
   }
 
+  /** Changes how much the queue does on its own, whether or not it is running now. */
+  async setPace(queueId: string, pace: Pace): Promise<TaskQueue | null> {
+    const run = this.live.get(queueId);
+    // The loop owns a running queue's file, so it is told and writes the change itself.
+    if (run) run.pace = pace;
+    await this.writing;
+    const queue = await this.find(queueId);
+    if (!queue || run) return queue;
+    const next: TaskQueue = { ...queue, settings: { ...queue.settings, ...pace }, updatedAt: this.now() };
+    await this.write(next);
+    return next;
+  }
+
   async stop(queueId: string): Promise<TaskQueue | null> {
     const run = this.live.get(queueId);
     if (run) {
@@ -134,7 +151,8 @@ export class DesktopTaskQueue {
       run.conversationId = conversation.id;
       await change(task.id, { state: 'running', reason: null, conversationId: conversation.id });
       if (run.stopped) return;
-      const { pauseBetween, ...runSettings } = queue.settings;
+      if (run.pace) queue = { ...queue, settings: { ...queue.settings, ...run.pace } };
+      const { pauseBetween: _pause, ...runSettings } = queue.settings;
       await this.ports.auto.start(autoStartInputSchema.parse({
         ...runSettings,
         projectId: queue.projectId,
@@ -144,7 +162,9 @@ export class DesktopTaskQueue {
         // A queue never moves to another provider by itself.
         apiFallback: false,
         taskScope: { allowedFiles: task.allowedFiles, checkCommand: task.checkCommand },
-      }), ownerWindowId);
+      }), ownerWindowId,
+      // No tab of its own: the screen that started the queue shows progress, and each task can be opened from there.
+      { opened: true });
       // A stop that arrived while Auto was starting found nothing to stop, so it is passed on now.
       if (run.stopped) { await this.ports.auto.stop(conversation.id); return; }
 
@@ -167,7 +187,8 @@ export class DesktopTaskQueue {
         return;
       }
       await change(task.id, { state: 'passed', reason: null }, null);
-      if (pauseBetween && !run.stopped && queue.tasks.some((item) => item.state !== 'passed')) {
+      if (run.pace) queue = { ...queue, settings: { ...queue.settings, ...run.pace } };
+      if (queue.settings.pauseBetween && !run.stopped && queue.tasks.some((item) => item.state !== 'passed')) {
         await this.write({ ...queue, state: 'paused', currentTaskId: null, updatedAt: this.now() });
         return;
       }

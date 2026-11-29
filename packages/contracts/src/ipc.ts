@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { buildApproveBriefInputSchema, buildApproveTasksInputSchema, buildProjectInputSchema, buildSendInputSchema, type BuildApproveBriefInput, type BuildApproveTasksInput, type BuildSendInput, type BuildView } from './build-session';
+import { buildApproveBriefInputSchema, buildApproveTasksInputSchema, buildContinueInputSchema, buildPaceInputSchema, type BuildPace, type BuildAccess, buildProjectInputSchema, buildSendInputSchema, type BuildApproveBriefInput, type BuildApproveTasksInput, type BuildSendInput, type BuildView } from './build-session';
 import { taskQueueApproveInputSchema, taskQueueReadInputSchema, taskQueueSaveInputSchema, taskQueueStopInputSchema, type TaskQueue } from './task-queue';
 import type { PlaywrightViewportStatus } from './playwright-viewport';
 import { leadEditInputSchema, leadEditDecisionSchema } from './lead-edits';
@@ -685,7 +685,7 @@ export const ipcChannels = [
   'auto:stop',
   'auto:status',
   'task-queue:read', 'task-queue:save', 'task-queue:approve', 'task-queue:stop',
-  'build:read', 'build:send', 'build:approve-brief', 'build:approve-tasks', 'build:continue', 'build:stop', 'build:reset',
+  'build:read', 'build:send', 'build:approve-brief', 'build:approve-tasks', 'build:continue', 'build:pace', 'build:stop', 'build:reset',
   'auto:pause',
   'auto:resume',
   'architect:run',
@@ -1153,7 +1153,8 @@ export const ipcInputSchemas = {
   'build:send': buildSendInputSchema,
   'build:approve-brief': buildApproveBriefInputSchema,
   'build:approve-tasks': buildApproveTasksInputSchema,
-  'build:continue': buildProjectInputSchema,
+  'build:continue': buildContinueInputSchema,
+  'build:pace': buildPaceInputSchema,
   'build:stop': buildProjectInputSchema,
   'build:reset': buildProjectInputSchema,
   'auto:pause': autoConversationInputSchema,
@@ -1833,7 +1834,9 @@ export interface KaiDesktopBridge {
   sendBuild(request: BuildSendInput): Promise<IpcResponse<BuildView>>;
   approveBuildBrief(request: BuildApproveBriefInput): Promise<IpcResponse<BuildView>>;
   approveBuildTasks(request: BuildApproveTasksInput): Promise<IpcResponse<BuildView>>;
-  continueBuild(projectId: string): Promise<IpcResponse<BuildView>>;
+  continueBuild(projectId: string, pace?: BuildPace): Promise<IpcResponse<BuildView>>;
+  /** Changes how much a build does on its own, also while it runs. */
+  setBuildPace(projectId: string, pace: BuildPace, access?: BuildAccess): Promise<IpcResponse<BuildView>>;
   stopBuild(projectId: string): Promise<IpcResponse<BuildView>>;
   resetBuild(projectId: string): Promise<IpcResponse<BuildView>>;
   stopAuto(request: AutoConversationInput): Promise<IpcResponse<AutoStatus | null>>;

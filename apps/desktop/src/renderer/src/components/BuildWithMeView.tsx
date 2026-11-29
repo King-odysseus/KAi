@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { buildChoice, defaultBuildMode, BUILD_STEPS, type AgentCapability, type AppSettings, type BuildMode, type BuildPace, type BuildTask, type BuildView, type IpcResponse, type RoleTarget } from '@kai/contracts';
-import { ArrowUp, Cloud, LoaderCircle, RotateCcw } from 'lucide-react';
+import { buildChoice, defaultBuildMode, BUILD_STEPS, type AgentCapability, type AppSettings, type BuildAccess, type BuildMode, type BuildPace, type BuildTask, type BuildView, type IpcResponse, type RoleTarget } from '@kai/contracts';
+import { Cloud, Gauge, LoaderCircle, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 import { unwrap } from '../types';
 import { confirmDialog } from './AppDialog';
 import { cloudChoices, cloudKey, type CloudChoice } from './build-with-me';
-import { BriefCard, ModePicker, MODE_NAMES, QuestionsCard, QueueCard, TasksCard } from './BuildWithMeSteps';
-import { Composer, ComposerInput, ComposerToolbar } from './ui/Composer';
+import { BriefCard, ModePicker, MODE_NAMES, PACE_NAMES, QuestionsCard, QueueCard, TasksCard } from './BuildWithMeSteps';
+import { Composer, ComposerInput, ComposerPause, ComposerSend, ComposerStop, ComposerToolbar } from './ui/Composer';
+import { useRunActivity } from './use-run-activity';
 import { IconButton } from './ui/IconButton';
 import { OptionMenu } from './ui/OptionMenu';
 import { UiButton } from './UiButton';
@@ -29,6 +30,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, onOpenCo
   const [mode, setMode] = useState<BuildMode | null>(null);
   const [cloud, setCloud] = useState<RoleTarget | null>(null);
   const [pace, setPace] = useState<BuildPace>('between');
+  const [access, setAccess] = useState<BuildAccess>('ask');
   const [tasks, setTasks] = useState<BuildTask[]>([]);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -84,7 +86,14 @@ export function BuildWithMeView({ project, settings, agentCapabilities, onOpenCo
   // The list on screen follows the Planner's; the person's edits last until it sends a new one.
   const proposed = JSON.stringify(session?.tasks ?? []);
   useEffect(() => { setTasks(JSON.parse(proposed) as BuildTask[]); }, [proposed]);
-  useEffect(() => { if (session) setPace(session.pace); }, [session?.id]);
+  useEffect(() => { if (session) setPace(session.pace); }, [session?.id, session?.pace]);
+  useEffect(() => { setAccess(session?.access ?? 'ask'); }, [session?.id, session?.access]);
+
+  // The run on screen now: the Planner's, or the task being built.
+  const runningId = session?.planning ?? (building ? queue?.tasks.find((task) => task.state === 'running')?.conversationId ?? null : null);
+  const activity = useRunActivity(runningId, session?.planning ? session.updatedAt : undefined);
+  const [pausedId, setPausedId] = useState<string | null>(null);
+  const paused = Boolean(runningId) && pausedId === runningId;
 
   if (!project) return <div className="bwm"><p className="bwm-empty">Open a project to build with KAI.</p></div>;
 
@@ -99,6 +108,35 @@ export function BuildWithMeView({ project, settings, agentCapabilities, onOpenCo
     setMessage('');
     if (!await act(() => window.kaiDesktop.sendBuild({ projectId: project.id, text, mode: chosenMode, cloud: chosenCloud }))) setMessage(text);
   };
+  /** Holds the run where it is. A build's task is also stopped from starting another turn. */
+  const pause = async (): Promise<void> => {
+    if (!runningId) return;
+    setError(null);
+    if (building) await window.kaiDesktop.pauseAuto({ conversationId: runningId }).catch(() => undefined);
+    const held = await window.kaiDesktop.pauseAgent(runningId).then(unwrap).catch(() => false);
+    if (held) setPausedId(runningId);
+    else setError('This run cannot be paused from here. Use Stop to end it.');
+  };
+  const resume = async (): Promise<void> => {
+    if (!runningId) return;
+    if (building) await window.kaiDesktop.resumeAuto({ conversationId: runningId }).catch(() => undefined);
+    await window.kaiDesktop.resumeAgent(runningId).catch(() => undefined);
+    setPausedId(null);
+  };
+  const task = building ? queue?.tasks.findIndex((item) => item.state === 'running') ?? -1 : -1;
+  const doing = paused ? 'Paused. It carries on from the same point.'
+    : planning ? `The Planner is working${activity.line ? ` · ${activity.line}` : ''}`
+    : building ? `${task >= 0 ? `Task ${task + 1} of ${queue!.tasks.length}` : 'Starting the next task'}${activity.line ? ` · ${activity.line}` : ''}`
+    : '';
+  /** The pace is for the next approval, and for a build already under way. */
+  const changePace = (value: BuildPace): void => {
+    setPace(value);
+    if (queue && session?.queueId) void act(() => window.kaiDesktop.setBuildPace(project.id, value));
+  };
+  const changeAccess = (value: BuildAccess): void => {
+    setAccess(value);
+    if (session) void act(() => window.kaiDesktop.setBuildPace(project.id, pace, value));
+  };
   const startOver = async (): Promise<void> => {
     if (!await confirmDialog({ title: 'Start something new?', detail: 'This puts away the conversation and task list here, and stops anything running. Changes already made and .kai/brief.md stay in the project.', confirmLabel: 'Start new' })) return;
     setMode(null);
@@ -109,8 +147,6 @@ export function BuildWithMeView({ project, settings, agentCapabilities, onOpenCo
     <header className="bwm-header">
       <h1>Build with me</h1>
       <span>{project.name}{session?.brief ? ` · ${session.brief.title}` : ''}</span>
-      <OptionMenu ariaLabel="Who does the work" icon={<Cloud size={14} />} disabled={planning || building} value={chosenMode} onChange={setMode} options={(Object.keys(MODE_NAMES) as BuildMode[]).map((value) => ({ value, label: MODE_NAMES[value].name, description: MODE_NAMES[value].note }))} />
-      {chosenMode !== 'own' && choices.length > 0 && <OptionMenu ariaLabel="Cloud model" disabled={planning || building} value={cloudKey(chosenCloud)} onChange={pickCloud} options={choices.map((item) => ({ value: item.key, label: item.label }))} />}
       {session && <IconButton aria-label="Start something new" title="Start something new" disabled={busy} onClick={() => void startOver()} icon={<RotateCcw size={14} />} />}
     </header>
     <ol className="bwm-steps" aria-label="Steps">
@@ -121,33 +157,48 @@ export function BuildWithMeView({ project, settings, agentCapabilities, onOpenCo
       <div className="bwm-column">
         {!session && <p className="bwm-empty">Say what you want to build or change. The Planner reads the project, asks what it needs to know, and writes a one-page brief for you to correct. Nothing changes until you approve the tasks.</p>}
         {session?.messages.map((item) => <div key={item.id} className={`bwm-message ${item.role}`}><small>{item.role === 'you' ? 'You' : item.role === 'planner' ? 'Planner' : 'KAI'}</small><p>{item.text}</p></div>)}
-        {planning && <div className="bwm-working" role="status"><LoaderCircle size={15} className="spin" /> The Planner is reading the project and thinking…<UiButton type="button" className="secondary-button" disabled={busy} onClick={() => void act(() => window.kaiDesktop.stopBuild(project.id))}>Stop</UiButton></div>}
         {(error ?? session?.error) && <div className="bwm-card bwm-attention" role="alert">{error ?? session?.error}</div>}
 
         {!planning && session && step === 'describe' && session.questions.length > 0 && <QuestionsCard key={session.messages.at(-1)?.id} questions={session.questions} busy={busy || Boolean(blocked)} onAnswer={(text) => void send(text)} />}
         {!planning && session?.brief && step === 'brief' && <BriefCard key={JSON.stringify(session.brief)} brief={session.brief} busy={busy || Boolean(blocked)} onApprove={(brief) => void act(() => window.kaiDesktop.approveBuildBrief({ projectId: project.id, brief }))} />}
         {!planning && session && step === 'tasks' && session.brief && tasks.length === 0 && <div className="bwm-actions"><UiButton type="button" className="primary-button" disabled={busy} onClick={() => void act(() => window.kaiDesktop.approveBuildBrief({ projectId: project.id, brief: session.brief! }))}>Write the tasks again</UiButton></div>}
-        {!planning && session && step === 'tasks' && tasks.length > 0 && <TasksCard tasks={tasks} pace={pace} busy={busy} blocked={blocked} onChange={setTasks} onPace={setPace} onApprove={() => void act(() => window.kaiDesktop.approveBuildTasks({
+        {!planning && session && step === 'tasks' && tasks.length > 0 && <TasksCard tasks={tasks} pace={pace} busy={busy} blocked={blocked} onChange={setTasks} onPace={changePace} onApprove={() => void act(() => window.kaiDesktop.approveBuildTasks({
           projectId: project.id,
           tasks: tasks.map((task) => ({ ...task, title: task.title.trim(), instructions: task.instructions.trim(), check: task.check.trim(), files: task.files.map((file) => file.trim()).filter(Boolean) })),
           mode: chosenMode,
           cloud: chosenCloud,
           pace,
+          access,
         }))}>
           <ModePicker mode={chosenMode} cloud={chosenCloud} settings={settings} choices={choices} disabled={busy} onMode={setMode} onCloud={pickCloud} />
         </TasksCard>}
         {queue && (step === 'build' || step === 'report') && <QueueCard queue={queue} report={step === 'report'} busy={busy}
-          onContinue={() => void act(() => window.kaiDesktop.continueBuild(project.id))}
-          onStop={() => void act(() => window.kaiDesktop.stopBuild(project.id))}
+          onContinue={(next) => void act(() => window.kaiDesktop.continueBuild(project.id, next))}
           onOpenConversation={onOpenConversation}
           onReviewChanges={onReviewChanges} />}
       </div>
     </div>
 
     <form className="bwm-compose" onSubmit={(event) => { event.preventDefault(); void send(message); }}>
-      <Composer>
-        <ComposerInput rows={1} aria-label="Message the Planner" placeholder={building ? 'Stop the build to change the plan' : step === 'report' ? 'Ask for the next change…' : step === 'describe' && !session ? 'What do you want to build?' : 'Answer, or say what to change…'} value={message} disabled={planning || building} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(message); } }} />
-        <ComposerToolbar actions={<UiButton type="submit" className="primary-button" aria-label="Send" disabled={busy || planning || building || !message.trim() || Boolean(blocked)}><ArrowUp size={15} /></UiButton>} />
+      <Composer tone={paused ? 'waiting' : 'idle'} status={doing ? <>{!paused && <LoaderCircle size={13} className="spin" />}<span className="bwm-doing">{doing}</span><span className="bwm-time">{activity.steps ? `${activity.steps} ${activity.steps === 1 ? 'step' : 'steps'} · ` : ''}{activity.time}</span></> : undefined}>
+        <ComposerInput rows={1} aria-label="Message the Planner" placeholder={building ? 'Stop the build to change the plan' : planning ? 'The Planner is working…' : step === 'report' ? 'Ask for the next change…' : step === 'describe' && !session ? 'What do you want to build?' : 'Answer, or say what to change…'} value={message} disabled={planning || building} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(message); } }} />
+        <ComposerToolbar
+          leading={<>
+            <OptionMenu ariaLabel="Who does the work" icon={<Cloud size={14} />} disabled={planning || building} value={chosenMode} onChange={setMode} options={(Object.keys(MODE_NAMES) as BuildMode[]).map((value) => ({ value, label: MODE_NAMES[value].name, description: MODE_NAMES[value].note }))} />
+            {chosenMode !== 'own' && choices.length > 0 && <OptionMenu ariaLabel="Cloud model" icon={<Sparkles size={14} />} disabled={planning || building} value={cloudKey(chosenCloud)} onChange={pickCloud} options={choices.map((item) => ({ value: item.key, label: item.label }))} />}
+            <OptionMenu ariaLabel="Access" icon={<ShieldCheck size={14} />} disabled={planning} value={access} onChange={changeAccess} options={[
+              { value: 'ask' as BuildAccess, label: 'Ask before commands', description: 'KAI asks before it runs anything on this computer.' },
+              { value: 'full' as BuildAccess, label: 'Full access', description: 'Runs commands without asking, including ones that delete or publish.' },
+            ]} />
+            <OptionMenu ariaLabel="How much on its own" icon={<Gauge size={14} />} disabled={planning} value={pace} onChange={changePace} options={(Object.keys(PACE_NAMES) as BuildPace[]).map((value) => ({ value, label: PACE_NAMES[value].name, description: PACE_NAMES[value].note }))} />
+          </>}
+          actions={planning || building
+            ? <>
+              {runningId && <ComposerPause paused={paused} onPause={() => void pause()} onResume={() => void resume()} />}
+              <ComposerStop label={planning ? 'Stop the Planner' : 'Stop the build'} onClick={() => { setPausedId(null); void act(() => window.kaiDesktop.stopBuild(project.id)); }} />
+            </>
+            : <ComposerSend submit label="Send" disabled={busy || !message.trim() || Boolean(blocked)} />}
+        />
       </Composer>
       {blocked && <small role="status">{blocked}</small>}
     </form>

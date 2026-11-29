@@ -111,6 +111,12 @@ Built 2026-11-29, not yet tried with real models: the screen and its five steps,
 report. Not done: moving Lead, Crew and Guided Build under "Advanced". In B2 a rescue model is not called yet (B3), and
 "Work down the list" can still stop to ask before a command (B4 covers unattended runs).
 
+First real use (2026-11-29): questions, brief and tasks worked, and the first task passed on own hardware in under a
+minute. The second looped because search skipped files over 256 KB. Fixed with: full access that applies to the running
+task, an access choice and a changeable pace on the screen, no jumping to Workspace, a matching composer with progress,
+and a read limit for the Planner. Seen and still open: a task's tests can be wrong, and its check can be one that passes
+before the task is done.
+
 ### B3. Rescue and undo
 
 Cloud rescue after two failed tries, with the spending limit and a visible notice. An undo point per task: keep on
