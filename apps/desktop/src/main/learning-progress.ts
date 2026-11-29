@@ -98,6 +98,8 @@ export class LearningProgressStore {
     request: LearningTutorRequest,
     response: LearningTutorResponse,
   ): Promise<LearningProgress> {
+    // Asking what a finished change did is reading, not practice: it leaves no evidence and no lesson behind.
+    if (request.action === 'explain-change') return this.get(request.projectId);
     return this.serialiseWrite(() => this.recordEvaluationUnlocked(request, response));
   }
 

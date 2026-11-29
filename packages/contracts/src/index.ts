@@ -13,6 +13,7 @@ export * from './conventions';
 export * from './import';
 export * from './crew';
 export * from './composer-queue';
+export * from './task-queue';
 export * from './build-progress';
 export * from './coordination';
 export * from './direct-providers';

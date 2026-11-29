@@ -16,6 +16,8 @@ import { parseGuidedBuildObject } from './guided-build-format';
 import { GuidedBuildCard } from './GuidedBuildCard';
 import { GuidedBuildTeamPanel } from './GuidedBuildTeamPanel';
 import { collectCheck, collectDiffs } from './guided-build-evidence';
+import { ExplainChangeAfterCheck } from './ExplainChangeAfterCheck';
+import { useAutoStatus } from './use-auto-status';
 import { startingTargets } from '../model-team';
 import { useDirectApiModels } from '../use-direct-api-models';
 import { stepModelChoices, mergePlanProgress, withSettingsModel, guidedUsage, planFromBriefPrompt as guidedPlanFromBriefPrompt, LOCAL_BUILDER_ROUNDS, builderStuckReason as guidedStuckReason, localBuilderStepPrompt as guidedLocalBuilderPrompt, diffText as guidedDiffText, evidenceText as guidedEvidenceText, gateReview as guidedGateReview, type CheckEvidence as GuidedCheckEvidence, addIdeaPrompt as guidedAddIdeaPrompt, defaultLocalBuilder, describeRole, showCodePrompt as guidedShowCodePrompt, builderStepPrompt as guidedBuilderStepPrompt, coachPrompt as guidedCoachPrompt, isGuidedLabel, planPrompt as guidedPlanPrompt, readGuidedPlan, readGuidedReview, reviewPrompt as guidedReviewPrompt } from './guided-build-engine';
@@ -564,6 +566,9 @@ export function WorkspaceView({
   const guidedReviewStartTurns = useRef(0);
   /** The check KAI ran for the review in flight, so a failing run can overrule a "ready" the Coach gives. */
   const guidedCheckRef = useRef<GuidedCheckEvidence | null>(null);
+  /** The step whose check KAI has just seen pass, which is when an explanation of it can be offered. */
+  const [passedStep, setPassedStep] = useState<{ conversationId: string; stepId: string; where: string } | null>(null);
+  const autoRun = useAutoStatus(activeConversation?.id ?? null);
   const collectGuidedCheck = (): Promise<{ check: GuidedCheckEvidence | null; notRun?: string }> => collectCheck(activeProject?.id);
   const collectGuidedDiffs = (where: string, reported: readonly string[]): Promise<Array<{ path: string; diff: string }>> => collectDiffs(activeProject?.id, where, reported);
   useEffect(() => {
@@ -601,6 +606,8 @@ export function WorkspaceView({
       const build = activeConversation.guidedBuild;
       const gated = guidedGateReview(review, guidedCheckRef.current);
       const status = gated.status;
+      const reviewed = build.steps[build.currentStep];
+      if (status === 'ready' && guidedCheckRef.current?.passed && reviewed) setPassedStep({ conversationId: activeConversation.id, stepId: reviewed.id, where: reviewed.where });
       const steps = build.steps.map((step, index) => index === build.currentStep && status === 'ready' ? { ...step, status: 'complete' as const } : step);
       void onUpdateConversation({ ...activeConversation, guidedBuild: { ...build, steps, review: { status, summary: gated.summary, checkedAt: new Date().toISOString() } }, updatedAt: new Date().toISOString() });
       setGuidedReviewBusy(false);
@@ -2038,6 +2045,12 @@ export function WorkspaceView({
         </>}
       />
 
+      {activeProject && activeConversation && !running && passedStep?.conversationId === activeConversation.id ? (
+        <ExplainChangeAfterCheck key={`${passedStep.conversationId}:${passedStep.stepId}`} projectId={activeProject.id} source="guided-build" where={passedStep.where} />
+      ) : activeProject && autoRun?.phase === 'finished' && autoRun.checkStatus === 'passing' && autoRun.conversationId === activeConversation?.id && (
+        <ExplainChangeAfterCheck key={`auto:${autoRun.conversationId}`} projectId={activeProject.id} source="auto" />
+      )}
+
       {activeConversation && guidedBuild?.enabled && dismissedGuidedBuildConversation !== activeConversation.id && (
           <GuidedBuildCard
           state={guidedBuild}
@@ -2121,7 +2134,7 @@ export function WorkspaceView({
 
       <div ref={noticesRef} className={`workspace-notices ${noticesExpanded ? 'expanded' : ''}`}>
         {interruptedRuns > 0 && !running && (
-          <NoticeBanner primary={<UiButton type="button" variant="secondary" onClick={onOpenRecovery}>Review</UiButton>}>
+          <NoticeBanner tone="danger" primary={<UiButton type="button" variant="secondary" onClick={onOpenRecovery}>Review</UiButton>}>
             {interruptedRuns} run{interruptedRuns === 1 ? ' was' : 's were'} interrupted the last time KAI closed.
           </NoticeBanner>
         )}
@@ -2140,7 +2153,7 @@ export function WorkspaceView({
             screen that can offer to carry on from where it stopped rather than starting the card over. */}
         {interruptedAutopilot && (
           <NoticeBanner
-            tone="waiting"
+            tone="danger"
             primary={<UiButton type="button" variant="secondary" disabled={stoppingRun} onClick={() => void carryOnAutopilot()}>Carry on</UiButton>}
             more={[{ key: 'release', label: 'Put the card back', disabled: stoppingRun, onSelect: () => void releaseAutopilotCard() }]}
           >

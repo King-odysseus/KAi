@@ -30,7 +30,8 @@ describe('Lead recovery planning', () => {
   it('keeps recovery evidence whole within the real agent request budget', () => {
     const builder = record(); builder.turns[1]!.text = '## Large old report\n' + 'old report line\n'.repeat(1800);
     const question = leadRecoveryPrompt(builder, builder.leadHandoffs![0]!);
-    expect(question).toContain('Evidence omitted due to size');
+    // The long report is shortened, and says so.
+    expect(question).toContain('characters left out');
     const request = buildLeadRequestText({ question, specFiles: [{ path: '.kai/spec/plan.md', content: '# Plan\n- [ ] Collect evidence.\n' }], includeProjectOrientation: false, style: 'senior-dev', detail: 'brief', questions: 'decisions', leadCoachPrompt: leadDevelopmentPrompt });
     expect(request.displayText).toBe(question);
     expect(agentRunRequestSchema.safeParse({ conversationId: 'lead-a', prompt: request.prompt, displayText: question, agent: 'codex', route: 'direct', execution: 'api', autonomy: 'plan' }).success).toBe(true);

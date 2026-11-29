@@ -11,6 +11,7 @@ import { Markdown } from './Markdown';
 import { parseGuidedBuildObject, visibleGuidedBuildReply } from './guided-build-format';
 import { GuidedBuildCard } from './GuidedBuildCard';
 import { HelperWaitNotice } from './HelperWaitNotice';
+import { ExplainChangeAfterCheck } from './ExplainChangeAfterCheck';
 import { GuidedBuildTeamPanel } from './GuidedBuildTeamPanel';
 import { collectCheck, collectDiffs } from './guided-build-evidence';
 import { startingTargets } from '../model-team';
@@ -59,6 +60,8 @@ export function GuidedBuildLearnPanel(props: {
   const liveGatewayModels = useDirectApiModels(modelSettings);
   /** The check KAI ran for the review in flight, so a failing run can overrule a "ready" from the Coach. */
   const checkRef = useRef<CheckEvidence | null>(null);
+  /** The step whose check KAI has just seen pass, which is when an explanation of it can be offered. */
+  const [passedStep, setPassedStep] = useState<{ stepId: string; where: string } | null>(null);
   const step = build.steps[build.currentStep];
   const coach = build.coachTarget ?? fallbackTarget;
   // The saved Builder, else the saved Model team's, else the person's own gateway or local model, else the agent in use.
@@ -117,6 +120,8 @@ export function GuidedBuildLearnPanel(props: {
     const review = readGuidedReview(answer.text);
     if (review) {
       const gated = gateReview(review, checkRef.current);
+      const reviewed = build.steps[build.currentStep];
+      if (gated.status === 'ready' && checkRef.current?.passed && reviewed) setPassedStep({ stepId: reviewed.id, where: reviewed.where });
       update({ ...build, steps: build.steps.map((item, index) => (index === build.currentStep && gated.status === 'ready' ? { ...item, status: 'complete' as const } : item)), review: { status: gated.status, summary: gated.summary, checkedAt: new Date().toISOString() } });
     }
     setReviewStart(null);
@@ -315,6 +320,7 @@ export function GuidedBuildLearnPanel(props: {
           return visibleText ? <article className={`guided-build-chat-turn ${turn.role}`} key={turn.id}><strong>{turn.role === 'user' ? 'You' : roleLabelFor(index)}</strong><Markdown text={visibleText} /></article> : null;
         })}</div></details>
       </>}
+      {projectId && passedStep && !working && <ExplainChangeAfterCheck key={passedStep.stepId} projectId={projectId} source="guided-build" where={passedStep.where} />}
       {working && <div className="guided-build-working" role="status"><Loader2 size={14} className="spin" /> {currentSpeaker} is {working === 'plan' ? 'planning your steps' : working === 'review' ? 'checking your edit' : working === 'show-code' ? 'preparing code for you to type' : working === 'write-code' ? 'editing the file' : 'answering you'}.<HelperWaitNotice /></div>}
 
       <Composer className="guided-build-mini-composer">

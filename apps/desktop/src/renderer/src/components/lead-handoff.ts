@@ -1,5 +1,5 @@
 import type { ConversationRecord, LeadCycle, RoleTarget } from '@kai/contracts';
-import { leadTaskFromReply } from './lead-model-selection';
+import { leadOpenQuestion, leadTaskFromReply } from './lead-model-selection';
 import { parseLeadIdeaProposal } from './lead-idea-proposal';
 import { taskGoal } from './lead-completion';
 
@@ -7,13 +7,15 @@ export type LeadHandoffMode = 'discuss' | 'ask' | 'auto';
 export const leadHandoffMode = (record: ConversationRecord | null): LeadHandoffMode => record?.leadHandoffMode ?? 'ask';
 
 export function leadHandoffInstructions(mode: LeadHandoffMode): string {
-  return `\nHandoff setting: ${mode === 'auto' ? 'Auto handoff: KAI may start Builder after a new completed, agreed task.' : mode === 'ask' ? 'Ask first: the user must approve the exact task before KAI starts Builder.' : 'Discuss only: tasks can be manually copied to the Builder draft.'} This never grants you editing or command permissions. Only produce a Builder task for a change the user requested or agreed to; suggestions, unanswered questions and conflicting decisions must stay discussion. Idea proposals require their separate approval in every mode. Builder uses its own model and access settings.`;
+  return `\nHandoff setting: ${mode === 'auto' ? 'Auto handoff: KAI may start Builder after a new completed, agreed task.' : mode === 'ask' ? 'Ask first: the user must approve the exact task before KAI starts Builder.' : 'Discuss only: tasks can be manually copied to the Builder draft.'} This never grants you editing or command permissions. Only produce a Builder task for a change the user requested or agreed to; suggestions, unanswered questions and conflicting decisions must stay discussion. If you ask anything in a reply, end it with BUILDER TASK: None and write the task only after the answer. Idea proposals require their separate approval in every mode. Builder uses its own model and access settings.`;
 }
 
 /** Automatic delivery requires a complete, unambiguous task, never a partial stream or idea approval. */
 export function runnableLeadTask(record: ConversationRecord, turnId: string): string | null {
   const turn = record.turns.find((item) => item.id === turnId);
   if (!turn || turn.role !== 'assistant' || turn.awaitingAnswer || /^LEAD EDIT:/m.test(turn.text) || /LEAD_IDEA_PROPOSAL/.test(turn.text) || parseLeadIdeaProposal(turn.text)) return null;
+  // A question still open means the task is not agreed, whatever else the reply says.
+  if (leadOpenQuestion(turn.text)) return null;
   if ((turn.text.match(/^\s*BUILDER TASK:\s*$/gm) ?? []).length !== 1 || !/^\s*END BUILDER TASK\s*$/m.test(turn.text)) return null;
   const task = leadTaskFromReply(turn.text);
   if (!task || /END BUILDER TASK/.test(task)) return null;
@@ -25,6 +27,20 @@ export function runnableLeadTask(record: ConversationRecord, turnId: string): st
     else if (delimiter[0] === fence[0] && delimiter.length >= fence.length) fence = null;
   }
   return fence ? null : task;
+}
+
+/**
+ * Whether a Lead task may go into this conversation: an empty one, or one this Lead was already using. Anything else
+ * would carry its history and its unfinished plan into the new task.
+ */
+export function builderForLead(builder: Pick<ConversationRecord, 'turns' | 'leadHandoffs'>, leadId: string): boolean {
+  return builder.turns.length === 0 || builder.leadHandoffs?.at(-1)?.leadConversationId === leadId;
+}
+
+/** The turn a Builder task is shown under: the reply that wrote it, else the last turn there was when it was sent. */
+export function handoffAnchor(turns: ReadonlyArray<{ id: string; createdAt: string }>, handoff: { sourceTurnId?: string; createdAt: string }): string | undefined {
+  if (handoff.sourceTurnId && turns.some((turn) => turn.id === handoff.sourceTurnId)) return handoff.sourceTurnId;
+  return ([...turns].reverse().find((turn) => turn.createdAt <= handoff.createdAt) ?? turns.at(-1))?.id;
 }
 
 export interface LeadDeliveryPort {

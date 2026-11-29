@@ -15,7 +15,7 @@ export function LeadReviewSettings({ conversation, inventory, disabled, onSave }
     void onSave({ ...settings, ...patch }).catch((caught) => setError(String(caught.message))).finally(() => setSaving(false));
   };
   const picker = useLeadModelSelection({ projectId: conversation.id, inventory, savedCoach: settings.reviewer, storagePrefix: 'kai.lead.reviewer', onTargetChange: (reviewer) => save({ reviewer, autoReview: false }) });
-  return <details className="lead-review-settings"><summary>Review and continuation settings</summary>
+  return <details className="lead-review-settings"><summary>Review · {picker.selection.target ? picker.modelTierLabel ?? 'Reviewer selected' : 'No reviewer'} · Auto {settings.autoReview ? 'on' : 'off'}</summary>
     <p>Lead keeps its own model. Choose a separate read-only reviewer; its replies appear in this chat.</p>
     <div className="lead-model-row"><LeadModelControls picker={picker} label="Reviewer" disabled={disabled || saving || !onSave} /></div>
     <small>{picker.unavailableReason || (picker.selection.target ? 'Reviewer: ' + (picker.modelTierLabel ?? 'Subscription') : 'Choose a reviewer to enable independent review.')}</small>

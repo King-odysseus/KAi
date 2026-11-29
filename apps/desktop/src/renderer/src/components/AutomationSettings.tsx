@@ -6,6 +6,7 @@ import { unwrap } from '../types';
 import { confirmDialog } from './AppDialog';
 import { Select } from './ui/Select';
 import { UiButton } from './UiButton';
+import { BenchmarkCard } from './BenchmarkCard';
 import { Textarea } from 'flowbite-react';
 import { UiTextInput } from './UiTextInput';
 
@@ -100,13 +101,17 @@ export function ProjectAutomation({
   busy: boolean;
 }): ReactNode {
   if (!project) {
-    return <p className="settings-note">Open a project to set up its checks, hooks, schedules and evals.</p>;
+    return <div className="automation-stack">
+      <p className="settings-note">Open a project to set up its checks, hooks, schedules and evals.</p>
+      <BenchmarkCard />
+    </div>;
   }
   return (
     <div className="automation-stack">
       <RunAutomationCard key={project.id} project={project} automation={automation} onSave={onSaveAutomation} busy={busy} />
       <SchedulesCard key={`s-${project.id}`} projectId={project.id} />
       <EvalsCard key={`e-${project.id}`} projectId={project.id} />
+      <BenchmarkCard />
       <ScorecardsCard />
     </div>
   );

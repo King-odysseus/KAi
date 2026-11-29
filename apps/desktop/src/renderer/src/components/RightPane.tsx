@@ -7,6 +7,7 @@ import { LeadTaskCard } from './LeadTaskCard';
 import { LeadHandoffControl } from './LeadHandoffControl';
 import { leadHandoffMode, runnableLeadTask, type LeadHandoffMode } from './lead-handoff';
 import { LeadRunLinks } from './LeadRunLinks';
+import { LeadTaskQueue } from './LeadTaskQueue';
 import type { LeadHandoff } from './lead-delivery';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, ArrowLeft, History, LoaderCircle, Plus, ShieldCheck, X } from 'lucide-react';
@@ -19,10 +20,11 @@ import { UiButton } from './UiButton';
 import { Markdown } from './Markdown';
 import { Composer, ComposerInput, ComposerSend, ComposerStop, ComposerToolbar } from './ui/Composer';
 import { parseLeadIdeaProposal, type LeadIdeaProposal } from './lead-idea-proposal';
-import type { ConversationRecord, RoleTarget, LeadDeliverySettings, LeadAccess } from '@kai/contracts';
+import type { ConversationRecord, RoleTarget, LeadDeliverySettings, LeadAccess, TaskQueueSettings } from '@kai/contracts';
 import {
   leadExplanationFromReply,
   leadModelTier,
+  leadOpenQuestion,
   leadQuestionText,
   leadTaskFromReply,
   sameLeadTarget,
@@ -48,6 +50,8 @@ type RightPaneProps = ContextProps & {
   builderConversations?: ConversationRecord[];
   onOpenBuilder?: (id: string) => void;
   onReviewBuilder?: (id: string, handoff: LeadHandoff, target: RoleTarget) => Promise<void>;
+  /** The model a task queue made in the Lead chat runs on: the composer's choice. */
+  leadQueueSettings?: TaskQueueSettings;
   leadConversation: ConversationRecord | null;
   leadConversations: ConversationRecord[];
   leadBuilderEnabled: boolean;
@@ -137,6 +141,7 @@ export function RightPane(props: RightPaneProps): ReactNode {
             builderConversations={props.builderConversations}
             onOpenBuilder={props.onOpenBuilder}
             onReviewBuilder={props.onReviewBuilder}
+            queueSettings={props.leadQueueSettings}
             projectName={props.activeProject?.name ?? 'No project'}
             projectId={props.activeProject?.id ?? null}
             conversation={props.leadConversation}
@@ -169,7 +174,7 @@ export function RightPane(props: RightPaneProps): ReactNode {
   );
 }
 
-export function LeadConversationPanel({ projectName, projectId, conversation, conversations = [], builderEnabled = true, onSelectConversation, onNewConversation, streamingText, running, error, approvals, inventory, savedCoach, composerTarget = null, builderConversations = [], onOpenBuilder, onReviewBuilder, onAsk, onStop, onClearError, onRespondApproval, onSendToBuilder, onChangeHandoffMode, onChangeAccess, onDecideEdit, onStartBuilder, onSaveReviewSettings, onReviewIdea }: {
+export function LeadConversationPanel({ projectName, projectId, conversation, conversations = [], builderEnabled = true, onSelectConversation, onNewConversation, streamingText, running, error, approvals, inventory, savedCoach, composerTarget = null, queueSettings, builderConversations = [], onOpenBuilder, onReviewBuilder, onAsk, onStop, onClearError, onRespondApproval, onSendToBuilder, onChangeHandoffMode, onChangeAccess, onDecideEdit, onStartBuilder, onSaveReviewSettings, onReviewIdea }: {
   builderConversations?: ConversationRecord[];
   onOpenBuilder?: (id: string) => void;
   onReviewBuilder?: (id: string, handoff: LeadHandoff, target: RoleTarget) => Promise<void>;
@@ -187,6 +192,7 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
   inventory: LeadModelInventory;
   savedCoach: RoleTarget | null;
   composerTarget?: RoleTarget | null;
+  queueSettings?: TaskQueueSettings;
   onAsk: (question: string, target: RoleTarget, openFileContext?: { path: string; content: string }) => void;
   onStop: () => void;
   onClearError: () => void;
@@ -201,7 +207,7 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
 }): ReactNode {
   const [message, setMessage] = useState('');
   const picker = useLeadModelSelection({ projectId, inventory, savedCoach, composerTarget });
-  const { selection, unavailableReason, modelTierLabel } = picker;
+  const { selection, unavailableReason } = picker;
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [historyOpen, setHistoryOpen] = useState(false);
 
@@ -214,8 +220,9 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
   }, [conversation?.id]);
 
 
-  const lastAssistant = [...(conversation?.turns ?? [])].reverse().find((turn) => turn.role === 'assistant');
-  const questionText = lastAssistant ? leadQuestionText(lastAssistant.text, lastAssistant.awaitingAnswer === true) : null;
+  // Only the newest reply can be waiting on an answer; once something follows it, the question has been dealt with.
+  const lastTurn = conversation?.turns.at(-1);
+  const questionText = lastTurn?.role === 'assistant' ? leadQuestionText(lastTurn.text, lastTurn.awaitingAnswer === true) : null;
   const latestQuestion = [...(conversation?.turns ?? [])].reverse().find((turn) => turn.role === 'user');
   const recordedReads = [...new Set((conversation?.events ?? []).flatMap((event) => {
     if (event.type !== 'tool.call' || event.name !== 'read_file' || event.status !== 'completed' || (latestQuestion && event.timestamp < latestQuestion.createdAt)) return [];
@@ -239,7 +246,9 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
   const selectedLabel = selection.target
     ? `${leadModelTier(selection.target, inventory)} · ${describeRole(selection.target, {}, inventory).label}`
     : 'choose a model';
-  const savedCoachChoice = selection.target && savedCoach && sameLeadTarget(selection.target, savedCoach);
+  const needsModel = !selection.target || Boolean(unavailableReason);
+  const [settingsOpen, setSettingsOpen] = useState(needsModel);
+  useEffect(() => { if (needsModel) setSettingsOpen(true); }, [needsModel]);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const textarea = inputRef.current;
@@ -269,23 +278,29 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
   return (
     <section className="lead-panel" aria-label="Lead chat">
       <header className="lead-head">
-        <div className="lead-title-line"><strong>Lead · Discuss and plan · {projectName}</strong><span className="lead-readonly-label">{leadAccessLabel(conversation?.leadAccess ?? 'read-only')}</span>{modelTierLabel && <span className="lead-tier-label" title={selectedLabel}>{modelTierLabel}{savedCoachChoice ? ' · Coach' : ''}</span>}
+        <div className="lead-title-line"><strong>Lead · {projectName}</strong>
           <div className="lead-chat-actions">
             <UiButton type="button" className="icon-button compact" aria-label="Lead chat history" title="Open Lead chat history" disabled={!projectId} onClick={() => setHistoryOpen(true)}><History size={15} /></UiButton>
             <UiButton type="button" className="icon-button compact" aria-label="New Lead chat" title="New Lead chat" disabled={!projectId} onClick={onNewConversation}><Plus size={15} /></UiButton>
           </div>
         </div>
       </header>
-      <div className="lead-handoff-controls" role="group" aria-label="Lead controls">
-        <LeadHandoffControl key={conversation?.id ?? 'new'} mode={leadHandoffMode(conversation)} disabled={!conversation || !projectId} onChange={onChangeHandoffMode} />
-        <LeadAccessControl key={`access-${conversation?.id ?? 'new'}`} access={conversation?.leadAccess ?? 'read-only'} disabled={!conversation || !projectId || running} onChange={onChangeAccess} />
-      </div>
-      <div className="lead-transcript" aria-live="polite">
+      {/* One line when closed. It opens by itself when a model is needed, and only the person closes it. */}
+      <details className="lead-handoff-controls" open={settingsOpen} onToggle={(event) => setSettingsOpen(event.currentTarget.open)}>
+        <summary>Settings · {selection.target ? <><span className="lead-tier-label">{leadModelTier(selection.target, inventory)}</span> · {describeRole(selection.target, {}, inventory).label}</> : 'choose a model'} · {{ discuss: 'Discuss', ask: 'Ask first', auto: 'Auto handoff' }[leadHandoffMode(conversation)]} · {leadAccessLabel(conversation?.leadAccess ?? 'read-only')}</summary>
+        <div role="group" aria-label="Lead controls">
+        <LeadModelControls picker={picker} disabled={!projectId || running} />
+        <div className="lead-handoff-row">
+          <LeadHandoffControl key={conversation?.id ?? 'new'} mode={leadHandoffMode(conversation)} disabled={!conversation || !projectId} onChange={onChangeHandoffMode} />
+          <LeadAccessControl key={`access-${conversation?.id ?? 'new'}`} access={conversation?.leadAccess ?? 'read-only'} disabled={!conversation || !projectId || running} onChange={onChangeAccess} />
+        </div>
         {conversation && <LeadReviewSettings key={conversation.id} conversation={conversation} inventory={inventory} disabled={running} onSave={onSaveReviewSettings} />}
+        </div>
+      </details>
+      <div className="lead-transcript" aria-live="polite">
         {conversation?.leadContext && <details className="lead-context-used"><summary>Latest request context supplied</summary><small>{new Date(conversation.leadContext.suppliedAt).toLocaleString()}. Additional tool reads may appear in the reply.</small><strong>Included context</strong><ul>{conversation.leadContext.included.map((path) => <li key={path}>{path}</li>)}</ul>{conversation.leadContext.omitted.length > 0 && <><strong>Omitted sections</strong><ul>{conversation.leadContext.omitted.map((path) => <li key={path}>{path}</li>)}</ul></>}{conversation.leadContext.unavailable.length > 0 && <><strong>Unavailable files</strong><ul>{conversation.leadContext.unavailable.map((path) => <li key={path}>{path}</li>)}</ul></>}</details>}
         {recordedReads.length > 0 && <details className="lead-context-used"><summary>Recorded file reads ({recordedReads.length})</summary><ul>{recordedReads.map((path) => <li key={path}>{path}</li>)}</ul></details>}
         {error && <div className="lead-error" role="alert"><AlertTriangle size={15} /><span>{error}</span><UiButton type="button" className="icon-button compact" aria-label="Dismiss Lead error" onClick={onClearError}><X size={13} /></UiButton></div>}
-        {questionText && <div className="lead-question" role="status"><strong>Lead has a question for you</strong><p>{questionText}</p><small>Reply below to continue this conversation.</small></div>}
         {approvals.map((approval) => (
           <section className="lead-approval" key={approval.requestId} aria-label={approval.options ? 'Lead question' : 'Lead approval request'}>
             <div className="lead-approval-title">{approval.options ? <AlertTriangle size={15} /> : <ShieldCheck size={15} />}<strong>{approval.title}</strong><span className={`risk-badge ${approval.risk}`}>{approval.risk} risk</span></div>
@@ -305,11 +320,13 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
               ? <LeadIdeaProposalCard proposal={parseLeadIdeaProposal(turn.text)!} onReview={onReviewIdea} onChange={(message) => setMessage(message)} />
               : <Markdown text={stripLeadEdit(leadExplanationFromReply(turn.text).replace(/LEAD_RESULT_REVIEW\s*\n[\s\S]*?\nEND_LEAD_RESULT_REVIEW/g, ''))} /> : conversation?.leadGeneratedTurns?.some((item) => item.id === turn.id) ? <details><summary>{conversation.leadGeneratedTurns.find((item) => item.id === turn.id)!.label}</summary><Markdown text={turn.text} /></details> : <p>{turn.text}</p>}
             {conversation?.leadEditProposals?.filter((proposal) => proposal.turnId === turn.id).map((proposal) => <LeadEditCard key={proposal.id} proposal={proposal} disabled={running || (conversation.leadAccess ?? 'read-only') === 'read-only'} onDecide={onDecideEdit} />)}
-            {turn.role === 'assistant' && !hasLeadEdit(turn.text) && !parseLeadIdeaProposal(turn.text) && leadTaskFromReply(turn.text) && <LeadTaskCard task={leadTaskFromReply(turn.text)!} builderEnabled={builderEnabled} onSend={onSendToBuilder} onChange={setMessage} mode={conversation?.leadRecoveryTurnIds?.includes(turn.id) ? leadHandoffMode(conversation) === 'discuss' ? 'discuss' : 'ask' : leadHandoffMode(conversation)} canStart={!running && Boolean(runnableLeadTask(conversation!, turn.id))} sent={conversation?.leadDispatchedTurnIds?.includes(turn.id)} onStart={onStartBuilder ? () => onStartBuilder(turn.id) : undefined} />}
+            {turn.role === 'assistant' && !hasLeadEdit(turn.text) && !parseLeadIdeaProposal(turn.text) && leadTaskFromReply(turn.text) && <LeadTaskCard task={leadTaskFromReply(turn.text)!} builderEnabled={builderEnabled} onSend={onSendToBuilder} onChange={setMessage} mode={conversation?.leadRecoveryTurnIds?.includes(turn.id) ? leadHandoffMode(conversation) === 'discuss' ? 'discuss' : 'ask' : leadHandoffMode(conversation)} canStart={!running && Boolean(runnableLeadTask(conversation!, turn.id))} sent={conversation?.leadDispatchedTurnIds?.includes(turn.id)} held={Boolean(leadOpenQuestion(turn.text)) && turn.id === conversation?.turns.at(-1)?.id} onStart={onStartBuilder ? () => onStartBuilder(turn.id) : undefined} />}
+            {conversation && <LeadRunLinks leadId={conversation.id} turns={conversation.turns} turnId={turn.id} conversations={builderConversations} target={selection.target} reviewerTarget={conversation.leadDeliverySettings?.reviewer ?? null} inventory={inventory} running={running} onOpen={onOpenBuilder} onReview={onReviewBuilder} onRecovery={unavailableReason ? undefined : (builder, handoff, target) => onAsk(leadRecoveryPrompt(builder, handoff), target)} />}
           </article>
         ))}
+        {questionText && <div className="lead-question" role="status"><strong>Lead has a question for you</strong><Markdown text={questionText} /><small>Answer below. A Builder task waits until you have.</small></div>}
         {streamingText && <article className="lead-turn assistant streaming"><span className="lead-turn-label">{conversation?.leadReplyRole?.role === 'reviewer' ? 'Reviewer' : 'Lead'} · {conversation?.leadReplyRole ? describeRole(conversation.leadReplyRole.target, {}, inventory).label : selectedLabel}</span><Markdown text={streamingText} /></article>}
-        {conversation && <LeadRunLinks leadId={conversation.id} conversations={builderConversations} target={selection.target} reviewerTarget={conversation.leadDeliverySettings?.reviewer ?? null} inventory={inventory} running={running} onOpen={onOpenBuilder} onReview={onReviewBuilder} onRecovery={unavailableReason ? undefined : (builder, handoff, target) => onAsk(leadRecoveryPrompt(builder, handoff), target)} />}
+        {conversation && projectId && queueSettings && !running && <LeadTaskQueue key={conversation.id} projectId={projectId} conversation={conversation} settings={queueSettings} onOpenTask={onOpenBuilder} />}
         {running && !streamingText && <div className="lead-thinking"><LoaderCircle size={14} className="animate-spin" /> Thinking…</div>}
       </div>
       <form className="lead-compose" onSubmit={(event) => { event.preventDefault(); send(); }}>
@@ -322,9 +339,7 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
               else window.localStorage.removeItem(`kai.lead.draft.${conversation.id}`);
             } catch { /* Keep draft in memory if storage is unavailable. */ }
           }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } }} />
-          <ComposerToolbar leading={<>
-            <LeadModelControls picker={picker} disabled={!projectId || running} />
-          </>} actions={running ? <ComposerStop onClick={onStop} label="Stop Lead reply" /> : <ComposerSend label="Ask Lead" title="Ask the Lead" submit disabled={!projectId || !message.trim() || !selection.target || Boolean(unavailableReason)} />} />
+          <ComposerToolbar actions={running ? <ComposerStop onClick={onStop} label="Stop Lead reply" /> : <ComposerSend label="Ask Lead" title="Ask the Lead" submit disabled={!projectId || !message.trim() || !selection.target || Boolean(unavailableReason)} />} />
           {unavailableReason && <small className="lead-model-hint" role="status">{unavailableReason}</small>}
           {!selection.target && !unavailableReason && <small className="lead-model-hint" role="status">Choose a provider or agent and model to ask the Lead.</small>}
         </Composer>

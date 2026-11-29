@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { permissionRulesSchema } from './permission-rules';
+import { apiConnectionSchema } from './architect';
 import { agentIdSchema, routeModeSchema } from './primitives';
 
 /**
@@ -135,6 +136,11 @@ export const evalCaseInputSchema = z
     check: z.string().trim().min(1).max(2_000),
     /** The commit the task starts from. Blank means the project's current commit. */
     baseRef: z.string().trim().max(200).optional(),
+    /** Files put back to how they started before the check runs, so the task cannot pass by changing its own check. */
+    protect: z.array(z.string().trim().min(1).max(500).refine((value) => {
+      const normalized = value.replace(/\\/g, '/');
+      return !normalized.startsWith('/') && !/^[a-z]:/i.test(normalized) && !normalized.split('/').includes('..');
+    }, 'Protected files must stay inside the project.')).max(50).optional(),
   })
   .strict();
 export type EvalCaseInput = z.infer<typeof evalCaseInputSchema>;
@@ -152,6 +158,8 @@ export const evalRunInputSchema = z
     execution: z.enum(['cli', 'api']),
     route: routeModeSchema,
     model: z.string().trim().max(100).optional(),
+    /** Which API provider answers, for a run in API mode. Without it the one in Settings does. */
+    apiConnection: z.lazy(() => apiConnectionSchema).optional(),
   })
   .strict();
 export type EvalRunInput = z.infer<typeof evalRunInputSchema>;
@@ -165,6 +173,8 @@ export const evalResultSchema = z
     execution: z.enum(['cli', 'api']),
     route: routeModeSchema,
     model: z.string().optional(),
+    /** The API provider that answered, for a run in API mode. */
+    provider: z.string().max(60).optional(),
     startedAt: z.string().min(1),
     durationMs: z.number().nonnegative(),
     /** Whether the agent finished without failing. */

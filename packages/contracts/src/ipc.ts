@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { taskQueueApproveInputSchema, taskQueueReadInputSchema, taskQueueSaveInputSchema, taskQueueStopInputSchema, type TaskQueue } from './task-queue';
 import type { PlaywrightViewportStatus } from './playwright-viewport';
 import { leadEditInputSchema, leadEditDecisionSchema } from './lead-edits';
 import { composerQueueAddInputSchema, composerQueueClaimInputSchema, composerQueueConversationInputSchema, composerQueueHoldInputSchema, composerQueueSchema, composerQueueUpdateInputSchema, type ComposerQueue, type QueuedPrompt } from './composer-queue';
@@ -680,6 +681,7 @@ export const ipcChannels = [
   'auto:start',
   'auto:stop',
   'auto:status',
+  'task-queue:read', 'task-queue:save', 'task-queue:approve', 'task-queue:stop',
   'auto:pause',
   'auto:resume',
   'architect:run',
@@ -711,6 +713,7 @@ export const ipcChannels = [
   'evals:save-case',
   'evals:delete-case',
   'evals:run',
+  'evals:setup-benchmark',
   'scorecards:summary',
   'proxy:overview',
   'proxy:history',
@@ -1138,6 +1141,10 @@ export const ipcInputSchemas = {
   'auto:start': autoStartInputSchema,
   'auto:stop': autoConversationInputSchema,
   'auto:status': autoConversationInputSchema,
+  'task-queue:read': taskQueueReadInputSchema,
+  'task-queue:save': taskQueueSaveInputSchema,
+  'task-queue:approve': taskQueueApproveInputSchema,
+  'task-queue:stop': taskQueueStopInputSchema,
   'auto:pause': autoConversationInputSchema,
   'auto:resume': autoConversationInputSchema,
   'architect:run': architectRunInputSchema,
@@ -1169,6 +1176,7 @@ export const ipcInputSchemas = {
   'evals:save-case': evalCaseInputSchema,
   'evals:delete-case': evalCaseDeleteInputSchema,
   'evals:run': evalRunInputSchema,
+  'evals:setup-benchmark': emptyInputSchema,
   'scorecards:summary': z.object({}).strict(),
   'proxy:overview': emptyInputSchema,
   'proxy:history': proxyHistoryQuerySchema,
@@ -1805,6 +1813,10 @@ export interface KaiDesktopBridge {
    * on a burst limit and moving to the API model when the CLI's usage window is spent.
    */
   startAuto(request: AutoStartRequest): Promise<IpcResponse<AutoStatus>>;
+  readTaskQueue(request: z.infer<typeof taskQueueReadInputSchema>): Promise<IpcResponse<TaskQueue | null>>;
+  saveTaskQueue(request: z.infer<typeof taskQueueSaveInputSchema>): Promise<IpcResponse<TaskQueue>>;
+  approveTaskQueue(request: z.infer<typeof taskQueueApproveInputSchema>): Promise<IpcResponse<TaskQueue>>;
+  stopTaskQueue(request: z.infer<typeof taskQueueStopInputSchema>): Promise<IpcResponse<TaskQueue | null>>;
   stopAuto(request: AutoConversationInput): Promise<IpcResponse<AutoStatus | null>>;
   autoStatus(request: AutoConversationInput): Promise<IpcResponse<AutoStatus | null>>;
   /** Stops Auto from starting another turn; the turn in flight is left alone. */
@@ -1885,6 +1897,8 @@ export interface KaiDesktopBridge {
   saveEvalCase(request: EvalCaseInput): Promise<IpcResponse<EvalCase>>;
   deleteEvalCase(projectId: string, caseId: string): Promise<IpcResponse<{ deleted: boolean }>>;
   runEval(request: EvalRunInput): Promise<IpcResponse<EvalResult>>;
+  /** Creates or refreshes the starter benchmark project and its ten saved tasks. */
+  setupBenchmark(): Promise<IpcResponse<{ projectId: string }>>;
   scorecards(): Promise<IpcResponse<AgentScorecard[]>>;
   stopWorkflow(workflowId: string): Promise<IpcResponse<WorkflowRun>>;
   resumeWorkflow(workflowId: string): Promise<IpcResponse<WorkflowRun>>;

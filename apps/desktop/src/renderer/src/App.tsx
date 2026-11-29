@@ -4,7 +4,7 @@ import { useLeadCompletion } from './components/use-lead-completion';
 import { readSelection } from './components/LeadModelControls';
 import { deliverySettings, leadProgressContext } from './components/lead-completion';
 import { WorkspaceCodePanel } from './components/WorkspaceCodePanel';
-import { leadHandoffInstructions, leadHandoffMode, runnableLeadTask } from './components/lead-handoff';
+import { leadHandoffInstructions, leadHandoffMode, runnableLeadTask, builderForLead } from './components/lead-handoff';
 import { useLeadEdits } from './components/use-lead-edits';
 import { leadDevelopmentPrompt, hasLeadEdit } from './components/lead-edit-prompt';
 import { isLeadRecoveryRequest, markLeadRecoveryReply, LEAD_RECOVERY_PREFIX } from './components/lead-recovery';
@@ -608,7 +608,9 @@ export function App(): ReactNode {
       const config = leadConversation ? deliverySettings(leadConversation) : null;
       const handoff = builder.leadHandoffs?.at(-1);
       const maxCostUsd = config ? Math.max(0.01, config.maxUsd - (handoff?.cycle?.spentUsd ?? 0)) : undefined;
-      const result = await runConversation(builder, task, { agent: selectedAgent, execution: executionMode, route: selectedRoute, autonomy: selectedAutonomy, model: selectedWorkspaceModel, maxCostUsd });
+      // The model chosen in the composer, even when the task opens a conversation that has no choice of its own yet.
+      const apiConnection = executionMode === 'api' ? withComposerModel(selectedApiConnection, selectedWorkspaceModel) : undefined;
+      const result = await runConversation(builder, task, { agent: selectedAgent, execution: executionMode, route: selectedRoute, autonomy: selectedAutonomy, model: selectedWorkspaceModel, maxCostUsd, ...(apiConnection ? { apiConnection } : {}) });
       if (!result) throw new Error('Builder did not complete this task. Open its conversation for errors or approvals; it has not been sent again.');
     },
   });
@@ -624,8 +626,10 @@ export function App(): ReactNode {
     if (shouldConfirmLeadDraftReplacement(composerDrafts[activeDraftKey] ?? '', task) && !(await confirmDialog({
       title: 'Replace the Builder draft?', detail: 'The composer already has a draft. Replace it with this task from the Lead?', confirmLabel: 'Replace draft',
     }))) return;
-    const builderId = activeConversation?.id ?? await createEmptyConversation();
-    if (!builderId || !leadConversation) return;
+    if (!leadConversation) return;
+    const open = activeConversation ? unwrap(await window.kaiDesktop.getConversation(activeConversation.id)) : null;
+    const builderId = open && builderForLead(open, leadConversation.id) ? open.id : await createEmptyConversation();
+    if (!builderId) return;
     const builder = unwrap(await window.kaiDesktop.getConversation(builderId));
     if (!builder) throw new Error('Builder conversation no longer exists.');
     const handoff: LeadHandoff = { id: crypto.randomUUID(), leadConversationId: leadConversation.id, task, createdAt: new Date().toISOString(), userTurnCount: builder.turns.length };
@@ -3622,6 +3626,14 @@ export function App(): ReactNode {
                 leadModelInventory={leadModelInventory}
                 leadSavedCoach={leadSavedCoach}
                 leadComposerTarget={leadComposerTarget}
+                leadQueueSettings={{
+                  agent: selectedAgent,
+                  execution: executionMode,
+                  route: selectedRoute,
+                  autonomy: selectedAutonomy,
+                  ...(selectedWorkspaceModel ? { model: selectedWorkspaceModel } : {}),
+                  ...(executionMode === 'api' && selectedApiConnection ? { apiConnection: withComposerModel(selectedApiConnection, selectedWorkspaceModel) } : {}),
+                }}
                 onAskLead={(question, target, fileContext) => { void askLead(question, target, fileContext); }}
                 onStopLead={() => { if (leadConversation) void cancelConversation(leadConversation.id); }}
                 onClearLeadError={() => { if (leadConversation) setLeadErrors((current) => { const next = { ...current }; delete next[leadConversation.id]; return next; }); }}

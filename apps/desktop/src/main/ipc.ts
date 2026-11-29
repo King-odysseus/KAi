@@ -164,6 +164,7 @@ import { knowledgeBriefing, recordRunKnowledge, startWatchingProject } from './p
 import { followRunFiles } from './run-file-follow';
 import { runWithAutomation, type AutomationPorts } from './automation';
 import type { DesktopChangeReviewer } from './change-review';
+import type { DesktopBenchmark } from './benchmark';
 import type { DesktopEvals } from './evals';
 import { escalatedLevel, summarizeScores, type RunScoreStore } from './run-scores';
 import { makeAgentExperience, type AgentExperienceStore } from './experience-store';
@@ -178,6 +179,7 @@ import type { DesignProfileService } from './design-profile';
 import type { DesktopTeamPlanner } from './team-planner';
 import type { DesktopAutopilot } from './autopilot';
 import type { DesktopAutoSession } from './auto-session';
+import type { DesktopTaskQueue } from './task-queue';
 import type { ArchitectLoop } from './architect-loop';
 import type { ArchitectReadiness, RoleTarget } from '@kai/contracts';
 import { FileRefusalMemory, syncBrainToMirror } from './brain-mirror';
@@ -296,6 +298,7 @@ export interface IpcContext {
   teamPlanner: DesktopTeamPlanner;
   autopilot: DesktopAutopilot;
   auto: DesktopAutoSession;
+  taskQueue?: DesktopTaskQueue;
   /** The Architect / Implementer split for a normal send. Auto runs the same Architect through its own session. */
   architect: ArchitectLoop;
   /** Whether one role's choice can run right now; the composer asks before a run and the engine asks during one. */
@@ -314,6 +317,7 @@ export interface IpcContext {
   experiences: AgentExperienceStore;
   scheduler: DesktopScheduler;
   evals: DesktopEvals;
+  benchmark?: DesktopBenchmark;
   changeReviewer: DesktopChangeReviewer;
   runControl: DesktopRunControl;
   notifications: NotificationCenter;
@@ -946,6 +950,10 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'auto:status', async ({ conversationId }) => context.auto.status(conversationId));
   handle(context, 'auto:pause', async ({ conversationId }) => context.auto.pause(conversationId));
   handle(context, 'auto:resume', async ({ conversationId }) => context.auto.resume(conversationId));
+  handle(context, 'task-queue:read', async ({ projectId, sourceConversationId }) => context.taskQueue!.read(projectId, sourceConversationId));
+  handle(context, 'task-queue:save', async ({ queue }) => context.taskQueue!.save(queue));
+  handle(context, 'task-queue:approve', async ({ queueId }, request) => context.taskQueue!.approve(queueId, request.ownerWindowId));
+  handle(context, 'task-queue:stop', async ({ queueId }) => context.taskQueue!.stop(queueId));
   handle(context, 'architect:run', async (input, request) => context.architect.start(input, request.ownerWindowId));
   handle(context, 'architect:stop', async ({ conversationId }) => context.architect.stop(conversationId));
   handle(context, 'architect:handoff', async ({ conversationId }) => context.architect.handoff(conversationId));
@@ -1007,6 +1015,11 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'evals:save-case', async (input) => context.evals.saveCase(input));
   handle(context, 'evals:delete-case', async ({ projectId, caseId }) => ({ deleted: await context.evals.deleteCase(projectId, caseId) }));
   handle(context, 'evals:run', async (input) => context.evals.run(input));
+  handle(context, 'evals:setup-benchmark', async () => {
+    const result = await context.benchmark!.setUp();
+    await broadcastSharedState(context);
+    return result;
+  });
   handle(context, 'scorecards:summary', async () => summarizeScores(await context.runScores.list()));
   handle(context, 'proxy:overview', async () => context.proxy.overview());
   handle(context, 'proxy:history', async (query) => context.proxy.history(query));
@@ -2071,7 +2084,8 @@ export async function runConversationAgent(
   request: AgentRunRequest,
   ownerWindowId: number | null = null,
   // Main-process only, never from the renderer: run in a separate copy of the project (a part running side by side).
-  options: { cwd?: string } = {},
+  // `unattended` answers every question for a run nobody is watching: no approval, and finish instead of carrying on.
+  options: { cwd?: string; unattended?: boolean } = {},
 ): Promise<AgentRunResult> {
   const conversation = await context.conversations.get(request.conversationId);
   if (!conversation) throw new NotFoundError('Conversation not found.');
@@ -2377,7 +2391,7 @@ export async function runConversationAgent(
     ...(approval.options ? { options: [...approval.options], ...(approval.allowFreeText ? { allowFreeText: true } : {}) } : {}),
   });
   const approvals: DirectApiApprovalPort = {
-    request: (approval) => new Promise<boolean>((resolve) => {
+    request: (approval) => options.unattended ? Promise.resolve(false) : new Promise<boolean>((resolve) => {
       context.pendingApprovals.set(approval.requestId, {
         conversationId: conversation.id,
         ownerWindowId,
@@ -2385,7 +2399,7 @@ export async function runConversationAgent(
         resolve: (result) => resolve(result.approved),
       });
     }),
-    requestChoice: (approval) => new Promise<string | null>((resolve) => {
+    requestChoice: (approval) => options.unattended ? Promise.resolve(null) : new Promise<string | null>((resolve) => {
       context.pendingApprovals.set(approval.requestId, {
         conversationId: conversation.id,
         ownerWindowId,

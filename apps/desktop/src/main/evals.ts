@@ -13,7 +13,7 @@ import {
   type EvalResult,
   type EvalRunInput,
 } from '@kai/contracts';
-import { addWorktree, changedFiles, commitWorktree, headCommit, removeWorktree, repositoryFor } from './git-worktrees';
+import { addWorktree, changedFiles, commitWorktree, headCommit, removeWorktree, repositoryFor, restoreFiles } from './git-worktrees';
 
 const MAX_RESULTS_PER_PROJECT = 200;
 const OUTPUT_TAIL = 4_000;
@@ -63,8 +63,14 @@ export interface EvalPorts {
   createConversation(projectId: string, title: string): Promise<string>;
   runAgent(request: AgentRunRequest, cwd: string): Promise<AgentRunResult>;
   runCheck(cwd: string, command: string): Promise<{ exitCode: number | null; output: string }>;
+  /** Stops a run that has gone on too long. */
+  cancel?(conversationId: string): void;
   now?(): Date;
+  timeLimitMs?: number;
 }
+
+/** A task that is still going after this long has not passed on its own. */
+const EVAL_TIME_LIMIT_MS = 20 * 60_000;
 
 /**
  * Replays a saved task. Each run starts from the same commit in a disposable copy of the project, lets one agent
@@ -114,6 +120,11 @@ export class DesktopEvals {
       await addWorktree(repository.root, directory, testCase.baseRef);
       const cwd = repository.prefix ? path.join(directory, repository.prefix) : directory;
       const conversationId = await this.ports.createConversation(project.id, `Eval: ${testCase.name} (${input.agent})`);
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        this.ports.cancel?.(conversationId);
+      }, this.ports.timeLimitMs ?? EVAL_TIME_LIMIT_MS);
       const run = await this.ports.runAgent(
         {
           conversationId,
@@ -125,12 +136,15 @@ export class DesktopEvals {
           autonomy: 'full',
           freshSession: true,
           ...(input.model ? { model: input.model } : {}),
+          ...(input.execution === 'api' && input.apiConnection ? { apiConnection: input.apiConnection } : {}),
         },
         cwd,
-      );
-      const check = await this.ports.runCheck(cwd, testCase.check);
+      ).finally(() => clearTimeout(timer));
+      // What changed is recorded as the model left it, before any protected file is put back.
       const commit = await commitWorktree(directory, 'KAI eval result').catch(() => testCase.baseRef);
       const changed = await changedFiles(directory, testCase.baseRef, commit).catch(() => []);
+      if (testCase.protect?.length) await restoreFiles(cwd, testCase.baseRef, testCase.protect);
+      const check = await this.ports.runCheck(cwd, testCase.check);
       result = {
         id: `evalrun_${randomUUID()}`,
         caseId: testCase.id,
@@ -139,14 +153,15 @@ export class DesktopEvals {
         execution: input.execution,
         route: input.route,
         ...(input.model ? { model: input.model } : {}),
+        ...providerOf(input),
         startedAt: startedAt.toISOString(),
         durationMs: (this.ports.now?.() ?? new Date()).getTime() - startedAt.getTime(),
-        agentCompleted: run.status === 'completed',
-        passed: check.exitCode === 0,
+        agentCompleted: run.status === 'completed' && !timedOut,
+        passed: check.exitCode === 0 && !timedOut,
         checkExitCode: check.exitCode,
         filesChanged: changed.length,
         ...(run.costUsd !== undefined ? { costUsd: run.costUsd } : {}),
-        ...(run.error ? { error: run.error.slice(0, 2_000) } : {}),
+        ...(timedOut ? { error: 'Stopped: the task ran past the time limit.' } : run.error ? { error: run.error.slice(0, 2_000) } : {}),
         outputTail: check.output.slice(-OUTPUT_TAIL),
       };
     } catch (error) {
@@ -158,6 +173,7 @@ export class DesktopEvals {
         execution: input.execution,
         route: input.route,
         ...(input.model ? { model: input.model } : {}),
+        ...providerOf(input),
         startedAt: startedAt.toISOString(),
         durationMs: (this.ports.now?.() ?? new Date()).getTime() - startedAt.getTime(),
         agentCompleted: false,
@@ -175,4 +191,8 @@ export class DesktopEvals {
     await this.store.write(input.projectId, { cases: latest.cases, results: [result, ...latest.results] });
     return result;
   }
+}
+
+function providerOf(input: EvalRunInput): { provider?: string } {
+  return input.execution === 'api' && input.apiConnection ? { provider: input.apiConnection.provider } : {};
 }

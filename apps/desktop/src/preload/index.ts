@@ -195,6 +195,10 @@ const bridge: KaiDesktopBridge = {
   autoStatus: (request) => ipcRenderer.invoke('auto:status', request),
   pauseAuto: (request) => ipcRenderer.invoke('auto:pause', request),
   resumeAuto: (request) => ipcRenderer.invoke('auto:resume', request),
+  readTaskQueue: (request) => ipcRenderer.invoke('task-queue:read', request),
+  saveTaskQueue: (request) => ipcRenderer.invoke('task-queue:save', request),
+  approveTaskQueue: (request) => ipcRenderer.invoke('task-queue:approve', request),
+  stopTaskQueue: (request) => ipcRenderer.invoke('task-queue:stop', request),
   onAutoChanged: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: import('@kai/contracts').AutoStatus): void => listener(payload);
     ipcRenderer.on('auto:changed', handler);
@@ -248,6 +252,7 @@ const bridge: KaiDesktopBridge = {
   saveEvalCase: (request) => ipcRenderer.invoke('evals:save-case', request),
   deleteEvalCase: (projectId, caseId) => ipcRenderer.invoke('evals:delete-case', { projectId, caseId }),
   runEval: (request) => ipcRenderer.invoke('evals:run', request),
+  setupBenchmark: () => ipcRenderer.invoke('evals:setup-benchmark', {}),
   scorecards: () => ipcRenderer.invoke('scorecards:summary', {}),
   stopWorkflow: (workflowId) => ipcRenderer.invoke('workflows:stop', { workflowId }),
   resumeWorkflow: (workflowId) => ipcRenderer.invoke('workflows:resume', { workflowId }),

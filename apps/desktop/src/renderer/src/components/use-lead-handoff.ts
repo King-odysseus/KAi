@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import type { ConversationRecord, LeadCycle, RoleTarget } from '@kai/contracts';
-import { dispatchLeadTask, type LeadHandoffMode } from './lead-handoff';
+import { dispatchLeadTask, type LeadHandoffMode, builderForLead } from './lead-handoff';
 import { unwrap } from '../types';
 
 interface HandoffSession {
@@ -56,7 +56,10 @@ export function useLeadHandoff(session: HandoffSession) {
         assertCurrent,
         getBuilder: async () => {
           const builder = snapshot.builder;
-          if (builder && builder.projectId === snapshot.projectId && builder.origin?.kind !== 'lead' && builder.origin?.kind !== 'crew' && !builder.guidedBuild?.enabled && !builder.sideOf) return load(builder.id);
+          if (builder && builder.projectId === snapshot.projectId && builder.origin?.kind !== 'lead' && builder.origin?.kind !== 'crew' && !builder.guidedBuild?.enabled && !builder.sideOf) {
+            const saved = await load(builder.id);
+            if (builderForLead(saved, sourceLeadId!)) return saved;
+          }
           return unwrap(await window.kaiDesktop.createConversation(snapshot.projectId, ''));
         },
         save: async (record) => {

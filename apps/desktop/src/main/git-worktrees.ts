@@ -371,3 +371,21 @@ export async function cleanupParallelWorktrees(
     options.log?.(`Removed old parallel folder: ${candidate}`);
   }
 }
+
+/** Puts files in a checkout back to how a commit had them. */
+export async function restoreFiles(directory: string, commit: string, files: readonly string[]): Promise<void> {
+  await git(directory, ['checkout', commit, '--', ...files]);
+}
+
+/**
+ * Makes a folder KAI owns into a repository if it is not one, commits whatever changed and returns the current commit.
+ * The person's own Git hooks are not run: this is KAI's folder and its commits are KAI's.
+ */
+export async function commitAll(directory: string, message: string): Promise<string> {
+  if (!(await exists(path.join(directory, '.git')))) await git(directory, ['init', '-q']);
+  await git(directory, ['add', '-A']);
+  if ((await git(directory, ['status', '--porcelain'])).trim()) {
+    await git(directory, ['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', message]);
+  }
+  return headCommit(directory);
+}

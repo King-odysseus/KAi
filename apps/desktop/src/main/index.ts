@@ -40,6 +40,7 @@ import { coverageNote, isSourceNeedingCoverage, testNamedFor } from './check-cov
 import { jobFileFromArgv, processHeadlessJobFile } from './headless';
 import { applyJumpList, jumpListIconPath, launchIntentFromArgv, type LaunchIntent } from './jump-list';
 import { DesktopEvals, EvalStore } from './evals';
+import { DesktopBenchmark } from './benchmark';
 import { RunScoreStore } from './run-scores';
 import { AgentExperienceStore } from './experience-store';
 import { DesktopScheduler, ScheduleStore } from './scheduler';
@@ -85,6 +86,7 @@ import { DesignProfileService } from './design-profile';
 import { DesktopTeamPlanner } from './team-planner';
 import { DesktopAutopilot } from './autopilot';
 import { DesktopAutoSession } from './auto-session';
+import { DesktopTaskQueue } from './task-queue';
 import { ArchitectCoach, ArchitectLoop, targetLabel } from './architect-loop';
 import { appendArchitectNote, type ArchitectNote } from './architect-notes';
 import { readStepNotes, tickStepInFile, writeStepFile } from './step-file';
@@ -846,6 +848,7 @@ async function startApplication(): Promise<void> {
   let teamPlanner!: DesktopTeamPlanner;
   let autopilot!: DesktopAutopilot;
   let auto!: DesktopAutoSession;
+  let taskQueue!: DesktopTaskQueue;
   let architect!: ArchitectLoop;
   let architectReadiness!: (target: RoleTarget) => Promise<ArchitectReadiness>;
   let promptGuide!: DesktopPromptGuide;
@@ -1283,13 +1286,23 @@ async function startApplication(): Promise<void> {
       await conversations.save({ ...conversation, archived: true });
       return conversation.id;
     },
-    runAgent: (request, cwd) => runConversationAgent(ipcContext!, request, null, { cwd }),
+    runAgent: (request, cwd) => runConversationAgent(ipcContext!, request, null, { cwd, unattended: true }),
     runCheck: async (cwd, command) => {
       const check = await runCheckCommand(cwd, command);
       return { exitCode: check.exitCode, output: check.output };
     },
+    cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId); },
   });
   ipcContext.evals = evals;
+  ipcContext.benchmark = new DesktopBenchmark(path.join(paths.root, 'benchmark', 'starter'), {
+    evals,
+    registerProject: async (directory, name) => {
+      const now = new Date().toISOString();
+      // Dated long ago so it does not jump to the top of the person's projects.
+      const stored = await projects.upsert({ schemaVersion: 1, id: `project_${crypto.randomUUID()}`, name, path: directory, createdAt: now, lastOpenedAt: '2000-01-01T00:00:00.000Z' });
+      return stored.id;
+    },
+  });
   scheduler = new DesktopScheduler(new ScheduleStore(path.join(paths.root, 'schedules.json')), {
     run: (schedule) => runScheduledGoal(ipcContext!, schedule),
   });
@@ -1749,6 +1762,11 @@ async function startApplication(): Promise<void> {
     now: () => Date.now(),
   }, new AutoWindowStore(path.join(paths.root, 'auto-windows.json')), architect.coach);
   ipcContext.auto = auto;
+  taskQueue = new DesktopTaskQueue(path.join(paths.root, 'task-queues'), {
+    auto,
+    createConversation: (projectId, title) => createBlankConversation(projectId, title),
+  });
+  ipcContext.taskQueue = taskQueue;
   ipcContext.architect = architect;
   ipcContext.architectReadiness = architectReadiness;
   desktopShell = shell;

@@ -227,8 +227,34 @@ export function leadExplanationFromReply(text: string): string {
   return marker ? text.slice(0, marker.index).trim() : text.trim();
 }
 
+const QUESTION_HEADING = /^\s*(?:#{1,6}\s+)?(?:\*\*)?\s*(?:open\s+|my\s+)?(?:questions?(?:\s+for\s+you)?|decisions?\s+(?:needed|for\s+you))\s*:?\s*(?:\*\*)?\s*:?\s*$/i;
+
+/**
+ * What the Lead is still asking, if anything: a questions section, or a last word outside the Builder task that ends in
+ * a question mark. A task written alongside a question is not agreed yet, so it waits for the answer.
+ */
+export function leadOpenQuestion(text: string): string | null {
+  const after = /^[ \t]*END BUILDER TASK[ \t]*$/im.exec(text);
+  const said = [leadExplanationFromReply(text), after ? text.slice(after.index + after[0].length) : '']
+    .join('\n\n').replace(/(```|~~~)[\s\S]*?\1/g, '').trim();
+  if (!said) return null;
+  const lines = said.split('\n');
+  const heading = lines.findIndex((line) => QUESTION_HEADING.test(line));
+  if (heading >= 0) {
+    const section: string[] = [];
+    for (const line of lines.slice(heading + 1)) {
+      if (/^\s*#{1,6}\s/.test(line)) break;
+      section.push(line);
+    }
+    if (section.some((line) => line.includes('?'))) return section.join('\n').trim();
+  }
+  const closing = said.split(/\n\s*\n/).at(-1)!.trim();
+  return /\?["'”’)\]*_`\s]*$/.test(closing) ? closing : null;
+}
+
 export function leadQuestionText(text: string, awaitingAnswer: boolean): string | null {
-  return awaitingAnswer && text.trim() ? text : null;
+  // With no question to pick out, the last paragraph is what the reply ended on.
+  return leadOpenQuestion(text) ?? (awaitingAnswer ? text.split(/\n[ \t]*\n/).filter((part) => part.trim()).at(-1) ?? null : null);
 }
 
 export function shouldConfirmLeadDraftReplacement(draft: string, task: string): boolean {

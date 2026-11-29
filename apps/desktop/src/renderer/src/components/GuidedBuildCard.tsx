@@ -130,10 +130,12 @@ export function GuidedBuildCard(props: GuidedBuildCardProps): ReactNode {
           <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent)]">Step {state.currentStep + 1} of {total}</span>
           <strong className="min-w-0 flex-1 text-sm">{step.title}</strong>
           {state.planTitle && <span className="text-xs text-[var(--text-dim)]">{state.planTitle}</span>}
-          {onOpenTeam && <UiButton type="button" className="secondary-button" onClick={onOpenTeam}><Users size={14} /> Plan and team</UiButton>}
-          <UiButton type="button" className="secondary-button" aria-expanded={planOpen} onClick={() => setPlanOpen((value) => !value)}><ListChecks size={14} /> {planOpen ? 'Hide plan' : 'Show plan'}</UiButton>
-          <IconButton aria-label={collapsed ? 'Expand Guided Build' : 'Collapse Guided Build'} aria-expanded={!collapsed} title={collapsed ? 'Show the Coach and the buttons' : 'Fold this to one line and give the conversation the room'} onClick={toggleCollapsed} icon={collapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />} />
-          {onDismiss && <IconButton aria-label="Hide Guided Build" title="Hide this panel completely; Guided Build stays on and comes back when you open it from the toolbar" onClick={onDismiss} icon={<X size={14} />} />}
+          <ActionsMenu ariaLabel="Guided Build actions" items={[
+            ...(onOpenTeam ? [{ key: 'team', label: 'Plan and team', icon: <Users size={14} />, onSelect: onOpenTeam }] : []),
+            { key: 'plan', label: planOpen ? 'Hide plan' : 'Show plan', icon: <ListChecks size={14} />, onSelect: () => setPlanOpen((value) => !value) },
+            { key: 'collapse', label: collapsed ? 'Expand Guided Build' : 'Collapse Guided Build', icon: collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />, onSelect: toggleCollapsed },
+            ...(onDismiss ? [{ key: 'hide', label: 'Hide Guided Build', icon: <X size={14} />, onSelect: onDismiss }] : []),
+          ]} trigger={({ onClick, expanded }) => <IconButton aria-label="Guided Build actions" title="Guided Build actions" aria-haspopup="menu" aria-expanded={expanded} onClick={onClick} icon={<ListChecks size={15} />} />} />
         </div>
         <div className="mt-3 flex gap-1.5" role="list" aria-label="Plan progress">
           {state.steps.map((item, index) => {
@@ -217,21 +219,33 @@ export function GuidedBuildCard(props: GuidedBuildCardProps): ReactNode {
             </div>
           )}
 
-          {/* Choices */}
+          {/* Choices: the way of working you picked is in view, the others are one click away */}
           {!stepDone && (
             <>
-              <div className="mt-4 flex flex-wrap gap-2">
-                <UiButton type="button" className={handsOn === 'auto' ? 'primary-button' : 'secondary-button'} disabled={disabled || Boolean(step.needsApproval)} onClick={onBuild} title={`${builderLabel} makes this change`}><Cpu size={15} /> Do it for me</UiButton>
-                <UiButton type="button" className="secondary-button" disabled={disabled} onClick={onShowCode}><Code2 size={15} /> Show me the code</UiButton>
-                <UiButton type="button" className={handsOn === 'manual' ? 'primary-button' : 'secondary-button'} disabled={disabled || !where?.path} onClick={open}><Pencil size={15} /> I'll edit it myself</UiButton>
-                {withOptions && withOptions.length > 0 && onBuildWith && (
-                  <ActionsMenu
-                    ariaLabel="Choose which model builds this step"
-                    items={withOptions.map((option) => ({ key: option.value, label: option.label, onSelect: () => onBuildWith(option.value) }))}
-                    trigger={({ onClick, expanded }) => <UiButton type="button" className="secondary-button" disabled={disabled || Boolean(step.needsApproval)} aria-haspopup="menu" aria-expanded={expanded} onClick={onClick} title="Build just this step with a different model, such as another one on your gateway. Your saved Builder does not change."><Cpu size={15} /> Another model…</UiButton>}
-                  />
-                )}
-              </div>
+              {(() => {
+                const doItForMe = <UiButton key="build" type="button" className={handsOn === 'auto' ? 'primary-button' : 'secondary-button'} disabled={disabled || Boolean(step.needsApproval)} onClick={onBuild} title={`${builderLabel} makes this change`}><Cpu size={15} /> Do it for me</UiButton>;
+                const showCode = <UiButton key="show" type="button" className={handsOn === 'auto' || handsOn === 'manual' ? 'secondary-button' : 'primary-button'} disabled={disabled} onClick={onShowCode}><Code2 size={15} /> Show me the code</UiButton>;
+                const editMyself = <UiButton key="edit" type="button" className={handsOn === 'manual' ? 'primary-button' : 'secondary-button'} disabled={disabled || !where?.path} onClick={open}><Pencil size={15} /> I'll edit it myself</UiButton>;
+                const checkEdit = <UiButton key="check" type="button" className="secondary-button" disabled={disabled || reviewBusy} onClick={onReview} title="Save your change, then the Coach checks it against the list above"><ShieldCheck size={15} /> {reviewBusy ? 'Checking…' : 'Check my edit'}</UiButton>;
+                const shown = handsOn === 'auto' ? [doItForMe] : handsOn === 'manual' ? [editMyself, checkEdit] : [showCode, checkEdit];
+                const others = [doItForMe, showCode, editMyself, checkEdit].filter((button) => !shown.some((kept) => kept.key === button.key));
+                return <div className="mt-4 flex flex-wrap items-center gap-2">
+                  {shown}
+                  <details className="guided-build-secondary-actions text-xs">
+                    <summary className="cursor-pointer text-[var(--text-muted)]">Other ways to do this step</summary>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {others}
+                      {withOptions && withOptions.length > 0 && onBuildWith && (
+                        <ActionsMenu
+                          ariaLabel="Choose which model builds this step"
+                          items={withOptions.map((option) => ({ key: option.value, label: option.label, onSelect: () => onBuildWith(option.value) }))}
+                          trigger={({ onClick, expanded }) => <UiButton type="button" className="secondary-button" disabled={disabled || Boolean(step.needsApproval)} aria-haspopup="menu" aria-expanded={expanded} onClick={onClick} title="Build just this step with a different model, such as another one on your gateway. Your saved Builder does not change."><Cpu size={15} /> Another model…</UiButton>}
+                        />
+                      )}
+                    </div>
+                  </details>
+                </div>;
+              })()}
               <p className="m-0 mt-2 text-xs text-[var(--text-dim)]">
                 <strong className="font-semibold text-[var(--text-muted)]">Do it for me</strong> uses your Builder: {builderLabel}{builderIsLocal ? ', which runs on your own models, so your subscription is only used to plan and check' : ''}. You set it in Plan and team. <strong className="font-semibold text-[var(--text-muted)]">Another model</strong> tries a different one for this step only and does not change your Builder.
               </p>
@@ -239,12 +253,6 @@ export function GuidedBuildCard(props: GuidedBuildCardProps): ReactNode {
           )}
 
           {/* The check and its verdict */}
-          {!stepDone && (
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <UiButton type="button" className="secondary-button" disabled={disabled || reviewBusy} onClick={onReview}><ShieldCheck size={15} /> {reviewBusy ? 'Checking…' : 'Check my edit'}</UiButton>
-              <span className="text-xs text-[var(--text-dim)]">Save your change, then the Coach checks it against the list above.</span>
-            </div>
-          )}
           {review && (
             <div className="mt-4 rounded-lg border border-[color:var(--border-soft)] bg-[var(--bg-shell)] p-3" role="status">
               <div className="mb-1 flex flex-wrap items-center gap-2"><Pill tone={VERDICT[review.status].tone}>{VERDICT[review.status].label}</Pill><span className="text-[11px] text-[var(--text-dim)]">{coachLabel}</span></div>
@@ -259,10 +267,13 @@ export function GuidedBuildCard(props: GuidedBuildCardProps): ReactNode {
             </div>
           )}
 
-          <div className="mt-4 flex flex-wrap gap-4 text-xs">
-            <button type="button" className="link-button" aria-expanded={editing} onClick={() => setEditing((value) => !value)}>{editing ? 'Done editing' : 'Edit this step'}</button>
-            <button type="button" className="link-button" disabled={disabled} aria-expanded={ideaOpen} title={disabled ? 'Available when the current run has finished' : undefined} onClick={() => setIdeaOpen(true)}>Add an idea to the plan</button>
-          </div>
+          <details className="guided-build-secondary-actions mt-4 text-xs">
+            <summary className="cursor-pointer text-[var(--text-muted)]">Plan and step options</summary>
+            <div className="mt-2 flex flex-wrap gap-4 text-xs">
+              <button type="button" className="link-button" aria-expanded={editing} onClick={() => setEditing((value) => !value)}>{editing ? 'Done editing' : 'Edit step details'}</button>
+              <button type="button" className="link-button" disabled={disabled} aria-expanded={ideaOpen} title={disabled ? 'Available when the current run has finished' : undefined} onClick={() => setIdeaOpen(true)}>Add an idea to the plan</button>
+            </div>
+          </details>
 
           {editing && (
             <div className="mt-3 grid gap-2 rounded-lg border border-[color:var(--border-soft)] bg-[var(--bg-shell)] p-3">

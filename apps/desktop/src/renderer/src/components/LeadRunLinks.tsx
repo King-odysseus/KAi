@@ -4,16 +4,20 @@ import { leadModelTier } from './lead-model-selection';
 import { describeRole } from './guided-build-engine';
 import type { ConversationRecord, RoleTarget } from '@kai/contracts';
 import { handoffResult, type LeadHandoff } from './lead-delivery';
+import { handoffAnchor } from './lead-handoff';
 import { UiButton } from './UiButton';
 import { unwrap } from '../types';
 import { isLeadPricePause } from './lead-review-pause';
 import type { LeadModelInventory } from './lead-model-selection';
 
-export function LeadRunLinks({ leadId, conversations, target, reviewerTarget = null, inventory, running, onOpen, onReview, onRecovery }: { leadId: string; conversations: readonly ConversationRecord[]; target: RoleTarget | null; reviewerTarget?: RoleTarget | null; inventory: LeadModelInventory; running: boolean; onOpen?: (id: string) => void; onReview?: (id: string, handoff: LeadHandoff, target: RoleTarget) => Promise<void>; onRecovery?: (builder: ConversationRecord, handoff: LeadHandoff, target: RoleTarget) => void }): ReactNode {
+export function LeadRunLinks({ leadId, turns, turnId, conversations, target, reviewerTarget = null, inventory, running, onOpen, onReview, onRecovery }: { leadId: string;
+  /** The Lead chat's turns, and the one these results are shown under. */
+  turns: ReadonlyArray<{ id: string; createdAt: string }>; turnId: string; conversations: readonly ConversationRecord[]; target: RoleTarget | null; reviewerTarget?: RoleTarget | null; inventory: LeadModelInventory; running: boolean; onOpen?: (id: string) => void; onReview?: (id: string, handoff: LeadHandoff, target: RoleTarget) => Promise<void>; onRecovery?: (builder: ConversationRecord, handoff: LeadHandoff, target: RoleTarget) => void }): ReactNode {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<Record<string, ConversationRecord>>({});
-  const relevant = conversations.filter((conversation) => conversation.leadHandoffs?.some((handoff) => handoff.leadConversationId === leadId));
+  const here = (handoff: LeadHandoff): boolean => handoff.leadConversationId === leadId && handoffAnchor(turns, handoff) === turnId;
+  const relevant = conversations.filter((conversation) => conversation.leadHandoffs?.some(here));
   const revision = relevant.map((conversation) => `${conversation.id}:${conversation.updatedAt}`).join('|');
   useEffect(() => {
     let alive = true;
@@ -26,9 +30,13 @@ export function LeadRunLinks({ leadId, conversations, target, reviewerTarget = n
     return () => { alive = false; };
   }, [leadId, revision]);
   const hydrated = relevant.map((conversation) => loaded[conversation.id]?.updatedAt === conversation.updatedAt ? loaded[conversation.id]! : conversation);
-  const links = hydrated.flatMap((conversation) => (conversation.leadHandoffs ?? []).filter((handoff) => handoff.leadConversationId === leadId).map((handoff) => ({ conversation, handoff })));
+  const links = hydrated.flatMap((conversation) => (conversation.leadHandoffs ?? []).filter(here).map((handoff) => ({ conversation, handoff })));
   if (!links.length) return null;
-  return <details open className="lead-run-links"><summary>Builder tasks and results ({links.length})</summary>
+  // Open while it still needs something, or while it is the newest thing in the chat; otherwise one line of history.
+  const open = turnId === turns.at(-1)?.id || links.some(({ handoff }) => !handoff.completion);
+  const states = { 'review-needed': 'review needed', passed: 'passed', 'needs-repair': 'needs repair', 'not-checked': 'not checked', 'needs-you': 'needs you' } as const;
+  const only = links.length === 1 ? links[0]!.handoff.completion : undefined;
+  return <details open={open} className="lead-run-links"><summary>{links.length === 1 ? `Builder result${only ? ` · ${states[only.state]}` : ''}` : `Builder tasks and results (${links.length})`}</summary>
     {error && <p role="alert">{error}</p>}
     {links.map(({ conversation, handoff }) => {
       const result = handoffResult(conversation, handoff);
@@ -44,7 +52,7 @@ export function LeadRunLinks({ leadId, conversations, target, reviewerTarget = n
         {result?.reason && <small>{result.reason}</small>}
         {handoff.completion && (handoff.completion.state !== 'passed' || handoff.completion.continuationNote) && <div role="note"><strong>Keep the project moving</strong><small>Ask Lead for a recovery step, an exact decision or independent work. This keeps failed gates open and does not start Builder. Uses the selected Lead model{target && leadModelTier(target, inventory) === 'Paid API' ? '; this planning request may incur a charge' : ''}.</small><UiButton type="button" className="secondary-button" disabled={!target || running || Boolean(busy) || !onRecovery} onClick={() => { if (target) onRecovery?.(conversation, handoff, target); }}>Plan ways forward</UiButton></div>}
         <UiButton type="button" className="secondary-button" onClick={() => onOpen?.(conversation.id)}>Open Builder</UiButton>
-        <UiButton type="button" className="secondary-button" disabled={!target || running || Boolean(busy) || !onReview} onClick={() => { if (!target || !onReview) return; setBusy(handoff.id); setError(null); void onReview(conversation.id, handoff, target).catch((caught) => setError(caught instanceof Error ? caught.message : String(caught))).finally(() => setBusy(null)); }}>{busy === handoff.id ? 'Reading result…' : pricePaused ? `Review once with Lead · ${target ? leadModelTier(target, inventory) : 'Choose model'}` : 'Review result with Lead'}</UiButton>
+        <UiButton type="button" className="secondary-button" disabled={(!result && !handoff.completion) || !target || running || Boolean(busy) || !onReview} onClick={() => { if (!target || !onReview) return; setBusy(handoff.id); setError(null); void onReview(conversation.id, handoff, target).catch((caught) => setError(caught instanceof Error ? caught.message : String(caught))).finally(() => setBusy(null)); }}>{!result && !handoff.completion ? 'Review waits for Builder’s reply' : busy === handoff.id ? 'Reading result…' : pricePaused ? `Review once with Lead · ${target ? leadModelTier(target, inventory) : 'Choose model'}` : 'Review result with Lead'}</UiButton>
         {reviewerTarget && <UiButton type="button" className="secondary-button" disabled={!result || running || Boolean(busy) || !onReview} onClick={() => { if (!onReview) return; setBusy(handoff.id); setError(null); void onReview(conversation.id, handoff, reviewerTarget).catch((caught) => setError(caught instanceof Error ? caught.message : String(caught))).finally(() => setBusy(null)); }}>Review with reviewer · {leadModelTier(reviewerTarget, inventory)}</UiButton>}
       </section>;
     })}

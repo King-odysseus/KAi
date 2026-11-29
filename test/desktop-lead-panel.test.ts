@@ -30,14 +30,14 @@ describe('shared Lead panel', () => {
     run.turns[0]!.text = 'List changed files.';
     run.leadHandoffs = [{ id: 'handoff-one', leadConversationId: 'lead-one', task: 'List changed files.', createdAt: run.createdAt, userTurnCount: 0 }];
     run.events = [{ schemaVersion: 1, id: 'git-event', taskId: run.id, type: 'tool.call', name: 'run_command', status: 'completed', timestamp: run.createdAt, input: { command: 'git diff --name-status base..HEAD' }, output: { stdout: 'M src/form.ts\nA src/helper.ts', exitCode: 0 } }];
-    const html = renderToStaticMarkup(React.createElement(LeadRunLinks, { leadId: 'lead-one', conversations: [run], target: null, inventory: { apiProviders: [], cliAgents: [] }, running: false }));
+    const html = renderToStaticMarkup(React.createElement(LeadRunLinks, { leadId: 'lead-one', turns: run.turns, turnId: 'assistant-1', conversations: [run], target: null, inventory: { apiProviders: [], cliAgents: [] }, running: false }));
     expect(html).toContain('Recorded command: git diff --name-status');
     expect(html).toContain('M src/form.ts\nA src/helper.ts');
   });
   it('makes a saved price pause actionable without rendering a chat error or assuming free usage', () => {
     const builder = conversation('Builder finished.'); builder.id = 'builder-one';
     builder.leadHandoffs = [{ id: 'handoff-one', leadConversationId: 'lead-one', task: 'Task', createdAt: builder.createdAt, userTurnCount: 0, completion: { resultTurnId: 'assistant-1', state: 'review-needed', reason: 'Review needed.', recordedAt: builder.updatedAt, checks: [], missingChecks: [], criteria: [], files: [], continuationNote: 'Paid usage could not be measured. Choose manual review before another paid request.' } }];
-    const html = renderToStaticMarkup(React.createElement(LeadRunLinks, { leadId: 'lead-one', conversations: [builder], target: { execution: 'api', api: { provider: 'deepseek', model: 'deepseek-chat' } }, inventory: { apiProviders: [], cliAgents: [] }, running: false, onReview: vi.fn() }));
+    const html = renderToStaticMarkup(React.createElement(LeadRunLinks, { leadId: 'lead-one', turns: builder.turns, turnId: 'assistant-1', conversations: [builder], target: { execution: 'api', api: { provider: 'deepseek', model: 'deepseek-chat' } }, inventory: { apiProviders: [], cliAgents: [] }, running: false, onReview: vi.fn() }));
     expect(html).toContain('Automatic review paused');
     expect(html).toContain('Normal Lead chat still works');
     expect(html).toContain('Review once with Lead · Paid API');
@@ -61,8 +61,11 @@ describe('shared Lead panel', () => {
     expect(css).toMatch(/\.lead-compose\s*\{[^}]*flex:\s*0 0 auto;/);
   });
 
-  it('always renders the API/CLI, provider/agent, and model selectors', () => {
+  it('keeps API/CLI, provider/agent, and model selectors in the closed Lead settings disclosure', () => {
     const html = markup();
+    // No model is chosen yet, so the settings start open.
+    expect(html).toContain('<details class="lead-handoff-controls" open="">');
+    expect(html).toContain('<summary>Settings · choose a model · Ask first · Read-only</summary>');
     expect(html).toContain('Lead runs on');
     expect(html).toContain('Lead agent');
     expect(html).toContain('Model');
@@ -73,7 +76,7 @@ describe('shared Lead panel', () => {
     const approvals: LeadApprovalItem[] = [{ conversationId: 'lead-one', requestId: 'approval-1', title: 'High-risk change', detail: 'This touches permissions.', risk: 'high', tool: 'edit_file' }];
     const html = markup({ running: true, error: 'Connection interrupted', conversation: conversation(longQuestion, true), approvals });
     expect(html).toContain('Connection interrupted');
-    expect(html).toContain(longQuestion);
+    expect(html).toContain(longQuestion.trim());
     expect(html).toContain('High-risk change');
     expect(html).toContain('Stop Lead');
   });

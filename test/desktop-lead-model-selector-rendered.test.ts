@@ -49,6 +49,12 @@ afterAll(async () => {
   if (server?.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
 }, 30_000);
 
+async function openReviewSettings(): Promise<void> {
+  // The Lead's settings fold to one line once a model is chosen.
+  if (await page.locator('.lead-handoff-controls').getAttribute('open') === null) await page.locator('.lead-handoff-controls > summary').click();
+  await page.locator('.lead-review-settings > summary').click();
+}
+
 async function chooseByMouse(viewportWidth: number): Promise<void> {
   await page.setViewportSize({ width: viewportWidth, height: 720 });
   await page.goto(url);
@@ -59,7 +65,8 @@ async function chooseByMouse(viewportWidth: number): Promise<void> {
   await page.getByRole('button', { name: 'Lead provider' }).click();
   await page.getByRole('option', { name: /^Local Lab/ }).click();
   expect(await page.locator('.lead-tier-label').textContent()).toMatch(/Local/);
-  expect(await page.getByRole('button', { name: 'Lead model' }).textContent()).toContain('local-small');
+  // The provider's own default model arrives a moment after the provider is chosen.
+  await expect.poll(() => page.getByRole('button', { name: 'Lead model' }).textContent()).toContain('local-small');
   await page.getByRole('button', { name: 'Lead model' }).click();
   await page.getByRole('option', { name: 'local-large', exact: true }).click();
   expect(await page.locator('.lead-tier-label').textContent()).toMatch(/Local/);
@@ -238,7 +245,7 @@ it('keeps handoff controls and their menu inside narrow and wide panes in both t
     expect(Math.abs(firstBox!.y - secondBox!.y)).toBeLessThanOrEqual(1);
     expect(firstBox!.x + firstBox!.width).toBeLessThanOrEqual(secondBox!.x);
     expect(secondBox!.x + secondBox!.width).toBeLessThanOrEqual(width + 1);
-    expect(await page.locator('.lead-handoff-controls small').count()).toBe(0);
+    expect(await page.locator('.lead-handoff-control small').count()).toBe(0);
     await handoffButton.focus();
     await accessButton.focus();
     await page.getByRole('tooltip').filter({ hasText: 'Builder access is separate' }).waitFor();
@@ -383,7 +390,7 @@ it('keeps a local Lead and separate paid reviewer choices across restart, requir
   await page.getByRole('option', { name: /^Local Lab/ }).click();
   await page.getByRole('button', { name: 'Lead model', exact: true }).click();
   await page.getByRole('option', { name: 'local-large', exact: true }).click();
-  await page.getByText('Review and continuation settings', { exact: true }).click();
+  await openReviewSettings();
   expect(await page.getByRole('switch', { name: 'Automatically review Builder results' }).getAttribute('aria-checked')).toBe('false');
   await page.getByRole('button', { name: 'Reviewer runs on', exact: true }).click();
   await page.getByRole('option', { name: /^API/ }).click();
@@ -395,7 +402,7 @@ it('keeps a local Lead and separate paid reviewer choices across restart, requir
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('handoff.lead-a')!).leadDeliverySettings?.autoReview === true);
   expect(await page.getByRole('button', { name: 'Lead model', exact: true }).textContent()).toContain('local-large');
   await page.reload();
-  await page.getByText('Review and continuation settings', { exact: true }).click();
+  await openReviewSettings();
   expect(await page.getByRole('button', { name: 'Lead model', exact: true }).textContent()).toContain('local-large');
   expect(await page.getByRole('button', { name: 'Reviewer model', exact: true }).textContent()).toContain('cloud-strong');
   expect(await page.getByRole('switch', { name: 'Automatically review Builder results' }).getAttribute('aria-checked')).toBe('true');

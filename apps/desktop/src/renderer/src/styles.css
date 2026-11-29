@@ -1772,7 +1772,11 @@ button:disabled {
 .lead-send-builder { min-height: 26px !important; margin-top: 5px; font-size: 11px !important; }
 .lead-builder-task { margin-top: 7px; border-left: 3px solid var(--accent); padding: 7px 8px; background: var(--bg-hover); }
 .lead-builder-task > strong { display: block; margin-bottom: 3px; font-size: 11px; }
-.lead-handoff-controls { display: flex; flex: 0 0 auto; align-items: flex-start; gap: 6px; min-width: 0; padding: 8px; border-bottom: 1px solid var(--border); }
+.lead-handoff-controls { display: block; flex: 0 0 auto; min-width: 0; padding: 5px 8px; border-bottom: 1px solid var(--border); font-size: 10px; }
+.lead-handoff-controls > summary { cursor: pointer; color: var(--text-muted); }
+.lead-handoff-controls > div { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; padding-top: 7px; }
+/* Handoff and access keep one row of their own, however the model controls above them wrap. */
+.lead-handoff-row { display: flex; flex: 1 0 100%; align-items: flex-start; gap: 6px; min-width: 0; }
 .lead-handoff-control { display: flex; flex: 0 1 auto; flex-direction: column; gap: 6px; min-width: 0; max-width: calc(50% - 3px); }
 .lead-handoff-control .kai-option-menu, .lead-handoff-control .kai-option-menu > button { min-width: 0; max-width: 100%; }
 .lead-handoff-control p { margin: 0; overflow-wrap: anywhere; }
@@ -14292,3 +14296,13 @@ button.tool-call-head:hover strong { color: var(--mint); }
 .lead-context-used summary, .lead-run-links summary { cursor: pointer; color: var(--text-muted); white-space: normal; overflow-wrap: anywhere; }
 .lead-context-used strong, .lead-context-used small, .lead-builder-task small { display: block; margin-top: 5px; }
 .lead-run-links pre { max-height: 180px; overflow: auto; white-space: pre-wrap; }
+
+/* The Lead's task queue and the offer to explain a finished change: layout only, colours come from what holds them. */
+.task-queue-panel > details { margin-top: 5px; }
+.task-queue-panel summary { cursor: pointer; overflow-wrap: anywhere; }
+.task-queue-panel summary svg { vertical-align: middle; }
+.task-queue-panel label { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
+.task-queue-panel textarea, .task-queue-panel input { width: 100%; font-size: 11px; }
+.learning-explain-change { flex: 0 0 auto; max-height: 40vh; margin: 4px 12px; overflow-y: auto; font-size: 12px; }
+.learning-explain-change-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.learning-explain-change form { display: flex; gap: 6px; margin-top: 6px; }

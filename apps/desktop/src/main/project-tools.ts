@@ -1173,7 +1173,8 @@ export class DesktopProjectToolRuntime {
       if (timeoutRequested) {
         return { ok: false, output: { ...output, timedOut: true, error: `Command timed out after ${input.timeout_ms ?? DEFAULT_COMMAND_TIMEOUT_MS}ms.` } };
       }
-      return { ok: result.code === 0, output };
+      const silent = this.outputLimit && result.code === 0 && !stdout.trim() && !stderr.trim();
+      return { ok: result.code === 0, output: silent ? { ...output, note: silentCommandNote(input.command) } : output };
     } catch (error) {
       if (cancellationRequested) return commandFailure('Command was cancelled.', stdout, stderr, undefined);
       if (timeoutRequested) return commandFailure(`Command timed out after ${input.timeout_ms ?? DEFAULT_COMMAND_TIMEOUT_MS}ms.`, stdout, stderr, undefined);
@@ -1454,4 +1455,12 @@ function normalizeRelative(filePath: string): string {
 
 function toolFailure(message: string): ProjectToolExecution {
   return { ok: false, output: { error: message } };
+}
+
+/** A small model reads an empty answer as a failed attempt and tries one variation after another. */
+function silentCommandNote(command: string): string {
+  const diff = /\bgit\s+diff\b/.test(command)
+    ? ' git diff on its own shows only changes that are not committed. To see committed changes, name two commits, for example: git diff <older-commit> HEAD -- <file>.'
+    : '';
+  return `The command succeeded and printed nothing. That is its answer; running it again, or a slight variation, will print nothing too.${diff}`;
 }

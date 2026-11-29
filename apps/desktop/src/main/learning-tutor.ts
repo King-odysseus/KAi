@@ -301,6 +301,9 @@ export class DesktopLearningTutor {
   async readiness(): Promise<LearningReadiness> {
     const settings = await this.settings.load();
     const learningTutor = localFirstHelperConnection(settings, 'learn');
+    const classified = modelHostOf(learningTutor, settings);
+    // A paid provider reached through an address on this computer is a relay to the cloud, and it still costs money.
+    const host = classified === 'this-computer' && !isLocalProvider(learningTutor.provider) ? 'cloud' : classified;
     const preset = directProviderPreset(learningTutor.provider);
     const supported = true;
     const credentialStored = Boolean(await this.credentials.has?.(learningTutor.credentialId));
@@ -326,6 +329,7 @@ export class DesktopLearningTutor {
       provider: learningTutor.provider,
       displayName: preset.displayName,
       model: learningTutor.model,
+      host,
       protocol: preset.protocol,
       credentialStored,
       reason,
@@ -1344,6 +1348,7 @@ function tutorPrompt(
   const action = {
     'explain-selection': 'Explain the selected code in its file and project context.',
     'explain-file': 'Explain the file structure, its role in the wider project, and the most important execution path.',
+    'explain-change': 'The active code is the diff of a change that has already passed its check. Explain what changed, why it matters, and the one idea worth remembering. Do not ask the learner to redo the change.',
     hint: 'Give the smallest useful hint; do not reveal the full solution unless assistance is copilot.',
     'check-code': 'Check the submitted code. Identify errors, invariants, and one precise next action. Do not silently rewrite the learner’s work.',
     'explain-error': 'Explain the reported error from cause to symptom, then give one bounded diagnostic action.',

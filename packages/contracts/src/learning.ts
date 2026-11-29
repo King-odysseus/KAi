@@ -11,6 +11,8 @@ export type LearningTutorScope = z.infer<typeof learningTutorScopeSchema>;
 export const learningActionSchema = z.enum([
   'explain-selection',
   'explain-file',
+  /** A short lesson about a change that has just passed its check. Asking records nothing; only keeping it does. */
+  'explain-change',
   'hint',
   'check-code',
   'explain-error',
@@ -188,6 +190,7 @@ export const learningReadinessSchema = z
     provider: z.string().min(1),
     displayName: z.string().min(1),
     model: z.string(),
+    host: z.enum(['this-computer', 'own-hardware', 'cloud']),
     protocol: z.string().min(1),
     credentialStored: z.boolean(),
     reason: z.string().nullable(),

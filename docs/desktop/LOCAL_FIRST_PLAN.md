@@ -566,6 +566,14 @@ architecture, signs off security and releases. Rules in 9.1 and 9.2 apply; notes
 - X24 review fixes: the composer starts your gateway on `gateway/coding`; nothing is sent of its own when Local first is off and nothing was chosen; retries, queued messages and side questions follow the conversation's provider; a model never carries across between the gateway and another provider; the gateway is never sent another provider's key.
 Tested with fakes; K21 was also replayed on a saved looping reply. Not yet exercised on the real gateway.
 
+2026-11-29 — X18, X21, X23 (built by parallel workers, then reviewed, repaired and wired).
+- X18 task queue: `main/task-queue.ts`, `contracts/task-queue.ts`, `LeadTaskQueue`/`TaskQueuePanel` in the Lead chat. Made from the Lead's latest proposed steps; approval is required and every task needs a check; one task at a time, each in its own conversation, with its file list; only a finished, passing run moves on; anything else parks with the reason; stop and restart never resume by themselves; passed, unchanged tasks stay passed. One running queue per project.
+- X21 layout: Guided Build controls in a menu with the chosen way of working in view; interrupted-run banners read as needing you; the Lead pane's model, handoff, access and review settings fold to one line that opens itself when a model is needed.
+- X23 "Explain this change": offered after a passing Guided Build step or Auto run, only when the tutor runs on your hardware or this computer; sends the diff only when pressed; records nothing unless "Keep this lesson" is pressed.
+Not checked by eye, and not exercised on the real gateway. Left: X20 overnight queue, X12 cloud retry, X13 local first-pass review, X14 show measures, K18 checkpoint per task.
+
+2026-11-29 — Lead and Builder fixes from first use (1.2.55). A reply with an open question holds its task; a task opens a new Builder conversation unless the open one is empty or this Lead's; results sit under the reply that sent them and review waits for the Builder; the review shows failed checks first and keeps the end of long output (it had been dropping them whole while keeping empty ones); on your own models an empty command result says it is final. Further work moves to `BUILD_WITH_ME_PLAN.md`.
+
 ### 13.1 Rounds
 | Round | Claude (engine) | Codex (product) |
 |---|---|---|

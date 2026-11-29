@@ -20,6 +20,7 @@ import { DesktopLearningTutor, groundedSourceNotes, helperWaitMessage, parseLear
 import { TeachingLibraryStore } from '../apps/desktop/src/main/teaching-library';
 import { boundedCode } from '../apps/desktop/src/renderer/src/components/CodeView';
 import { projectLessons } from '../apps/desktop/src/renderer/src/components/learning-path';
+import { buildExplainChangeRequest } from '../apps/desktop/src/renderer/src/components/explain-change';
 import { LearningBudgetGuard, LearningUsageStore } from '../apps/desktop/src/main/learning-usage';
 
 const directories: string[] = [];
@@ -141,6 +142,34 @@ describe('desktop learning mode', () => {
     // Both of the first attempt's requests used the big budget; the retry used the standard one.
     expect(asked[0]).toBe(24_000);
     expect(asked[asked.length - 1]).toBe(8_192);
+  });
+
+  it('sends a finished change’s diff to the tutor, and records nothing for having asked', async () => {
+    const bodies: string[] = [];
+    const server = http.createServer((request, response) => {
+      let raw = '';
+      request.on('data', (chunk) => { raw += chunk; });
+      request.on('end', () => {
+        bodies.push(raw);
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ output_text: JSON.stringify(tutorResponse()) }));
+      });
+    });
+    const baseUrl = await listen(server);
+    const settings = createDefaultSettings();
+    settings.learningTutor = { ...settings.learningTutor, enabled: true, provider: 'openai', model: 'test-model', baseUrl: `${baseUrl}/v1` };
+    const tutor = new DesktopLearningTutor({ load: async () => settings }, { isAvailable: () => true, get: async () => 'test-key' }, async () => temporaryDirectory());
+    const { request } = buildExplainChangeRequest({ projectId: 'project-test', diffs: [{ path: 'src/value.ts', diff: '+const changedByTheTask = 1;' }] });
+
+    await tutor.evaluateDetailed(request);
+
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toContain('changedByTheTask');
+    expect(bodies[0]).not.toContain('kai_inline_completion');
+    const store = new LearningProgressStore(await temporaryDirectory(), new NodeFileSystem());
+    const progress = await store.recordEvaluation(request, tutorResponse());
+    expect(progress.concepts).toEqual([]);
+    expect(progress.memory).toBeUndefined();
   });
 
   it('remembers lessons across files and restarts without awarding mastery for self-report', async () => {
