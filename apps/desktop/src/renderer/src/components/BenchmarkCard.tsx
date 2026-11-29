@@ -11,7 +11,7 @@ import { UiTextInput } from './UiTextInput';
 
 type Runner = Pick<EvalRunInput, 'agent' | 'execution' | 'apiConnection'> & { key: string; label: string; model: string };
 
-const minutes = (ms: number): string => `${Math.max(1, Math.round(ms / 60_000))} min`;
+const duration = (ms: number): string => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1_000))} s` : `${Math.round(ms / 60_000)} min`);
 
 /** Everything that can be asked to do the benchmark: each ready API provider and each ready command-line agent. */
 async function runners(): Promise<Runner[]> {
@@ -132,7 +132,7 @@ export function BenchmarkCard(): ReactNode {
           <tbody>{scores.map((score) => <tr key={score.label}>
             <td>{score.label}</td>
             <td>{score.passed} of {score.total}{score.tried < score.total ? ` (${score.tried} tried)` : ''}</td>
-            <td>{minutes(score.durationMs)}</td>
+            <td>{duration(score.durationMs)}</td>
             <td>{score.costUsd === undefined ? '-' : `$${score.costUsd.toFixed(2)}`}</td>
             <td className={score.meetsGate ? 'pass' : ''}>{score.meetsGate ? 'Ready' : 'Not yet'}</td>
           </tr>)}</tbody>
@@ -144,7 +144,7 @@ export function BenchmarkCard(): ReactNode {
               <td>{overview.cases.find((item) => item.id === result.caseId)?.name ?? 'Removed task'}</td>
               <td>{resultLabel(result)}</td>
               <td className={result.passed ? 'pass' : 'fail'}>{result.passed ? 'Passed' : result.agentCompleted ? 'Failed' : 'Did not finish'}</td>
-              <td>{minutes(result.durationMs)}</td>
+              <td>{duration(result.durationMs)}</td>
             </tr>)}</tbody>
           </table>
         </details>}

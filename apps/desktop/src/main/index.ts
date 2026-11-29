@@ -87,6 +87,7 @@ import { DesktopTeamPlanner } from './team-planner';
 import { DesktopAutopilot } from './autopilot';
 import { DesktopAutoSession } from './auto-session';
 import { DesktopTaskQueue } from './task-queue';
+import { DesktopBuildWithMe } from './build-with-me-service';
 import { ArchitectCoach, ArchitectLoop, targetLabel } from './architect-loop';
 import { appendArchitectNote, type ArchitectNote } from './architect-notes';
 import { readStepNotes, tickStepInFile, writeStepFile } from './step-file';
@@ -1767,6 +1768,22 @@ async function startApplication(): Promise<void> {
     createConversation: (projectId, title) => createBlankConversation(projectId, title),
   });
   ipcContext.taskQueue = taskQueue;
+  ipcContext.buildWithMe = new DesktopBuildWithMe(path.join(paths.root, 'build-with-me'), {
+    settings: () => settings.load(),
+    projectRoot: async (projectId) => {
+      const project = (await projects.list()).find((candidate) => candidate.id === projectId);
+      if (!project) throw new Error('That project is no longer in KAI.');
+      return project.path;
+    },
+    createConversation: async (projectId, title) => {
+      const conversation = await createBlankConversation(projectId, title);
+      await conversations.save({ ...conversation, archived: true });
+      return conversation.id;
+    },
+    ask: (request, ownerWindowId) => runConversationAgent(ipcContext!, request, ownerWindowId, { unattended: true }),
+    cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId); },
+    queue: taskQueue,
+  });
   ipcContext.architect = architect;
   ipcContext.architectReadiness = architectReadiness;
   desktopShell = shell;

@@ -18,6 +18,7 @@ import { startingTargets } from './model-team';
 import { LOCAL_BUILDER_ROUNDS, briefFromLaunchPrompt, describeRole, leadCoachPrompt, mergePlanProgress, stepModelChoices, type GuidedRunOverride } from './components/guided-build-engine';
 import { buildLeadModelInventory, hasLocalBuilderRun, shouldConfirmLeadDraftReplacement } from './components/lead-model-selection';
 import { providerChoiceKey, withComposerModel, workspaceConnection, workspaceProviders } from './conversation-api-provider';
+import { BuildWithMeView } from './components/BuildWithMeView';
 import { localFirstConnection } from '@kai/contracts';
 import { authoritativeLeadFiles, buildLeadRequestText, isLeadUiRequest, LEAD_DESIGN_FILES, LEAD_SPEC_FILES } from './components/lead-project-context';
 import { isLeadIdeaRequest, leadIdeaCoachPrompt, type LeadIdeaProposal } from './components/lead-idea-proposal';
@@ -1912,7 +1913,7 @@ export function App(): ReactNode {
     const compactAt = compactThresholdFor(bootstrap.settings.usageBudget, apiRun ? apiConnection?.provider ?? directApiCapability?.provider : null, modelContextFor(bootstrap.settings, runModel));
     if (conversation.origin?.kind !== 'lead' && compactAt > 0 && estimateConversationTokens(conversation) >= compactAt) {
       setAgentNotice('This conversation has grown long, so KAI is summarising the older turns first.');
-      const compacted = await window.kaiDesktop.compactConversation(conversation.id).then(unwrap).catch(() => null);
+      const compacted = await window.kaiDesktop.compactConversation(conversation.id, apiConnection ? { apiConnection } : undefined).then(unwrap).catch(() => null);
       if (compacted) {
         setConversations((current) => current.map((item) => item.id === compacted.id ? compacted : item));
         setAgentNotice(`Summarised ${compacted.compaction?.originalTurns ?? 0} earlier turns to keep this conversation fast.`);
@@ -2518,7 +2519,7 @@ export function App(): ReactNode {
 
   async function compactConversationNow(conversationId: string): Promise<void> {
     const compacted = await perform(
-      () => window.kaiDesktop.compactConversation(conversationId).then(unwrap),
+      () => window.kaiDesktop.compactConversation(conversationId, conversationId === activeConversation?.id && executionMode === 'api' && selectedApiConnection ? { apiConnection: selectedApiConnection } : undefined).then(unwrap),
       'Compacting conversation context',
     );
     if (!compacted) return;
@@ -2548,7 +2549,7 @@ export function App(): ReactNode {
     if (!bootstrap || !activeConversation) return;
     const source = activeConversation;
     const compacted = await perform(
-      () => window.kaiDesktop.compactConversation(source.id).then(unwrap),
+      () => window.kaiDesktop.compactConversation(source.id, executionMode === 'api' && selectedApiConnection ? { apiConnection: selectedApiConnection } : undefined).then(unwrap),
       'Summarising this conversation',
     );
     if (!compacted?.compaction) return;
@@ -3106,6 +3107,8 @@ export function App(): ReactNode {
             onIncomingPlanUsed={() => setIncomingTeamPlan(null)}
           />
         );
+      case 'build':
+        return <BuildWithMeView project={activeProject ?? null} settings={bootstrap.settings} agentCapabilities={agentCapabilities} onOpenConversation={(id) => void openConversation(id)} onReviewChanges={() => setView('git')} />;
       case 'crew':
         return <CrewView goalRequest={crewGoalRequest} activeProject={activeProject} agentCapabilities={agentCapabilities} settings={bootstrap.settings} onOpenGit={() => setView('git')} onOpenPreview={() => setPreviewOpen(true)} onOpenConversation={(id) => void openConversation(id)} onRunCommand={(command) => { setTerminalCommand({ command, nonce: Date.now() }); setTerminalOpen(true); }} />;
       case 'history':

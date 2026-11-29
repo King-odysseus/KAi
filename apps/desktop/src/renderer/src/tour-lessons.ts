@@ -29,6 +29,17 @@ const RAIL: TourStep = {
 
 export const TOUR_LESSONS: TourLesson[] = [
   {
+    view: 'build',
+    title: 'Build with me',
+    summary: 'Go from a sentence to a checked change',
+    steps: [
+      RAIL,
+      { target: '.bwm-compose', title: 'Say what you want', body: 'Describe the change in your own words. The Planner reads the project, asks what it needs to know, and writes a one-page brief for you to correct. Nothing changes until you approve the tasks.' },
+      { target: '.bwm-steps', title: 'Five steps', body: 'Describe, brief, tasks, build and report. Each task has its own check, and KAI moves on only when it passes. When something needs you, the report says what and why.' },
+      { target: '.bwm-header', title: 'Where it runs', body: 'Choose your gateway only, your gateway with cloud help, or cloud only. Gateway only never uses a cloud model.' },
+    ],
+  },
+  {
     view: 'workspace',
     title: 'Workspace',
     summary: 'Tell an agent what to build',

@@ -1,6 +1,6 @@
 # Build with me: the plan
 
-Written 2026-11-29. Status: agreed. B1 is built and waiting to be run.
+Written 2026-11-29. Status: agreed. B1 done (section 7). B2 built, waiting for its first real use.
 
 ## 1. Goal
 
@@ -35,11 +35,11 @@ KAI is shared with people who have no capable hardware of their own, so cloud an
 
 | Setting | Planner | Worker | Rescue after two failed tries |
 |---|---|---|---|
-| Mac only (own hardware) | own | own | none: the task is set aside with the reason |
-| Mac + cloud help (default when both are set up) | cloud | own | cloud, within a spending limit |
+| Gateway only (your own hardware) | own | own | none: the task is set aside with the reason |
+| Gateway + cloud help (default when both are set up) | cloud | own | cloud, within a spending limit |
 | Cloud only | cloud | cloud | the same or a stronger cloud model |
 
-"Mac only" never sends anything to a cloud provider.
+"Gateway only" never sends anything to a cloud provider. "Gateway" also covers a model server on this computer.
 
 ### 4.2 The flow
 
@@ -106,6 +106,11 @@ nothing is deleted.
 Done when: a small feature can go from a sentence to a passing check without leaving the conversation, in each of the
 three settings.
 
+Built 2026-11-29, not yet tried with real models: the screen and its five steps, the three-way switch, the brief in
+`.kai/brief.md`, task approval with a pace, the build through the task queue (which can now pause between tasks) and the
+report. Not done: moving Lead, Crew and Guided Build under "Advanced". In B2 a rescue model is not called yet (B3), and
+"Work down the list" can still stop to ask before a command (B4 covers unattended runs).
+
 ### B3. Rescue and undo
 
 Cloud rescue after two failed tries, with the spending limit and a visible notice. An undo point per task: keep on
@@ -120,13 +125,28 @@ report. Offered only for a model that meets the gate.
 
 Done when: a list of five tasks runs unattended with nothing left broken.
 
+What to expect overnight: a feature or one phase of a larger project, already agreed in the brief and split into tasks
+with real checks. Not a large project from an idea to finished product in one night: decisions only the owner can make,
+how screens look and feel, and anything without a check still need a person. A large project is a run of such nights,
+each reviewed in the morning.
+
 ### After a few weeks of use
 
 Remove the older screens that were not used.
 
 ## 7. Benchmark results
 
-None yet. The benchmark is built: Settings, then project automation, then "Model benchmark".
+2026-11-29, starter set of ten tasks, run from Settings, Project automation, Model benchmark.
+
+| Model | Passed | Total time | Per task | Cost |
+|---|---|---|---|---|
+| Own hardware, `gateway/coding` | 10 of 10 | 4 min 52 s | 19 to 38 s | $0.00 |
+| DeepSeek, `deepseek-v4-pro` | 10 of 10 | 4 min 45 s | 21 to 46 s | $0.28 |
+
+Both meet the gate. What this shows: given a small, clearly described task with a check, the model on our own hardware
+did as well and as fast as the paid one, at no cost. What it does not show: how either does in a large existing
+project, or when the task is vague. The starter set is too easy to tell them apart, so harder tasks taken from real
+projects (several files, the project's own tests) are to be added before unattended runs are relied on.
 
 ## 8. Open decisions
 

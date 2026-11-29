@@ -1,0 +1,58 @@
+import { runsOnOwnHardware, type AgentCapability, type AppSettings, type BuildBrief, type BuildQuestion, type RoleTarget } from '@kai/contracts';
+import { providerChoiceKey, workspaceProviders } from '../conversation-api-provider';
+import { buildLeadModelInventory } from './lead-model-selection';
+
+export interface CloudChoice {
+  key: string;
+  label: string;
+  target: RoleTarget;
+}
+
+/** Who can do the cloud work: every ready provider that is not your own hardware, and every ready command-line agent. */
+export function cloudChoices(settings: AppSettings, credentialIds: readonly string[], agents: readonly AgentCapability[]): CloudChoice[] {
+  const inventory = buildLeadModelInventory({ settings, credentialIds, agents });
+  const api = workspaceProviders(inventory.apiProviders, settings.directApi, null)
+    .filter((item) => item.available)
+    .map((item): CloudChoice => ({
+      key: providerChoiceKey(item),
+      label: `${item.label}${item.defaultModel ? ` · ${item.defaultModel}` : ''}`,
+      target: { execution: 'api', api: { provider: item.provider, credentialId: item.credentialId, ...(item.baseUrl ? { baseUrl: item.baseUrl } : {}), ...(item.defaultModel ? { model: item.defaultModel } : {}) } },
+    }))
+    .filter((choice) => !runsOnOwnHardware(choice.target, settings));
+  // The provider in Settings comes first, because it is the one the person already works with.
+  const preferred = `${settings.directApi.provider}:${settings.directApi.credentialId}`;
+  api.sort((left, right) => Number(right.key === preferred) - Number(left.key === preferred));
+  const cli = inventory.cliAgents.filter((item) => item.available)
+    .map((item): CloudChoice => ({ key: `cli:${item.agent}`, label: `${item.label} (command line)`, target: { execution: 'cli', agent: item.agent } }));
+  return [...api, ...cli];
+}
+
+export function cloudKey(target: RoleTarget | null): string {
+  if (!target) return '';
+  if (target.execution === 'cli') return `cli:${target.agent}`;
+  return target.api ? providerChoiceKey({ provider: target.api.provider, credentialId: target.api.credentialId }) : '';
+}
+
+/** The answers as the message the Planner reads. Nothing is sent for a question left blank. */
+export function answersText(questions: readonly BuildQuestion[], answers: Readonly<Record<number, string>>): string {
+  return questions.flatMap((question, index) => {
+    const answer = answers[index]?.trim();
+    return answer ? [`${question.text}\n${answer}`] : [];
+  }).join('\n\n');
+}
+
+const lines = (text: string): string[] => text.split('\n').map((item) => item.replace(/^\s*[-*]\s*/, '').trim()).filter(Boolean).slice(0, 20).map((item) => item.slice(0, 500));
+
+export interface BriefDraft { title: string; building: string; included: string; excluded: string; works: string }
+
+export const draftOfBrief = (brief: BuildBrief): BriefDraft => ({
+  title: brief.title, building: brief.building, included: brief.included.join('\n'), excluded: brief.excluded.join('\n'), works: brief.works.join('\n'),
+});
+
+export const briefOfDraft = (draft: BriefDraft): BuildBrief => ({
+  title: draft.title.trim().slice(0, 120),
+  building: draft.building.trim().slice(0, 2_000),
+  included: lines(draft.included),
+  excluded: lines(draft.excluded),
+  works: lines(draft.works),
+});

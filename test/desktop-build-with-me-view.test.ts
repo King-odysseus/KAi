@@ -1,0 +1,43 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { createDefaultSettings, runsOnOwnHardware, type TaskQueue } from '@kai/contracts';
+import { answersText, briefOfDraft, cloudChoices } from '../apps/desktop/src/renderer/src/components/build-with-me';
+import { QueueCard, TasksCard } from '../apps/desktop/src/renderer/src/components/BuildWithMeSteps';
+
+const task = { title: 'Add the field', instructions: 'Add it.', files: [], check: '' };
+const nothing = () => undefined;
+const tasksCard = (check: string, blocked: string | null = null) => renderToStaticMarkup(createElement(TasksCard, { tasks: [{ ...task, check }], pace: 'between', busy: false, blocked, onChange: nothing, onPace: nothing, onApprove: nothing, children: null }));
+const queue = (state: TaskQueue['state'], second: 'pending' | 'parked'): TaskQueue => ({
+  schemaVersion: 1, id: 'q', projectId: 'p', sourceConversationId: 's', state, currentTaskId: null, updatedAt: 'now',
+  settings: { agent: 'claude', execution: 'api', route: 'direct', autonomy: 'autoEdit' },
+  tasks: ['passed', second].map((value, index) => ({ id: `t${index}`, title: `Task ${index + 1}`, instructions: 'i', allowedFiles: [], checkCommand: 'npm test', state: value as 'passed', reason: value === 'parked' ? 'The check still fails.' : null, conversationId: `c${index}` })),
+});
+const queueCard = (value: TaskQueue, report: boolean) => renderToStaticMarkup(createElement(QueueCard, { queue: value, report, busy: false, onContinue: nothing, onStop: nothing, onOpenConversation: nothing, onReviewChanges: nothing }));
+
+describe('the Build with me screen', () => {
+  it('cannot start a task that has no check', () => {
+    expect(tasksCard('')).toMatch(/<button[^>]*disabled=""[^>]*>Approve and start/);
+    expect(tasksCard('npm test')).not.toMatch(/<button[^>]*disabled=""[^>]*>Approve and start/);
+    expect(tasksCard('npm test', 'No cloud model is chosen.')).toContain('No cloud model is chosen.');
+  });
+
+  it('waits to be told between tasks, and says plainly what needs you', () => {
+    expect(queueCard(queue('paused', 'pending'), false)).toContain('Continue to the next task');
+    const report = queueCard(queue('parked', 'parked'), true);
+    expect(report).toContain('1 of 2 passed. 1 needs you.');
+    expect(report).toContain('The check still fails.');
+  });
+
+  it('never offers your own hardware as the cloud model', () => {
+    const settings = { ...createDefaultSettings(), gatewayOwnHardware: true, gatewayAwayUrl: 'https://gateway.example/v1', gatewayCredentialId: 'gateway-key' };
+    const choices = cloudChoices(settings, ['gateway-key', 'provider.deepseek'], []);
+    expect(choices.length).toBeGreaterThan(0);
+    for (const choice of choices) expect(runsOnOwnHardware(choice.target, settings)).toBe(false);
+  });
+
+  it('sends only the questions that were answered, and tidies an edited brief', () => {
+    expect(answersText([{ text: 'Who?', options: [] }, { text: 'Where?', options: [] }], { 1: ' Here ' })).toBe('Where?\nHere');
+    expect(briefOfDraft({ title: ' T ', building: 'B', included: '- one\n\n* two', excluded: '', works: '' }).included).toEqual(['one', 'two']);
+  });
+});

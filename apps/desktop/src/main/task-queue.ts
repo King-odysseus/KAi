@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { autoStartInputSchema, taskQueueSchema, type TaskQueue, type TaskQueueTask } from '@kai/contracts';
 import type { DesktopAutoSession } from './auto-session';
+import { replaceFile } from './replace-file';
 
 export interface TaskQueuePorts {
   auto: Pick<DesktopAutoSession, 'start' | 'status' | 'stop' | 'isRunning'>;
@@ -133,8 +134,9 @@ export class DesktopTaskQueue {
       run.conversationId = conversation.id;
       await change(task.id, { state: 'running', reason: null, conversationId: conversation.id });
       if (run.stopped) return;
+      const { pauseBetween, ...runSettings } = queue.settings;
       await this.ports.auto.start(autoStartInputSchema.parse({
-        ...queue.settings,
+        ...runSettings,
         projectId: queue.projectId,
         conversationId: conversation.id,
         prompt: task.instructions,
@@ -165,6 +167,10 @@ export class DesktopTaskQueue {
         return;
       }
       await change(task.id, { state: 'passed', reason: null }, null);
+      if (pauseBetween && !run.stopped && queue.tasks.some((item) => item.state !== 'passed')) {
+        await this.write({ ...queue, state: 'paused', currentTaskId: null, updatedAt: this.now() });
+        return;
+      }
     }
     if (!run.stopped) await this.write({ ...queue, state: 'finished', currentTaskId: null, updatedAt: this.now() });
   }
@@ -215,7 +221,7 @@ export class DesktopTaskQueue {
       await fs.mkdir(path.dirname(file), { recursive: true });
       const temporary = `${file}.${randomUUID()}.tmp`;
       await fs.writeFile(temporary, JSON.stringify(queue, null, 2), 'utf8');
-      await fs.rename(temporary, file);
+      await replaceFile(temporary, file);
     });
     this.writing = next.catch(() => undefined);
     return next;

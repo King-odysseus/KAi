@@ -1,0 +1,101 @@
+import { jsonrepair } from 'jsonrepair';
+import { z } from 'zod';
+import { buildBriefSchema, buildQuestionSchema, buildTaskSchema, type BuildBrief, type BuildSession } from '@kai/contracts';
+
+/** What the Planner is being asked for: questions or a brief, or the list of tasks for an agreed brief. */
+export type PlannerStage = 'brief' | 'tasks';
+
+const START = 'BUILD_REPLY';
+const END = 'END_BUILD_REPLY';
+const HISTORY_CHARS = 8_000;
+
+const BRIEF_SHAPE = `{
+  "say": "one or two plain sentences to the person",
+  "questions": [{"text": "a question", "options": ["short answer", "another"]}],
+  "brief": null or {"title": "short name", "building": "what is being built", "included": ["..."], "excluded": ["..."], "works": ["how we will know it works"]}
+}`;
+const TASKS_SHAPE = `{
+  "say": "one or two plain sentences to the person",
+  "tasks": [{"title": "one small step", "instructions": "exactly what to change and why", "files": ["project-relative path"], "check": "a command"}]
+}`;
+
+export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>, stage: PlannerStage): string {
+  const history: string[] = [];
+  let used = 0;
+  // The newest messages matter most, so they are kept when there is not room for all of them.
+  for (const message of [...session.messages].reverse()) {
+    const text = `${message.role === 'you' ? 'Person' : message.role === 'planner' ? 'You' : 'KAI'}: ${message.text.slice(0, 3_000)}`;
+    if (history.length && used + text.length > HISTORY_CHARS) break;
+    history.unshift(text);
+    used += text.length;
+  }
+  const rules = stage === 'brief'
+    ? [
+      'Your job now: understand what the person wants.',
+      'Ask only questions whose answers change what gets built, at most three, each with two to four short options where that is natural.',
+      'While anything is still open, ask and set "brief" to null. Once nothing is, return no questions and the one-page brief.',
+      'When a brief already exists and the person asks for a change, return the whole corrected brief.',
+      `Shape:\n${BRIEF_SHAPE}`,
+    ]
+    : [
+      'Your job now: split the agreed brief into the fewest small tasks that build it, in order, at most twelve.',
+      'Each task is one change a smaller model can finish without guessing: say exactly what to change, and name the few files it may change.',
+      'Each task has one check: a command this project really has, which fails before the task and passes after it. Read the project to find it. Never invent a command.',
+      'If a task cannot be checked, use the closest real check (a build or a type check) and say so in "say".',
+      `Shape:\n${TASKS_SHAPE}`,
+    ];
+  return [
+    'You are the Planner in KAI\'s "Build with me". Read the project to answer well. Do not edit files and do not run anything that changes them.',
+    'Speak plainly and briefly to someone who is learning.',
+    ...rules,
+    session.brief ? `The brief so far:\n${JSON.stringify(session.brief)}` : 'There is no brief yet.',
+    `The conversation so far:\n${history.join('\n\n')}`,
+    `Reply with only one JSON object between a line "${START}" and a line "${END}".`,
+  ].join('\n\n').slice(0, 20_000);
+}
+
+const text = z.string().transform((value) => value.trim());
+const briefReply = z.object({
+  say: text.optional().default(''),
+  questions: z.array(buildQuestionSchema.partial({ options: true })).max(5).optional().default([]),
+  brief: buildBriefSchema.partial({ excluded: true, included: true, works: true }).nullable().optional().default(null),
+});
+const tasksReply = z.object({
+  say: text.optional().default(''),
+  tasks: z.array(buildTaskSchema.partial({ files: true, check: true })).min(1).max(30),
+});
+
+export interface PlannerReply {
+  say: string;
+  questions: Array<z.infer<typeof buildQuestionSchema>>;
+  brief: BuildBrief | null;
+  tasks: Array<z.infer<typeof buildTaskSchema>>;
+}
+
+/** Reads the Planner's reply, forgiving how a model wraps its JSON but not what must be in it. */
+export function parsePlannerReply(output: string, stage: PlannerStage): PlannerReply {
+  const marked = new RegExp(`${START}\\s*([\\s\\S]*?)\\s*${END}`).exec(output)?.[1];
+  const open = output.indexOf('{');
+  const close = output.lastIndexOf('}');
+  const body = (marked ?? (open >= 0 && close > open ? output.slice(open, close + 1) : '')).replace(/^```(?:json)?\s*|\s*```$/g, '');
+  if (!body.trim()) throw new Error('The reply had no JSON object in it.');
+  const value: unknown = JSON.parse(jsonrepair(body));
+  if (stage === 'tasks') {
+    const reply = tasksReply.parse(value);
+    return { say: reply.say, questions: [], brief: null, tasks: reply.tasks.map((task) => ({ ...task, files: task.files ?? [], check: task.check ?? '' })) };
+  }
+  const reply = briefReply.parse(value);
+  const questions = reply.questions.map((question) => ({ text: question.text, options: question.options ?? [] }));
+  // An open question comes before anything else, whatever else the reply holds.
+  const brief = !questions.length && reply.brief
+    ? { ...reply.brief, included: reply.brief.included ?? [], excluded: reply.brief.excluded ?? [], works: reply.brief.works ?? [] }
+    : null;
+  if (!questions.length && !brief) throw new Error('The reply had neither questions nor a brief.');
+  return { say: reply.say, questions, brief, tasks: [] };
+}
+
+/** The brief as the file the project keeps, and as the memory every task starts from. */
+export function briefMarkdown(brief: BuildBrief): string {
+  const list = (title: string, items: readonly string[]): string => (items.length ? `\n## ${title}\n\n${items.map((item) => `- ${item}`).join('\n')}\n` : '');
+  return `# ${brief.title}\n\n${brief.building}\n${list('Included', brief.included)}${list('Not included', brief.excluded)}${list('How we will know it works', brief.works)}`;
+}

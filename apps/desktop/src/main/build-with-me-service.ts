@@ -1,0 +1,262 @@
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import {
+  buildChoice,
+  buildSessionSchema,
+  type AgentRunRequest,
+  type AgentRunResult,
+  type AppSettings,
+  type BuildApproveBriefInput,
+  type BuildApproveTasksInput,
+  type BuildMessage,
+  type BuildRoles,
+  type BuildSendInput,
+  type BuildSession,
+  type BuildView,
+  type RoleTarget,
+  type TaskQueue,
+} from '@kai/contracts';
+import { briefMarkdown, parsePlannerReply, plannerPrompt, type PlannerReply, type PlannerStage } from './build-planner';
+import { replaceFile } from './replace-file';
+import type { DesktopTaskQueue } from './task-queue';
+
+export interface BuildWithMePorts {
+  settings(): Promise<AppSettings>;
+  projectRoot(projectId: string): Promise<string>;
+  /** A conversation for one Planner call, kept out of the person's list. */
+  createConversation(projectId: string, title: string): Promise<string>;
+  /** Runs the Planner: read-only, and never waiting for an approval. */
+  ask(request: AgentRunRequest, ownerWindowId: number): Promise<Pick<AgentRunResult, 'status' | 'output' | 'error'>>;
+  cancel(conversationId: string): void;
+  queue: Pick<DesktopTaskQueue, 'read' | 'save' | 'approve' | 'stop'>;
+  now?(): string;
+}
+
+const CLOSED = 'KAI closed while the Planner was working. Send your message again.';
+const BUSY = 'The Planner is still working. Wait for it, or stop it.';
+const BUILDING = 'The build is running. Stop it before changing the plan.';
+
+/** How one role's choice is asked for in an agent run. */
+function runWith(target: RoleTarget): Pick<AgentRunRequest, 'agent' | 'apiConnection' | 'model'> & { execution: 'api' | 'cli'; route: 'direct' } {
+  if (target.execution === 'api') {
+    return { agent: 'claude', execution: 'api', route: 'direct', ...(target.api ? { apiConnection: target.api, ...(target.api.model ? { model: target.api.model } : {}) } : {}) };
+  }
+  return { agent: target.agent ?? 'claude', execution: 'cli', route: 'direct', ...(target.model ? { model: target.model } : {}) };
+}
+
+/**
+ * One request taken from a sentence to a checked change: the Planner asks and writes the brief and the task list, the
+ * person approves each, and the task queue builds it. One session per project.
+ */
+export class DesktopBuildWithMe {
+  /** The Planner call that may still change a project's session. Stopping or replacing it removes the entry. */
+  private readonly planning = new Map<string, string>();
+  private writing: Promise<void> = Promise.resolve();
+
+  constructor(private readonly directory: string, private readonly ports: BuildWithMePorts) {}
+
+  async read(projectId: string): Promise<BuildView> {
+    let session = await this.load(projectId);
+    if (!session) return { session: null, queue: null };
+    if (session.planning && this.planning.get(projectId) !== session.planning) {
+      // Looked at again: the call may have finished between the first read and this check.
+      session = (await this.load(projectId))!;
+      if (session.planning && this.planning.get(projectId) !== session.planning) session = await this.write({ ...session, planning: null, error: CLOSED });
+    }
+    const queue = session.queueId ? await this.ports.queue.read(projectId, session.id) : null;
+    // The step shown follows the build: it is a report as soon as nothing more will happen by itself.
+    const step = session.step === 'build' && queue && (queue.state === 'finished' || queue.state === 'parked') ? 'report' : session.step;
+    return { session: { ...session, step }, queue };
+  }
+
+  /** A message from the person: a new request, an answer, or a correction to the brief or the tasks. */
+  async send(input: BuildSendInput, ownerWindowId: number): Promise<BuildView> {
+    const view = await this.read(input.projectId);
+    let session = view.session ?? this.fresh(input.projectId);
+    if (session.planning) throw new Error(BUSY);
+    if (view.queue?.state === 'running') throw new Error(BUILDING);
+    const roles = await this.roles(input.mode, input.cloud);
+    // After a build, the next message starts the next piece of work. The brief stays: it is the project's memory.
+    if (session.step === 'build' || session.step === 'report') session = { ...session, step: 'describe', tasks: [], questions: [], queueId: null };
+    session = { ...session, mode: input.mode, cloud: input.cloud, error: null, messages: said(session.messages, 'you', input.text, this.now()) };
+    return this.plan(session, session.step === 'tasks' ? 'tasks' : 'brief', roles, ownerWindowId);
+  }
+
+  async approveBrief(input: BuildApproveBriefInput, ownerWindowId: number): Promise<BuildView> {
+    const { session } = await this.read(input.projectId);
+    if (!session || (session.step !== 'brief' && session.step !== 'tasks')) throw new Error('There is no brief waiting for approval.');
+    if (session.planning) throw new Error(BUSY);
+    const roles = await this.roles(session.mode, session.cloud);
+    const file = path.join(await this.ports.projectRoot(input.projectId), '.kai', 'brief.md');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, briefMarkdown(input.brief), 'utf8');
+    return this.plan(
+      { ...session, brief: input.brief, step: 'tasks', tasks: [], questions: [], error: null, messages: said(session.messages, 'kai', 'Brief approved and saved as .kai/brief.md. Split it into tasks.', this.now()) },
+      'tasks',
+      roles,
+      ownerWindowId,
+    );
+  }
+
+  async approveTasks(input: BuildApproveTasksInput, ownerWindowId: number): Promise<BuildView> {
+    const { session } = await this.read(input.projectId);
+    if (!session || session.step !== 'tasks' || !session.brief) throw new Error('There is no task list waiting for approval.');
+    if (session.planning) throw new Error(BUSY);
+    const missing = input.tasks.find((task) => !task.check.trim());
+    if (missing) throw new Error(`“${missing.title}” needs a check command before the build can start.`);
+    const roles = await this.roles(input.mode, input.cloud);
+    const brief = briefMarkdown(session.brief).slice(0, 6_000);
+    const queue: TaskQueue = {
+      schemaVersion: 1,
+      id: `build_${randomUUID()}`,
+      projectId: input.projectId,
+      sourceConversationId: session.id,
+      state: 'draft',
+      settings: { ...runWith(roles.worker), autonomy: input.pace === 'watch' ? 'ask' : 'autoEdit', pauseBetween: input.pace !== 'through' },
+      tasks: input.tasks.map((task) => ({
+        id: `task_${randomUUID()}`,
+        title: task.title,
+        instructions: `${task.instructions}\n\nThis is one task from the agreed brief below. Do only this task.\n\n${brief}`.slice(0, 20_000),
+        allowedFiles: task.files,
+        checkCommand: task.check,
+        state: 'pending' as const,
+        reason: null,
+        conversationId: null,
+      })),
+      currentTaskId: null,
+      updatedAt: this.now(),
+    };
+    const saved = await this.ports.queue.save(queue);
+    // If it cannot start (another queue is running in this project), the list stays here to be approved later.
+    await this.ports.queue.approve(saved.id, ownerWindowId);
+    await this.write({ ...session, step: 'build', mode: input.mode, cloud: input.cloud, pace: input.pace, tasks: input.tasks, queueId: saved.id, error: null });
+    return this.read(input.projectId);
+  }
+
+  /** Goes on after a pause, or tries again from the first task that has not passed. */
+  async continue(projectId: string, ownerWindowId: number): Promise<BuildView> {
+    const { session, queue } = await this.read(projectId);
+    if (!session?.queueId || !queue) throw new Error('There is no build to continue.');
+    await this.ports.queue.approve(session.queueId, ownerWindowId);
+    await this.write({ ...session, step: 'build', error: null });
+    return this.read(projectId);
+  }
+
+  async stop(projectId: string): Promise<BuildView> {
+    const { session } = await this.read(projectId);
+    if (!session) return { session: null, queue: null };
+    if (session.planning) {
+      this.planning.delete(projectId);
+      this.ports.cancel(session.planning);
+      await this.write({ ...session, planning: null, error: 'Stopped by you.' });
+    } else if (session.queueId) {
+      await this.ports.queue.stop(session.queueId);
+    }
+    return this.read(projectId);
+  }
+
+  /** Puts this piece of work away. The brief file in the project stays. */
+  async reset(projectId: string): Promise<BuildView> {
+    await this.stop(projectId);
+    await this.writing;
+    await fs.rm(this.file(projectId), { force: true });
+    return { session: null, queue: null };
+  }
+
+  private async plan(session: BuildSession, stage: PlannerStage, roles: BuildRoles, ownerWindowId: number): Promise<BuildView> {
+    if (this.planning.has(session.projectId)) throw new Error(BUSY);
+    // Claimed before anything is awaited, so two messages cannot both start a Planner.
+    const claim = `claim_${randomUUID()}`;
+    this.planning.set(session.projectId, claim);
+    let started: BuildSession;
+    try {
+      const conversationId = await this.ports.createConversation(session.projectId, `Plan: ${session.brief?.title ?? session.messages.at(-1)?.text ?? 'Build with me'}`.slice(0, 64));
+      this.planning.set(session.projectId, conversationId);
+      started = await this.write({ ...session, planning: conversationId });
+    } catch (error) {
+      this.planning.delete(session.projectId);
+      throw error;
+    }
+    void this.runPlanner(started, stage, roles, ownerWindowId).catch(() => undefined);
+    return { session: started, queue: null };
+  }
+
+  private async runPlanner(session: BuildSession, stage: PlannerStage, roles: BuildRoles, ownerWindowId: number): Promise<void> {
+    const conversationId = session.planning!;
+    const current = (): boolean => this.planning.get(session.projectId) === conversationId;
+    const ask = async (prompt: string): Promise<string> => {
+      const result = await this.ports.ask({ conversationId, prompt, ...runWith(roles.planner), autonomy: 'plan', freshSession: true }, ownerWindowId);
+      if (result.status !== 'completed' || !result.output.trim()) throw new Error(result.error || 'The Planner did not finish its reply.');
+      return result.output;
+    };
+    let patch: Partial<BuildSession>;
+    try {
+      const prompt = plannerPrompt(session, stage);
+      const first = await ask(prompt);
+      let reply: PlannerReply;
+      try {
+        reply = parsePlannerReply(first, stage);
+      } catch (error) {
+        if (!current()) return;
+        // One chance to put the reply right, with what was wrong with it.
+        reply = parsePlannerReply(await ask(`${prompt.slice(0, 14_000)}\n\nYour last reply could not be used (${messageOf(error).slice(0, 300)}). Reply again with only the JSON object.\nLast reply:\n${first.slice(0, 3_000)}`), stage);
+      }
+      patch = stage === 'tasks'
+        ? { step: 'tasks', tasks: reply.tasks, questions: [] }
+        : { step: reply.brief ? 'brief' : 'describe', questions: reply.questions, brief: reply.brief ?? session.brief };
+      const words = [reply.say, ...reply.questions.map((question, index) => `${index + 1}. ${question.text}`)].filter(Boolean).join('\n');
+      if (words) patch.messages = said(session.messages, 'planner', words, this.now());
+    } catch (error) {
+      patch = { error: messageOf(error).slice(0, 2_000) };
+    }
+    if (!current()) return;
+    const latest = await this.load(session.projectId);
+    if (latest && current()) await this.write({ ...latest, ...patch, planning: null });
+    if (current()) this.planning.delete(session.projectId);
+  }
+
+  private async roles(mode: BuildSendInput['mode'], cloud: RoleTarget | null): Promise<BuildRoles> {
+    const choice = buildChoice(mode, { settings: await this.ports.settings(), cloud });
+    if ('unavailable' in choice) throw new Error(choice.unavailable);
+    return choice.roles;
+  }
+
+  private fresh(projectId: string): BuildSession {
+    return { schemaVersion: 1, id: `buildsession_${randomUUID()}`, projectId, step: 'describe', mode: 'own', cloud: null, pace: 'between', messages: [], questions: [], brief: null, tasks: [], queueId: null, planning: null, error: null, updatedAt: this.now() };
+  }
+
+  private now(): string { return this.ports.now?.() ?? new Date().toISOString(); }
+
+  private file(projectId: string): string {
+    return path.join(this.directory, `${encodeURIComponent(projectId).replace(/\./g, '%2E')}.json`);
+  }
+
+  private async load(projectId: string): Promise<BuildSession | null> {
+    await this.writing;
+    try {
+      return buildSessionSchema.parse(JSON.parse(await fs.readFile(this.file(projectId), 'utf8')));
+    } catch {
+      return null;
+    }
+  }
+
+  private async write(session: BuildSession): Promise<BuildSession> {
+    const saved = buildSessionSchema.parse({ ...session, updatedAt: this.now() });
+    const next = this.writing.then(async () => {
+      await fs.mkdir(this.directory, { recursive: true });
+      const temporary = `${this.file(saved.projectId)}.${randomUUID()}.tmp`;
+      await fs.writeFile(temporary, JSON.stringify(saved, null, 2), 'utf8');
+      await replaceFile(temporary, this.file(saved.projectId));
+    });
+    this.writing = next.catch(() => undefined);
+    await next;
+    return saved;
+  }
+}
+
+function said(messages: readonly BuildMessage[], role: BuildMessage['role'], text: string, createdAt: string): BuildMessage[] {
+  return [...messages, { id: `msg_${randomUUID()}`, role, text: text.slice(0, 20_000), createdAt }].slice(-200);
+}
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));

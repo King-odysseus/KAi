@@ -199,6 +199,13 @@ const bridge: KaiDesktopBridge = {
   saveTaskQueue: (request) => ipcRenderer.invoke('task-queue:save', request),
   approveTaskQueue: (request) => ipcRenderer.invoke('task-queue:approve', request),
   stopTaskQueue: (request) => ipcRenderer.invoke('task-queue:stop', request),
+  readBuild: (projectId) => ipcRenderer.invoke('build:read', { projectId }),
+  sendBuild: (request) => ipcRenderer.invoke('build:send', request),
+  approveBuildBrief: (request) => ipcRenderer.invoke('build:approve-brief', request),
+  approveBuildTasks: (request) => ipcRenderer.invoke('build:approve-tasks', request),
+  continueBuild: (projectId) => ipcRenderer.invoke('build:continue', { projectId }),
+  stopBuild: (projectId) => ipcRenderer.invoke('build:stop', { projectId }),
+  resetBuild: (projectId) => ipcRenderer.invoke('build:reset', { projectId }),
   onAutoChanged: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: import('@kai/contracts').AutoStatus): void => listener(payload);
     ipcRenderer.on('auto:changed', handler);
@@ -348,7 +355,7 @@ const bridge: KaiDesktopBridge = {
   getConversation: (id) => ipcRenderer.invoke('conversations:get', { id }),
   createConversation: (projectId, firstPrompt, origin) =>
     ipcRenderer.invoke('conversations:create', { projectId, firstPrompt, ...(origin ? { origin } : {}) }),
-  compactConversation: (conversationId, options) => ipcRenderer.invoke('conversations:compact', { conversationId, ...(options?.beforeNextRun ? { beforeNextRun: true } : {}) }),
+  compactConversation: (conversationId, options) => ipcRenderer.invoke('conversations:compact', { conversationId, ...(options?.beforeNextRun ? { beforeNextRun: true } : {}), ...(options?.apiConnection ? { apiConnection: options.apiConnection } : {}) }),
   saveConversation: (conversation) => ipcRenderer.invoke('conversations:save', conversation),
   forkConversation: (request) => ipcRenderer.invoke('conversations:fork', request),
   rewindConversation: (request) => ipcRenderer.invoke('conversations:rewind', request),

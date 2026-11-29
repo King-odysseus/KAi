@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { buildApproveBriefInputSchema, buildApproveTasksInputSchema, buildProjectInputSchema, buildSendInputSchema, type BuildApproveBriefInput, type BuildApproveTasksInput, type BuildSendInput, type BuildView } from './build-session';
 import { taskQueueApproveInputSchema, taskQueueReadInputSchema, taskQueueSaveInputSchema, taskQueueStopInputSchema, type TaskQueue } from './task-queue';
 import type { PlaywrightViewportStatus } from './playwright-viewport';
 import { leadEditInputSchema, leadEditDecisionSchema } from './lead-edits';
@@ -65,6 +66,8 @@ import {
   type ArchitectRunInput,
   type ArchitectStatus,
   type RoleTarget,
+  apiConnectionSchema,
+  type ApiConnection,
 } from './architect';
 import {
   autoConversationInputSchema,
@@ -682,6 +685,7 @@ export const ipcChannels = [
   'auto:stop',
   'auto:status',
   'task-queue:read', 'task-queue:save', 'task-queue:approve', 'task-queue:stop',
+  'build:read', 'build:send', 'build:approve-brief', 'build:approve-tasks', 'build:continue', 'build:stop', 'build:reset',
   'auto:pause',
   'auto:resume',
   'architect:run',
@@ -1145,6 +1149,13 @@ export const ipcInputSchemas = {
   'task-queue:save': taskQueueSaveInputSchema,
   'task-queue:approve': taskQueueApproveInputSchema,
   'task-queue:stop': taskQueueStopInputSchema,
+  'build:read': buildProjectInputSchema,
+  'build:send': buildSendInputSchema,
+  'build:approve-brief': buildApproveBriefInputSchema,
+  'build:approve-tasks': buildApproveTasksInputSchema,
+  'build:continue': buildProjectInputSchema,
+  'build:stop': buildProjectInputSchema,
+  'build:reset': buildProjectInputSchema,
   'auto:pause': autoConversationInputSchema,
   'auto:resume': autoConversationInputSchema,
   'architect:run': architectRunInputSchema,
@@ -1225,7 +1236,7 @@ export const ipcInputSchemas = {
   'conversations:create': z.object({ projectId: z.string().nullable(), firstPrompt: z.string().max(20_000), origin: z.object({ kind: z.literal('lead'), projectId: z.string() }).optional() }).strict(),
   // `beforeNextRun`: do not compact now; compact just before the conversation's next request starts, which is how a
   // run that has no end (Auto, Architect) can still be compacted.
-  'conversations:compact': z.object({ conversationId: z.string().min(1), beforeNextRun: z.boolean().optional() }).strict(),
+  'conversations:compact': z.object({ conversationId: z.string().min(1), beforeNextRun: z.boolean().optional(), apiConnection: apiConnectionSchema.optional() }).strict(),
   'conversations:save': conversationRecordV1Schema,
   'conversations:delete': z.object({ id: z.string().min(1) }).strict(),
   'conversations:fork': conversationForkInputSchema,
@@ -1817,6 +1828,14 @@ export interface KaiDesktopBridge {
   saveTaskQueue(request: z.infer<typeof taskQueueSaveInputSchema>): Promise<IpcResponse<TaskQueue>>;
   approveTaskQueue(request: z.infer<typeof taskQueueApproveInputSchema>): Promise<IpcResponse<TaskQueue>>;
   stopTaskQueue(request: z.infer<typeof taskQueueStopInputSchema>): Promise<IpcResponse<TaskQueue | null>>;
+  /** "Build with me": one session per project. */
+  readBuild(projectId: string): Promise<IpcResponse<BuildView>>;
+  sendBuild(request: BuildSendInput): Promise<IpcResponse<BuildView>>;
+  approveBuildBrief(request: BuildApproveBriefInput): Promise<IpcResponse<BuildView>>;
+  approveBuildTasks(request: BuildApproveTasksInput): Promise<IpcResponse<BuildView>>;
+  continueBuild(projectId: string): Promise<IpcResponse<BuildView>>;
+  stopBuild(projectId: string): Promise<IpcResponse<BuildView>>;
+  resetBuild(projectId: string): Promise<IpcResponse<BuildView>>;
   stopAuto(request: AutoConversationInput): Promise<IpcResponse<AutoStatus | null>>;
   autoStatus(request: AutoConversationInput): Promise<IpcResponse<AutoStatus | null>>;
   /** Stops Auto from starting another turn; the turn in flight is left alone. */
@@ -1988,7 +2007,7 @@ export interface KaiDesktopBridge {
   listConversations(): Promise<IpcResponse<ConversationRecord[]>>;
   getConversation(id: string): Promise<IpcResponse<ConversationRecord | null>>;
   createConversation(projectId: string | null, firstPrompt: string, origin?: { kind: 'lead'; projectId: string }): Promise<IpcResponse<ConversationRecord>>;
-  compactConversation(conversationId: string, options?: { beforeNextRun?: boolean }): Promise<IpcResponse<ConversationRecord>>;
+  compactConversation(conversationId: string, options?: { beforeNextRun?: boolean; apiConnection?: ApiConnection }): Promise<IpcResponse<ConversationRecord>>;
   saveConversation(conversation: ConversationRecord): Promise<IpcResponse<ConversationRecord>>;
   forkConversation(request: { conversationId: string; throughTurnId?: string }): Promise<IpcResponse<ConversationBranchResult>>;
   rewindConversation(request: { conversationId: string; turnId: string; restoreFiles: boolean }): Promise<IpcResponse<ConversationBranchResult>>;

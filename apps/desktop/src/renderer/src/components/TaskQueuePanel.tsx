@@ -49,7 +49,7 @@ export function TaskQueuePanel({ queue, onChange, onApprove, onStop, onOpenTask,
       {active
         ? <UiButton type="button" className="secondary-button" disabled={busy} onClick={onStop}>Stop queue</UiButton>
         : <>
-          {queue.state !== 'finished' && <UiButton type="button" className="primary-button" disabled={busy || unfinished > 0} onClick={onApprove}>{queue.state === 'parked' ? 'Approve and continue' : 'Approve and start'}</UiButton>}
+          {queue.state !== 'finished' && <UiButton type="button" className="primary-button" disabled={busy || unfinished > 0} onClick={onApprove}>{queue.state === 'parked' || queue.state === 'paused' ? 'Approve and continue' : 'Approve and start'}</UiButton>}
           <UiButton type="button" className="link-button" disabled={busy} onClick={() => { const id = `task_${globalThis.crypto.randomUUID()}`; setOpenTask(id); draft([...queue.tasks, { id, title: '', instructions: '', allowedFiles: [], checkCommand: '', state: 'pending', reason: null, conversationId: null }]); }}><Plus size={13} /> Add task</UiButton>
         </>}
     </div>

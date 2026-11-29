@@ -38,6 +38,7 @@ import {
   X,
   Workflow,
   UsersRound,
+  Hammer,
 } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { THEME_MODES, type AppSettings, type ConversationRecord, type ProjectRecord, type ThemeMode } from '@kai/contracts';
@@ -56,6 +57,7 @@ import { Dropdown, DropdownItem } from 'flowbite-react';
 const themeLabel = (theme: ThemeMode): string => THEME_MODES.find((item) => item.id === theme)?.label ?? theme;
 
 export const navigation: Array<{ id: ViewId; label: string; group: 'Work' | 'Learn' | 'Project' | 'Brain' | 'Control'; icon: typeof Brain }> = [
+  { id: 'build', label: 'Build with me', group: 'Work', icon: Hammer },
   { id: 'workspace', label: 'Workspace', group: 'Work', icon: Layers3 },
   { id: 'studio', label: 'Project Studio', group: 'Work', icon: DraftingCompass },
   { id: 'graph', label: 'Project Graph', group: 'Work', icon: Network },

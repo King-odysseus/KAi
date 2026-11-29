@@ -165,6 +165,7 @@ import { followRunFiles } from './run-file-follow';
 import { runWithAutomation, type AutomationPorts } from './automation';
 import type { DesktopChangeReviewer } from './change-review';
 import type { DesktopBenchmark } from './benchmark';
+import { compactionTarget, type RunTarget } from './compaction-target';
 import type { DesktopEvals } from './evals';
 import { escalatedLevel, summarizeScores, type RunScoreStore } from './run-scores';
 import { makeAgentExperience, type AgentExperienceStore } from './experience-store';
@@ -180,6 +181,7 @@ import type { DesktopTeamPlanner } from './team-planner';
 import type { DesktopAutopilot } from './autopilot';
 import type { DesktopAutoSession } from './auto-session';
 import type { DesktopTaskQueue } from './task-queue';
+import type { DesktopBuildWithMe } from './build-with-me-service';
 import type { ArchitectLoop } from './architect-loop';
 import type { ArchitectReadiness, RoleTarget } from '@kai/contracts';
 import { FileRefusalMemory, syncBrainToMirror } from './brain-mirror';
@@ -299,6 +301,7 @@ export interface IpcContext {
   autopilot: DesktopAutopilot;
   auto: DesktopAutoSession;
   taskQueue?: DesktopTaskQueue;
+  buildWithMe?: DesktopBuildWithMe;
   /** The Architect / Implementer split for a normal send. Auto runs the same Architect through its own session. */
   architect: ArchitectLoop;
   /** Whether one role's choice can run right now; the composer asks before a run and the engine asks during one. */
@@ -954,6 +957,13 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'task-queue:save', async ({ queue }) => context.taskQueue!.save(queue));
   handle(context, 'task-queue:approve', async ({ queueId }, request) => context.taskQueue!.approve(queueId, request.ownerWindowId));
   handle(context, 'task-queue:stop', async ({ queueId }) => context.taskQueue!.stop(queueId));
+  handle(context, 'build:read', async ({ projectId }) => context.buildWithMe!.read(projectId));
+  handle(context, 'build:send', async (input, request) => context.buildWithMe!.send(input, request.ownerWindowId));
+  handle(context, 'build:approve-brief', async (input, request) => context.buildWithMe!.approveBrief(input, request.ownerWindowId));
+  handle(context, 'build:approve-tasks', async (input, request) => context.buildWithMe!.approveTasks(input, request.ownerWindowId));
+  handle(context, 'build:continue', async ({ projectId }, request) => context.buildWithMe!.continue(projectId, request.ownerWindowId));
+  handle(context, 'build:stop', async ({ projectId }) => context.buildWithMe!.stop(projectId));
+  handle(context, 'build:reset', async ({ projectId }) => context.buildWithMe!.reset(projectId));
   handle(context, 'architect:run', async (input, request) => context.architect.start(input, request.ownerWindowId));
   handle(context, 'architect:stop', async ({ conversationId }) => context.architect.stop(conversationId));
   handle(context, 'architect:handoff', async ({ conversationId }) => context.architect.handoff(conversationId));
@@ -1138,8 +1148,13 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     if (request.session && isWorkspaceConversation(conversation)) request.session.conversationId = conversation.id;
     return conversation;
   });
-  handle(context, 'conversations:compact', async ({ conversationId, beforeNextRun }) => {
-    if (!beforeNextRun) return compactConversation(context, conversationId);
+  handle(context, 'conversations:compact', async ({ conversationId, beforeNextRun, apiConnection }) => {
+    if (!beforeNextRun) {
+      // The model chosen on screen, else the one this conversation last ran on: never silently the Settings default.
+      const last = lastRunTargets.get(conversationId);
+      const via = apiConnection ? { ...(last ?? { agent: (await context.settings.load()).defaultAgent, route: 'direct' as const }), execution: 'api' as const, apiConnection, model: apiConnection.model } : last;
+      return compactConversation(context, conversationId, via);
+    }
     // Asked while a run is going: it is done just before this conversation's next request starts.
     const conversation = await context.conversations.get(conversationId);
     if (!conversation) throw new NotFoundError('Conversation not found.');
@@ -2115,6 +2130,7 @@ export async function runConversationAgent(
   };
   let writtenTurnId = '';
 
+  lastRunTargets.set(conversation.id, { agent: request.agent, execution: request.execution, route: request.route, apiConnection: request.apiConnection, model: request.model });
   const settings = await context.settings.load();
   const projectId = conversation.projectId ?? (ownerWindowId === null ? settings.activeProjectId : null);
   const project = projectId ? (await context.projects.list()).find((item) => item.id === projectId) : undefined;
@@ -2138,7 +2154,7 @@ export async function runConversationAgent(
   if (!leadConversationRun && conversation.turns.length > 0 && (askedToCompact || (compactAt > 0 && estimateConversationTokens(conversation) >= compactAt))) {
     try {
       const before = estimateConversationTokens(conversation);
-      Object.assign(conversation, await compactConversation(context, conversation.id));
+      Object.assign(conversation, await compactConversation(context, conversation.id, request));
       const after = estimateConversationTokens(conversation);
       compactionNotice = `Compacted this conversation before the run: ${conversation.compaction?.originalTurns ?? 0} earlier turns became a summary, about ${before.toLocaleString()} down to ${after.toLocaleString()} tokens${askedToCompact ? '' : ` (it reached the ${compactAt.toLocaleString()} you set)`}.`;
       context.logger.info('internal', compactionNotice);
@@ -4349,6 +4365,8 @@ export async function mirrorBrainNow(context: IpcContext, dryRun: boolean): Prom
 const automationRuns = new Map<string, AbortController>();
 /** Conversations whose person pressed Compact while a run was going: each is compacted before its next request starts. */
 const compactBeforeNextRun = new Set<string>();
+/** What each conversation last ran on, so summarising it later uses the same model. */
+const lastRunTargets = new Map<string, RunTarget>();
 /** Keep ordinary interactive runs from two windows from editing the same project at the same time. */
 const interactiveProjectRuns = new Map<string, string>();
 
@@ -4804,6 +4822,7 @@ const MAX_COMPACTION_SUMMARY_CHARS = 30_000;
 async function compactConversation(
   context: IpcContext,
   conversationId: string,
+  via?: RunTarget,
 ): Promise<ConversationRecord> {
   // Compacting now answers any request to compact later.
   compactBeforeNextRun.delete(conversationId);
@@ -4816,7 +4835,7 @@ async function compactConversation(
   if (!project) throw new Error('Open a project before compacting conversation context.');
 
   const transcript = compactionTranscript(conversation);
-  const summary = await generateCompactionSummary(context, conversation, project.path, transcript);
+  const summary = await generateCompactionSummary(context, conversation, project.path, transcript, via);
   const now = new Date().toISOString();
   conversation.compaction = {
     summary,
@@ -4836,11 +4855,11 @@ async function generateCompactionSummary(
   conversation: ConversationRecord,
   projectPath: string,
   transcript: string,
+  via?: RunTarget,
 ): Promise<string> {
   const settings = await context.settings.load();
-  const agent = conversation.activeAgent ?? settings.defaultAgent;
-  const execution = conversation.execution ?? 'cli';
-  const route = conversation.route ?? 'direct';
+  const target = compactionTarget(conversation, settings.defaultAgent, via);
+  const { execution } = target;
   // Compaction is an agent invocation too. It used to bypass the standing rules because it
   // called the provider directly, leaving this maintenance path outside the 57-rule contract.
   const authoritativeRules = await context.executionRules.read();
@@ -4848,15 +4867,13 @@ async function generateCompactionSummary(
   const request: AgentRunRequest = {
     conversationId: `compact_${crypto.randomUUID()}`,
     prompt: compactionPrompt(transcript),
-    agent,
-    execution,
-    route,
+    ...target,
     autonomy: 'plan',
   };
   const ruledRequest = applyExecutionRulesToRequest(request, rulesBriefing);
 
   try {
-    if (execution === 'api' && (await context.directApi.capability()).available) {
+    if (execution === 'api' && (await context.directApi.capability(ruledRequest.apiConnection)).available) {
       const result = await context.directApi.run(ruledRequest, projectPath);
       if (result.status === 'completed' && result.output.trim()) {
         return limitText(result.output.trim(), MAX_COMPACTION_SUMMARY_CHARS, 'summary');

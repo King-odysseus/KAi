@@ -15,6 +15,8 @@ export const taskQueueSettingsSchema = z.object({
   autonomy: autonomyModeSchema,
   model: cliModelNameSchema.optional(),
   apiConnection: apiConnectionSchema.optional(),
+  /** Stop after each task that passes and wait to be told to go on. */
+  pauseBetween: z.boolean().optional(),
 }).strict();
 export const taskQueueTaskSchema = z.object({
   id: z.string().min(1), title: z.string().trim().min(1).max(200), instructions: z.string().trim().min(1).max(20_000),
@@ -25,7 +27,7 @@ export const taskQueueTaskSchema = z.object({
 }).strict();
 export const taskQueueSchema = z.object({
   schemaVersion: z.literal(1), id: z.string().min(1), projectId: z.string().min(1), sourceConversationId: z.string().min(1),
-  state: z.enum(['draft', 'running', 'parked', 'finished']), settings: taskQueueSettingsSchema,
+  state: z.enum(['draft', 'running', 'paused', 'parked', 'finished']), settings: taskQueueSettingsSchema,
   tasks: z.array(taskQueueTaskSchema).min(1).max(100), currentTaskId: z.string().nullable(), updatedAt: z.string().min(1),
 }).strict();
 export const taskQueueReadInputSchema = z.object({ projectId: z.string().min(1), sourceConversationId: z.string().min(1) }).strict();

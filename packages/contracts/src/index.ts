@@ -33,6 +33,8 @@ export * from './model-tiers';
 export * from './model-host';
 export * from './model-probe';
 export * from './local-first';
+export * from './build-with-me';
+export * from './build-session';
 export * from './model-pricing';
 export * from './notifications';
 export * from './permission-rules';
