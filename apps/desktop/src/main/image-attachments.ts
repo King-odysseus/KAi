@@ -71,9 +71,37 @@ export function isImagePart(part: Record<string, unknown>): boolean {
   return (part.type === 'tool_result' && Array.isArray(part.content) && part.content.some((child) => isImagePart(child as Record<string, unknown>))) || part.type === 'image' || part.type === 'image_url' || part.type === 'input_image' || part.inline_data !== undefined;
 }
 
-/** Whether any of these messages carries an image, which is what makes a refusal worth retrying without them. */
-export function hasImageParts(messages: readonly { content?: unknown }[]): boolean {
-  return messages.some((message) => Array.isArray(message.content) && message.content.some((part) => isImagePart(part as Record<string, unknown>)));
+/** Where a message keeps its parts: `content` (chat, Anthropic, Responses), `parts` (Gemini), `output` (a Responses tool result). */
+const PART_LISTS = ['content', 'parts', 'output'] as const;
+
+type Part = Record<string, unknown>;
+
+function partLists(message: object): Array<{ key: (typeof PART_LISTS)[number]; parts: Part[] }> {
+  return PART_LISTS.flatMap((key) => {
+    const value = (message as Record<string, unknown>)[key];
+    return Array.isArray(value) ? [{ key, parts: value as Part[] }] : [];
+  });
+}
+
+/** Whether any of these messages carries an image, which is what makes a refusal worth answering without them. */
+export function hasImageParts(messages: readonly object[]): boolean {
+  return messages.some((message) => partLists(message).some(({ parts }) => parts.some(isImagePart)));
+}
+
+/** The images one message carries, whichever provider's shape they are in. */
+export function imagesInMessage(message: object): AttachedImage[] {
+  const read = (part: Part): AttachedImage[] => {
+    if (part.type === 'tool_result') return Array.isArray(part.content) ? (part.content as Part[]).flatMap(read) : [];
+    const source = part.source as Part | undefined;
+    const inline = part.inline_data as Part | undefined;
+    const url = part.type === 'image_url' ? (part.image_url as Part | undefined)?.url
+      : part.type === 'input_image' ? part.image_url
+        : part.type === 'image' && source ? `data:${String(source.media_type)};base64,${String(source.data)}`
+          : inline ? `data:${String(inline.mime_type)};base64,${String(inline.data)}` : undefined;
+    const image = typeof url === 'string' ? parseImageDataUrl(url) : null;
+    return image ? [image] : [];
+  };
+  return partLists(message).flatMap(({ parts }) => parts.flatMap(read));
 }
 
 /**
@@ -91,11 +119,11 @@ export function isImageRefusal(status: number, detail: string): boolean {
 /**
  * The same messages with every image part taken out, keeping the text.
  *
- * Used when a provider refuses a request because of the image: a model without vision rejects the whole thing, and
- * losing a run to an attachment the person did not have to think about would be worse than losing the attachment.
- * A content list that would be left empty keeps a text part, because a provider rejects an empty one.
+ * Used when a model cannot read an image: it rejects the whole request, and losing a run to an attachment the person
+ * did not have to think about would be worse than losing the attachment. A list that would be left empty keeps a text
+ * part, because a provider rejects an empty one.
  */
-export function withoutImageParts<T extends { content?: string | Array<Record<string, unknown>> | null }>(
+export function withoutImageParts<T extends object>(
   messages: readonly T[],
   /**
    * Said to the model in the place of what was removed. Without it the model still reads a prompt that names an
@@ -104,14 +132,20 @@ export function withoutImageParts<T extends { content?: string | Array<Record<st
   note?: string,
 ): T[] {
   return messages.map((message) => {
-    if (!Array.isArray(message.content)) return message;
-    const kept = message.content.map((part) => part.type === 'tool_result' && Array.isArray(part.content)
-      ? { ...part, content: withoutImageParts([{ content: part.content as Array<Record<string, unknown>> }])[0]!.content }
-      : part).filter((part) => !isImagePart(part));
-    const removed = kept.length < message.content.length;
-    const withNote = removed && note ? [...kept, { type: 'text', text: note }] : kept;
-    const content = withNote.length > 0 ? withNote : [{ type: 'text', text: '(the attached image could not be sent)' }];
-    return { ...message, content };
+    const changed: Record<string, unknown> = {};
+    for (const { key, parts } of partLists(message)) {
+      if (!parts.some(isImagePart)) continue;
+      // Each provider has its own shape for a text part, and refuses another's.
+      const textPart = (text: string): Part => (parts.some((part) => part.type === 'input_image' || part.type === 'input_text')
+        ? { type: 'input_text', text }
+        : parts.some((part) => part.inline_data !== undefined) ? { text } : { type: 'text', text });
+      const kept = parts.map((part) => (part.type === 'tool_result' && Array.isArray(part.content)
+        ? { ...part, content: withoutImageParts([{ content: part.content as Part[] }])[0]!.content }
+        : part)).filter((part) => !isImagePart(part));
+      const withNote = note ? [...kept, textPart(note)] : kept;
+      changed[key] = withNote.length > 0 ? withNote : [textPart('(the attached image could not be sent)')];
+    }
+    return { ...message, ...changed };
   });
 }
 

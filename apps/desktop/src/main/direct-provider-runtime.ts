@@ -36,6 +36,7 @@ import {
   attachedImages,
   geminiImagePart,
   hasImageParts,
+  imagesInMessage,
   isImageRefusal,
   openAiImagePart,
   responsesImagePart,
@@ -43,6 +44,7 @@ import {
   type AttachedImage,
 } from './image-attachments';
 import { probeLocalServer, type LocalServerProbe } from './local-provider';
+import { describedImageNote, isVisionModel, VISION_MAX_TOKENS, VISION_MODEL, visionConnection, visionMessages, visionQuestion } from './vision-route';
 import { generatedImageFromOutputItem, supportsImageGenerationTool } from './generated-images';
 import {
   askUserInputSchema,
@@ -258,6 +260,8 @@ const MAX_APPROVAL_DETAIL = 4_000;
 const MAX_PROVIDER_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 const MAX_RETRY_DELAY_MS = 30_000;
+/** Short waits a throttling provider asks for that are sat through before they count against the attempts. */
+const MAX_THROTTLE_WAITS = 6;
 
 // DeepSeek is the one Chat Completions provider whose tool round cap (8) sits far below the others.
 // OpenRouter and openai-compatible routes can still point at a DeepSeek model, so match on the id too.
@@ -753,6 +757,8 @@ export class DesktopDirectProviderRuntime {
   private readonly activeRuns = new Map<string, AbortController>();
   /** Set once DeepSeek's Anthropic-style endpoint refuses a call, so later runs go straight to the chat endpoint. */
   private deepSeekAnthropicRejected = false;
+  /** Runs (by their abort signal) whose model could not read an image the vision model then read: later ones go there first. */
+  private readonly blindRuns = new WeakSet<AbortSignal>();
   private pacer: RequestPacer | undefined;
 
   constructor(
@@ -2555,6 +2561,127 @@ export class DesktopDirectProviderRuntime {
     });
   }
 
+  /**
+   * Takes the images out of a history this model cannot read, putting in their place what the vision model on the
+   * person's own gateway says they show. The history itself is rewritten, so a refused image is not sent again with
+   * every later step, to be refused and resent each time.
+   */
+  private async readImagesForModel(
+    request: AgentRunRequest,
+    capability: DirectApiCapability & ModelRoute,
+    history: readonly object[],
+    signal: AbortSignal,
+    emit: (event: PersistedEvent) => void,
+  ): Promise<void> {
+    const carrying = history.filter((message) => hasImageParts([message]));
+    let described = 0;
+    let failure: string | undefined;
+    for (const message of carrying) {
+      let note = IMAGE_REMOVED_NOTE;
+      try {
+        const description = await this.describeImages(request, capability, imagesInMessage(message), visionQuestion(request.prompt, message), signal, emit);
+        if (description) {
+          note = describedImageNote(description);
+          described += 1;
+        }
+      } catch (error) {
+        if (signal.aborted) throw error;
+        failure = clip(error instanceof Error ? error.message : String(error), 300);
+      }
+      Object.assign(message, withoutImageParts([message], note)[0]);
+    }
+    if (described === carrying.length) {
+      this.blindRuns.add(signal);
+      emit(noticeEvent(request, `${capability.model} cannot read images, so ${VISION_MODEL} looked at it and passed on a description. Fine detail may be missed; to work from the image itself, choose Vision in the model menu and send it again.`));
+      return;
+    }
+    const alsoFailed = failure ? ` ${VISION_MODEL} could not read it either: ${failure}` : '';
+    emit(noticeEvent(request, `${capability.displayName} (${capability.model}) would not take the attached image, so this request was sent without it.${alsoFailed} Switch to a model that accepts images and send it again.`));
+  }
+
+  /** What the vision model says these images show, or null when there is no other vision model to ask. */
+  private async describeImages(
+    request: AgentRunRequest,
+    capability: DirectApiCapability & ModelRoute,
+    images: readonly AttachedImage[],
+    question: string,
+    signal: AbortSignal,
+    emit: (event: PersistedEvent) => void,
+  ): Promise<string | null> {
+    if (images.length === 0 || isVisionModel(capability.model)) return null;
+    const settings = await this.settings.load();
+    const connection = visionConnection(settings);
+    if (!connection) return null;
+    const apiKey = await this.credentials.get(connection.credentialId);
+    if (!apiKey) throw new Error(`no ${connection.credentialId} key is saved.`);
+    const address = await (this.options.resolveGatewayAddress ?? resolveGatewayAddress)(connection, settings, apiKey);
+    const vision: DirectApiCapability & ModelRoute = {
+      ...capability,
+      provider: connection.provider,
+      displayName: directProviderPreset(connection.provider).displayName,
+      model: VISION_MODEL,
+      baseUrl: address.baseUrl,
+      credentialId: connection.credentialId,
+      host: 'own-hardware',
+      statusRoot: address.statusRoot,
+    };
+    emit(lifecycleEvent(request, 'running', `${VISION_MODEL} is reading the attached image.`));
+    const throttle = { waits: 0 };
+    for (let attempt = 1; ; attempt += 1) {
+      const response = await this.pacedFetch(chatCompletionsUrl(vision.baseUrl), {
+        method: 'POST',
+        headers: { ...chatCompletionsHeaders(vision, apiKey), Accept: 'application/json' },
+        body: JSON.stringify({ model: VISION_MODEL, messages: visionMessages(question, images), max_tokens: VISION_MAX_TOKENS, stream: false }),
+        signal,
+      }, vision, request, apiKey, emit);
+      if (response.ok) {
+        const body = asRecord(await response.json());
+        const text = chatContentText(asRecord(firstRecord(body?.choices)?.message)?.content).trim();
+        if (!text) throw new Error('it returned no description.');
+        return text;
+      }
+      if (await this.waitBeforeRetry(request, vision, response, await response.text(), attempt, throttle, signal, emit)) attempt -= 1;
+    }
+  }
+
+  /**
+   * Waits before a refused request is sent again, or throws when sending it again is no use. Answers true when the wait
+   * should not count as an attempt: a throttling provider that names a short wait is busy, not failing, and a few quick
+   * refusals must not end a run.
+   */
+  private async waitBeforeRetry(
+    request: AgentRunRequest,
+    capability: DirectApiCapability,
+    response: Response,
+    detail: string,
+    attempt: number,
+    throttle: { waits: number },
+    signal: AbortSignal,
+    emit: (event: PersistedEvent) => void,
+  ): Promise<boolean> {
+    const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
+    const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
+    const retryAfter = response.headers.get('retry-after');
+    const asked = response.status === 429 ? parseRetryAfterMs(retryAfter) ?? throttleHintMs(detail) : undefined;
+    const waitAsAsked = asked !== undefined && asked <= MAX_RETRY_DELAY_MS && maxAttempts > 1 && throttle.waits < MAX_THROTTLE_WAITS
+      ? asked
+      : undefined;
+    if (waitAsAsked === undefined && (!isRetryableStatus(response.status) || attempt >= maxAttempts)) {
+      throw providerFailure(response.status, providerErrorMessage(response.status, detail), retryAfter);
+    }
+    if (waitAsAsked !== undefined) throttle.waits += 1;
+    const delayMs = waitAsAsked !== undefined
+      ? Math.min(MAX_RETRY_DELAY_MS, Math.max(baseDelayMs * 2 ** (throttle.waits - 1), waitAsAsked))
+      : retryDelayMs(baseDelayMs, attempt, retryAfter);
+    emit(lifecycleEvent(
+      request,
+      'starting',
+      `${capability.displayName} returned ${response.status}. Retrying in ${formatDelay(delayMs)}${waitAsAsked !== undefined ? ', as it asked' : ` (attempt ${attempt + 1}/${maxAttempts})`}.`,
+    ));
+    await delay(delayMs, signal);
+    return waitAsAsked !== undefined;
+  }
+
   private async waitIfPaused(conversationId: string, signal: AbortSignal): Promise<void> {
     await this.options.waitIfPaused?.(conversationId, signal);
   }
@@ -2584,11 +2711,11 @@ export class DesktopDirectProviderRuntime {
   ): Promise<Response> {
     const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
     const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
-    // A model without vision refuses the whole request over one image. Losing a run to an attachment the person did
-    // not have to think about is worse than losing the attachment, so the images go and the request is made again.
-    let outgoing: readonly ChatMessage[] = messages;
+
+    const throttle = { waits: 0 };
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (this.blindRuns.has(signal) && hasImageParts(messages)) await this.readImagesForModel(request, capability, messages, signal, emit);
       let response: Response;
       try {
         response = await this.pacedFetch(chatCompletionsUrl(capability.baseUrl), {
@@ -2596,7 +2723,7 @@ export class DesktopDirectProviderRuntime {
           headers: chatCompletionsHeaders(capability, apiKey),
           body: JSON.stringify({
             model: capability.model,
-            messages: outgoing,
+            messages,
             stream: true,
             stream_options: { include_usage: true },
             ...(includeTools
@@ -2623,22 +2750,14 @@ export class DesktopDirectProviderRuntime {
       if (response.ok) return response;
 
       const detail = await response.text();
-      const message = providerErrorMessage(response.status, detail);
-      // A model without vision refuses the whole request over one image. Losing a run to an attachment the person did
-      // not have to think about would be worse than losing the attachment, so it goes and the request is made again.
-      if (isImageRefusal(response.status, detail) && hasImageParts(outgoing)) {
-        outgoing = withoutImageParts(outgoing, IMAGE_REMOVED_NOTE);
-        emit(noticeEvent(request, `${capability.displayName} (${capability.model}) would not take the attached image, so this request was sent without it. Switch to a model that accepts images and send it again.`));
+      // A model without vision refuses the whole request over one image. The image is read for it, or taken out, and
+      // the request is made again without that counting as an attempt.
+      if (isImageRefusal(response.status, detail) && hasImageParts(messages)) {
+        await this.readImagesForModel(request, capability, messages, signal, emit);
+        attempt -= 1;
         continue;
       }
-      if (!isRetryableStatus(response.status) || attempt >= maxAttempts) throw providerFailure(response.status, message, response.headers.get('retry-after'));
-      const delayMs = retryDelayMs(baseDelayMs, attempt, response.headers.get('retry-after'));
-      emit(lifecycleEvent(
-        request,
-        'starting',
-        `${capability.displayName} returned ${response.status}. Retrying in ${formatDelay(delayMs)} (attempt ${attempt + 1}/${maxAttempts}).`,
-      ));
-      await delay(delayMs, signal);
+      if (await this.waitBeforeRetry(request, capability, response, detail, attempt, throttle, signal, emit)) attempt -= 1;
     }
 
     throw new Error(`${capability.displayName} exhausted retry attempts.`);
@@ -2662,11 +2781,11 @@ export class DesktopDirectProviderRuntime {
   ): Promise<Response> {
     const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
     const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
-    // Mutable for the same reason as the chat sender's: an image a provider refuses can be dropped and the request
-    // made again, rather than the run ending over an attachment.
-    let outgoing: readonly AnthropicMessage[] = messages;
+
+    const throttle = { waits: 0 };
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (this.blindRuns.has(signal) && hasImageParts(messages)) await this.readImagesForModel(request, capability, messages, signal, emit);
       let response: Response;
       try {
         const tools = toolsEnabled ? anthropicToolDefinitions(toolsForLead(request, [...baseToolDefinitions, ...externalToolDefinitions])) : [];
@@ -2682,7 +2801,7 @@ export class DesktopDirectProviderRuntime {
             model: capability.model,
             max_tokens: maxTokens,
             stream: true,
-            ...withAnthropicPromptCaching(capability.baseUrl, { messages: outgoing, system: system?.trim(), tools }),
+            ...withAnthropicPromptCaching(capability.baseUrl, { messages, system: system?.trim(), tools }),
             ...(tools.length > 0 ? { tool_choice: { type: 'auto' } } : {}),
           }),
           signal,
@@ -2705,22 +2824,14 @@ export class DesktopDirectProviderRuntime {
       if (response.ok) return response;
 
       const detail = await response.text();
-      const message = providerErrorMessage(response.status, detail);
-      // A model without vision refuses the whole request over one image. Losing a run to an attachment the person did
-      // not have to think about would be worse than losing the attachment, so it goes and the request is made again.
-      if (isImageRefusal(response.status, detail) && hasImageParts(outgoing)) {
-        outgoing = withoutImageParts(outgoing, IMAGE_REMOVED_NOTE);
-        emit(noticeEvent(request, `${capability.displayName} (${capability.model}) would not take the attached image, so this request was sent without it. Switch to a model that accepts images and send it again.`));
+      // A model without vision refuses the whole request over one image. The image is read for it, or taken out, and
+      // the request is made again without that counting as an attempt.
+      if (isImageRefusal(response.status, detail) && hasImageParts(messages)) {
+        await this.readImagesForModel(request, capability, messages, signal, emit);
+        attempt -= 1;
         continue;
       }
-      if (!isRetryableStatus(response.status) || attempt >= maxAttempts) throw providerFailure(response.status, message, response.headers.get('retry-after'));
-      const delayMs = retryDelayMs(baseDelayMs, attempt, response.headers.get('retry-after'));
-      emit(lifecycleEvent(
-        request,
-        'starting',
-        `${capability.displayName} returned ${response.status}. Retrying in ${formatDelay(delayMs)} (attempt ${attempt + 1}/${maxAttempts}).`,
-      ));
-      await delay(delayMs, signal);
+      if (await this.waitBeforeRetry(request, capability, response, detail, attempt, throttle, signal, emit)) attempt -= 1;
     }
 
     throw new Error(`${capability.displayName} exhausted retry attempts.`);
@@ -2742,7 +2853,10 @@ export class DesktopDirectProviderRuntime {
     const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
     const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
 
+    const throttle = { waits: 0 };
+
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (this.blindRuns.has(signal) && hasImageParts(contents)) await this.readImagesForModel(request, capability, contents, signal, emit);
       let response: Response;
       try {
         const functionDeclarations = toolsEnabled ? geminiToolDefinitions(toolsForLead(request, [...builtinToolDefinitions, ...externalToolDefinitions])) : [];
@@ -2781,15 +2895,14 @@ export class DesktopDirectProviderRuntime {
       if (response.ok) return response;
 
       const detail = await response.text();
-      const message = providerErrorMessage(response.status, detail);
-      if (!isRetryableStatus(response.status) || attempt >= maxAttempts) throw providerFailure(response.status, message, response.headers.get('retry-after'));
-      const delayMs = retryDelayMs(baseDelayMs, attempt, response.headers.get('retry-after'));
-      emit(lifecycleEvent(
-        request,
-        'starting',
-        `${capability.displayName} returned ${response.status}. Retrying in ${formatDelay(delayMs)} (attempt ${attempt + 1}/${maxAttempts}).`,
-      ));
-      await delay(delayMs, signal);
+      // A model without vision refuses the whole request over one image. The image is read for it, or taken out, and
+      // the request is made again without that counting as an attempt.
+      if (isImageRefusal(response.status, detail) && hasImageParts(contents)) {
+        await this.readImagesForModel(request, capability, contents, signal, emit);
+        attempt -= 1;
+        continue;
+      }
+      if (await this.waitBeforeRetry(request, capability, response, detail, attempt, throttle, signal, emit)) attempt -= 1;
     }
 
     throw new Error(`${capability.displayName} exhausted retry attempts.`);
@@ -2810,11 +2923,13 @@ export class DesktopDirectProviderRuntime {
   ): Promise<Response> {
     const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
     const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
-    // Mutable for the same reason as the other senders': an image a model refuses is dropped and the request made
-    // again, rather than the run ending over an attachment.
-    let outgoing: unknown = providerInput;
+
+    const throttle = { waits: 0 };
+    // A plain string input has no room for an image.
+    const items: object[] = Array.isArray(providerInput) ? providerInput as object[] : [];
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (this.blindRuns.has(signal) && hasImageParts(items)) await this.readImagesForModel(request, capability, items, signal, emit);
       let response: Response;
       try {
         response = await this.pacedFetch(responsesUrl(capability.baseUrl), {
@@ -2826,7 +2941,7 @@ export class DesktopDirectProviderRuntime {
           },
           body: JSON.stringify({
             model: capability.model,
-            input: outgoing,
+            input: providerInput,
             stream: true,
             ...(toolsEnabled ? { tools: [
               ...toolsForLead(request, [...builtinToolDefinitions, ...externalToolDefinitions]),
@@ -2855,20 +2970,14 @@ export class DesktopDirectProviderRuntime {
       if (response.ok) return response;
 
       const detail = await response.text();
-      const message = providerErrorMessage(response.status, detail);
-      if (Array.isArray(outgoing) && isImageRefusal(response.status, detail) && hasImageParts(outgoing as Array<{ content?: unknown }>)) {
-        outgoing = withoutImageParts(outgoing as Array<{ content?: string | Array<Record<string, unknown>> | null }>, IMAGE_REMOVED_NOTE);
-        emit(noticeEvent(request, `${capability.displayName} (${capability.model}) would not take the attached image, so this request was sent without it. Switch to a model that accepts images and send it again.`));
+      // A model without vision refuses the whole request over one image. The image is read for it, or taken out, and
+      // the request is made again without that counting as an attempt.
+      if (isImageRefusal(response.status, detail) && hasImageParts(items)) {
+        await this.readImagesForModel(request, capability, items, signal, emit);
+        attempt -= 1;
         continue;
       }
-      if (!isRetryableStatus(response.status) || attempt >= maxAttempts) throw providerFailure(response.status, message, response.headers.get('retry-after'));
-      const delayMs = retryDelayMs(baseDelayMs, attempt, response.headers.get('retry-after'));
-      emit(lifecycleEvent(
-        request,
-        'starting',
-        `${capability.displayName} returned ${response.status}. Retrying in ${formatDelay(delayMs)} (attempt ${attempt + 1}/${maxAttempts}).`,
-      ));
-      await delay(delayMs, signal);
+      if (await this.waitBeforeRetry(request, capability, response, detail, attempt, throttle, signal, emit)) attempt -= 1;
     }
 
     throw new Error(`${capability.displayName} exhausted retry attempts.`);
@@ -4210,6 +4319,12 @@ function retryDelayMs(baseDelayMs: number, attempt: number, retryAfter: string |
   const exponential = baseDelayMs * 2 ** (attempt - 1);
   const retryAfterMs = parseRetryAfterMs(retryAfter);
   return Math.min(MAX_RETRY_DELAY_MS, Math.max(exponential, retryAfterMs ?? 0));
+}
+
+/** The wait a throttled reply names in its words ("Expected available in 1 second"), for one with no Retry-After. */
+function throttleHintMs(detail: string): number | undefined {
+  const seconds = /available in (\d+(?:\.\d+)?) seconds?/i.exec(detail)?.[1];
+  return seconds === undefined ? undefined : Math.ceil(Number(seconds) * 1_000);
 }
 
 function parseRetryAfterMs(value: string | null | undefined): number | undefined {
