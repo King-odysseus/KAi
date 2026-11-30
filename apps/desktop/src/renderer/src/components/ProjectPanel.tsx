@@ -7,6 +7,8 @@ import { ProjectReportView } from './ProjectReport';
 import { QuestionList } from './QuestionCard';
 import { UiButton } from './UiButton';
 import { UiTextInput } from './UiTextInput';
+import { Composer, ComposerInput, ComposerToolbar } from './ui/Composer';
+import { PromptWandButton, usePromptWand } from './PromptWand';
 import { moveFeature, parseProjectAmount, projectFeatureInput, startDisabledReason, type EditableFeature } from './project-panel';
 
 const stateWords = { planned: 'Waiting', building: 'Building', done: 'Done', 'set-aside': 'Set aside', skipped: 'Skipped' } as const;
@@ -28,6 +30,7 @@ export function ProjectPanel({ view, report, folder, busy, drafting, settings, c
   const [features, setFeatures] = useState<EditableFeature[]>(fromPlan);
   const [savedFeatures, setSavedFeatures] = useState<EditableFeature[]>(fromPlan);
   const [description, setDescription] = useState('');
+  const wand = usePromptWand(description, setDescription, view.plan.projectId);
   const [budget, setBudget] = useState(view.spend.limitUsd === null ? '' : String(view.spend.limitUsd));
   const [budgetError, setBudgetError] = useState('');
   const [hours, setHours] = useState('');
@@ -73,12 +76,19 @@ export function ProjectPanel({ view, report, folder, busy, drafting, settings, c
 
       {view.questions.some((question) => !question.answer) && <QuestionList questions={view.questions.filter((question) => !question.answer)} busy={busy} onAnswer={onAnswer} />}
 
-      <section className="bwm-card" aria-label="Features">
+      {/* An empty list is the message box itself; a card around it would draw a box inside a box. */}
+    <section className={features.length ? 'bwm-card' : 'bwm-features-new'} aria-label="Features">
         <h2>Features</h2>
         {features.length === 0 ? <>
           <p className="bwm-hint">The Planner turns your description into a list of features. You can edit the list before anything is built.</p>
-          <label className="bwm-field bwm-describe">Describe the whole app<Textarea rows={10} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What it is for, who uses it, and what it must be able to do" /></label>
-          <UiButton type="button" className="primary-button" disabled={drafting || !description.trim()} onClick={() => onDraft(description.trim())}>{drafting ? 'The Planner is drafting…' : 'Draft the features'}</UiButton>
+        <Composer>
+          <ComposerInput rows={8} className="!min-h-[220px]" aria-label="Describe the whole app" placeholder="Describe the whole app: what it is for, who uses it, and what it must be able to do" maxLength={8000} value={description} disabled={drafting || wand.enhancing} onChange={(event) => setDescription(event.target.value)} />
+          <ComposerToolbar actions={<>
+            <PromptWandButton wand={wand} disabled={drafting} />
+            <UiButton type="button" className="primary-button" disabled={drafting || wand.enhancing || !description.trim()} onClick={() => onDraft(description.trim())}>{drafting ? 'The Planner is drafting…' : 'Draft the features'}</UiButton>
+          </>} />
+        </Composer>
+        {wand.error && <small role="alert">{wand.error}</small>}
         </> : <>
           {features.map((feature, index) => {
             const live = feature.id ? view.plan.features.find((item) => item.id === feature.id) : undefined;

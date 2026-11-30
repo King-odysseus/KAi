@@ -1890,7 +1890,7 @@ export function WorkspaceView({
             composer is the point: the control that is stuck is inside the composer, so the way out has to be
             somewhere the stuck call cannot disable. */}
         {stuckNotice && (
-          <NoticeBanner tone="danger" primary={<UiButton type="button" variant="danger" onClick={onStopEverything}>Stop everything</UiButton>} onDismiss={() => setStuckNotice(null)}>
+          <NoticeBanner tone="danger" primary={<UiButton type="button" variant="danger" className="kai-stop" onClick={onStopEverything}>Stop everything</UiButton>} onDismiss={() => setStuckNotice(null)}>
             {stuckNotice}
           </NoticeBanner>
         )}

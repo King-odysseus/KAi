@@ -12,6 +12,7 @@ import { IconButton } from './ui/IconButton';
 import { OptionMenu } from './ui/OptionMenu';
 import { ProjectBuild } from './ProjectBuild';
 import { peekProjectHandoff } from './project-handoff';
+import { PromptWandButton, usePromptWand } from './PromptWand';
 import { UiButton } from './UiButton';
 import { takeBuildLearning } from './build-learn';
 
@@ -60,6 +61,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const projectId = project?.id ?? null;
+  const wand = usePromptWand(message, setMessage, projectId ?? '');
   const open = useRef(projectId);
   open.current = projectId;
   const teaching = useRef(false);
@@ -160,7 +162,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
     PACE_NAMES[pace].name,
   ].filter(Boolean).join(' · ');
   const send = async (text: string): Promise<void> => {
-    if (!text.trim() || busy || planning || building || blocked) return;
+    if (!text.trim() || busy || planning || building || blocked || wand.enhancing) return;
     setMessage('');
     if (!await act(() => window.kaiDesktop.sendBuild({ projectId: project.id, text, mode: chosenMode, cloud: chosenCloud }))) setMessage(text);
   };
@@ -253,18 +255,18 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
 
     <form className="bwm-compose" onSubmit={(event) => { event.preventDefault(); void send(message); }}>
       <Composer tone={paused ? 'waiting' : 'idle'} status={doing ? <>{!paused && <LoaderCircle size={13} className="spin" />}<span className="bwm-doing">{doing}</span><span className="bwm-time">{activity.steps ? `${activity.steps} ${activity.steps === 1 ? 'step' : 'steps'} · ` : ''}{activity.time}</span></> : undefined}>
-        <ComposerInput rows={1} aria-label="Message the Planner" placeholder={building ? 'Stop the build to change the plan' : planning ? 'The Planner is working…' : step === 'report' ? 'Ask for the next change…' : step === 'describe' && !session ? 'What do you want to build?' : 'Answer, or say what to change…'} value={message} disabled={planning || building} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(message); } }} />
+        <ComposerInput rows={1} aria-label="Message the Planner" placeholder={building ? 'Stop the build to change the plan' : planning ? 'The Planner is working…' : step === 'report' ? 'Ask for the next change…' : step === 'describe' && !session ? 'What do you want to build?' : 'Answer, or say what to change…'} value={message} disabled={planning || building || wand.enhancing} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(message); } }} />
         <ComposerToolbar
           leading={<>
             <OptionMenu ariaLabel="Who does the work" icon={<Cloud size={14} />} disabled={planning || building} value={chosenMode} onChange={setMode} options={(Object.keys(MODE_NAMES) as BuildMode[]).map((value) => ({ value, label: MODE_NAMES[value].name, description: MODE_NAMES[value].note }))} />
             <IconButton aria-label="Build options" title={`Build options: ${optionsSummary}`} aria-expanded={optionsOpen} active={optionsOpen} onClick={() => setOptionsOpen((open) => !open)} icon={<Settings2 size={14} />} />
           </>}
-          actions={planning || building
+          actions={<><PromptWandButton wand={wand} disabled={planning || building} />{planning || building
             ? <>
               {runningId && <ComposerPause paused={paused} onPause={() => void pause()} onResume={() => void resume()} />}
               <ComposerStop label={planning ? 'Stop the Planner' : 'Stop the build'} onClick={() => { setPausedId(null); void act(() => window.kaiDesktop.stopBuild(project.id)); }} />
             </>
-            : <ComposerSend submit label="Send" disabled={busy || !message.trim() || Boolean(blocked)} />}
+            : <ComposerSend submit label="Send" disabled={busy || wand.enhancing || !message.trim() || Boolean(blocked)} />}</>}
         />
         {optionsOpen && <div className="bwm-build-options" aria-label="Build options">
           {chosenMode !== 'own' && choices.length > 0 && <div><span>Cloud model</span><OptionMenu ariaLabel="Cloud model" icon={<Sparkles size={14} />} disabled={planning || building} value={cloudKey(chosenCloud)} onChange={pickCloud} options={choices.map((item) => ({ value: item.key, label: item.label }))} /></div>}
@@ -281,6 +283,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
         </div>}
       </Composer>
       {blocked && <small role="status">{blocked}</small>}
+      {wand.error && <small role="alert">{wand.error}</small>}
     </form>
     </>}
   </div>;

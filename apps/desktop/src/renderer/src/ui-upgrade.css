@@ -952,7 +952,11 @@ html[data-theme]:root .page-view .project-card.active .chip-button { background:
 @container (max-width: 52rem) { .bwm-project-grid { grid-template-columns: minmax(0, 1fr); } }
 .bwm-hint { color: var(--text-muted); font-size: 12px; }
 .bwm-project-grid fieldset.bwm-options label { font-size: 12.5px; }
-.bwm-describe textarea { min-height: 240px; }
+/* The build boxes grow with what is in them, so a rewritten draft can be read whole. */
+.bwm-compose textarea, .bwm-features-new textarea { field-sizing: content; max-height: 14lh; }
+.bwm-features-new { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.bwm-features-new h2 { margin: 0; font-size: 15px; }
+.bwm-features-new p { margin: 0; }
 .bwm-card > button, .bwm-task-report > button, .bwm-column > button { align-self: flex-start; }
 .bwm-card > form.bwm-actions { align-items: flex-end; }
 fieldset.bwm-options:not(.bwm-card) { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -982,3 +986,12 @@ fieldset.bwm-options:not(.bwm-card) > legend { padding: 0 0 6px; font-size: 12px
 html[data-theme]:root .crew-phases .command-chip-row { flex-wrap: wrap; overflow: visible; opacity: 1; }
 html[data-theme]:root .crew-phases .command-chip-row button { background: var(--bg-hover); color: var(--text); font-family: inherit; font-size: 11.5px; }
 html[data-theme]:root .crew-phases .command-chip-row .composer-text-button { background: transparent; color: var(--text-muted); }
+
+/* The Workspace message box stands on the page itself, with no band of another colour under it. */
+html[data-theme]:root .composer { background: transparent; }
+
+/* A box being typed in is marked quietly, as the message box is: a soft edge, never a bright ring. */
+html[data-theme]:root :is(textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"])):focus { border-color: color-mix(in srgb, var(--accent) 38%, var(--border)); outline: 0; box-shadow: none; }
+
+/* Stop stays red. */
+html[data-theme]:root button.kai-stop { background: color-mix(in srgb, var(--red) 20%, var(--bg-hover)); color: var(--red); }

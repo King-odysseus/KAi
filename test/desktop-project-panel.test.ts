@@ -48,6 +48,7 @@ describe('ProjectPanel', () => {
     expect(html).toContain('and 2 more');
     expect(html).toContain('.env');
     expect(html).toContain('Draft the features');
+    expect(html).toContain('aria-label="Enhance prompt"');
     expect(html).toContain('No limit');
     expect(html).toContain('Ask me at each feature');
   });

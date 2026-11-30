@@ -10,6 +10,13 @@
 @source "../../../../../node_modules/flowbite";
 @source "../../../../../node_modules/flowbite-react/dist";
 
+/*
+ * KAI's themes set every colour. Tailwind's `dark:` follows the Windows setting instead, so on a computer in dark mode
+ * the component library painted its own greys over the theme. Nothing ever carries this class, so `dark:` never
+ * applies and a theme looks the same whatever Windows is set to.
+ */
+@custom-variant dark (&:where(.kai-follow-windows-dark, .kai-follow-windows-dark *));
+
 @theme {
   --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
 }

@@ -78,7 +78,7 @@ export function ComposerSend({ label = 'Send message', title, onClick, disabled 
 
 /** Stop, shown while a run is going. */
 export function ComposerStop({ onClick, label = 'Stop agent' }: { onClick: () => void; label?: string }): ReactNode {
-  return <IconButton aria-label={label} variant="danger" onClick={onClick} icon={<Square size={12} fill="currentColor" />} />;
+  return <IconButton aria-label={label} variant="danger" className="kai-stop" onClick={onClick} icon={<Square size={12} fill="currentColor" />} />;
 }
 
 /** Pause, and Resume once paused. */
