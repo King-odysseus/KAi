@@ -492,6 +492,8 @@ export function requestForTarget(target: RoleTarget, base: RunBase, prompt: stri
       route: 'direct',
       autonomy: base.autonomy,
       ...(target.api ? { apiConnection: target.api } : {}),
+      // Both roles of a split work for Auto, which publishes nothing without asking.
+      askBeforePublish: true,
       ...extra,
     };
   }
@@ -503,6 +505,7 @@ export function requestForTarget(target: RoleTarget, base: RunBase, prompt: stri
     route: base.route,
     autonomy: base.autonomy,
     ...(target.model ? { model: target.model } : {}),
+    askBeforePublish: true,
     ...extra,
   };
 }

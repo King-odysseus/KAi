@@ -48,10 +48,13 @@ export function isFailedRun(score: RunScore): boolean {
   return !score.completed || score.checkPassed === false || score.fixRounds > 0;
 }
 
-export function summarizeScores(scores: readonly RunScore[]): AgentScorecard[] {
+export function summarizeScores(scores: readonly RunScore[], options: { byModel?: boolean } = {}): AgentScorecard[] {
+  // Which agents are sent up a level is decided per agent, whichever way the cards are split.
+  const sentUp = new Set(options.byModel ? summarizeScores(scores).filter((card) => card.escalated).map((card) => `${card.agent}|${card.execution}|${card.level}`) : []);
   const buckets = new Map<string, RunScore[]>();
   for (const score of scores) {
-    const key = `${score.agent}|${score.execution}|${score.level}`;
+    // An agent run through the API is only a name KAI files it under: the model is who did the work.
+    const key = `${score.agent}|${score.execution}|${score.level}${options.byModel ? `|${score.model ?? ''}` : ''}`;
     buckets.set(key, [...(buckets.get(key) ?? []), score]);
   }
   return [...buckets.values()]
@@ -67,16 +70,21 @@ export function summarizeScores(scores: readonly RunScore[]): AgentScorecard[] {
       return {
         agent: first.agent,
         execution: first.execution,
+        ...(options.byModel && first.model ? { model: first.model } : {}),
         level: first.level,
         runs: recent.length,
+        checkedRuns: recent.filter((entry) => entry.checkPassed !== null).length,
+        passedRuns: recent.filter((entry) => entry.checkPassed === true).length,
         cleanRuns: clean,
         cleanRate,
         medianDurationMs: median,
         totalCostUsd: recent.reduce((sum, entry) => sum + (entry.costUsd ?? 0), 0),
-        escalated: first.execution === 'cli' && first.level !== 'heavy' && recent.length >= MIN_RUNS_TO_JUDGE && failed / recent.length > ESCALATE_ABOVE_FAILURE_RATE,
+        escalated: options.byModel
+          ? sentUp.has(`${first.agent}|${first.execution}|${first.level}`)
+          : first.execution === 'cli' && first.level !== 'heavy' && recent.length >= MIN_RUNS_TO_JUDGE && failed / recent.length > ESCALATE_ABOVE_FAILURE_RATE,
       };
     })
-    .sort((a, b) => a.agent.localeCompare(b.agent) || a.execution.localeCompare(b.execution) || levelRank(a.level) - levelRank(b.level));
+    .sort((a, b) => a.agent.localeCompare(b.agent) || a.execution.localeCompare(b.execution) || (a.model ?? '').localeCompare(b.model ?? '') || levelRank(a.level) - levelRank(b.level));
 }
 
 function levelRank(level: WorkLevel): number {

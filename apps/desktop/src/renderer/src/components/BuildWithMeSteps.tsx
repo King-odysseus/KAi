@@ -154,6 +154,8 @@ export function QueueCard({ queue, report, busy, onAction, onContinue, onOpenCon
     <h2 className="bwm-heading">{heading}</h2>
     {queue.branch && <p className="bwm-branch">Changes are on the branch <code>{queue.branch}</code>. {queue.settings.autoCommit ? 'KAI commits each task that passes there. Nothing is pushed: review the commits, then merge yourself.' : commits.length ? 'Nothing is pushed: review the commits, then merge yourself.' : 'Nothing is committed until you ask. Review the changes, commit them, then merge yourself.'}</p>}
     {queue.branchNote && <p className="bwm-branch">No branch of its own: {queue.branchNote} Changes are in your working files.</p>}
+    {queue.gateNote && <p className="bwm-branch" role="status">Project checks: {queue.gateNote}</p>}
+    {queue.screenNote && <p className="bwm-branch" role="status">Screens: {queue.screenNote}</p>}
     {queue.settings.rescue
       ? <p className="bwm-branch">Cloud help is on ({queue.settings.rescue.apiConnection?.model ?? queue.settings.rescue.model ?? queue.settings.rescue.apiConnection?.provider ?? queue.settings.rescue.agent}). It steps in when a try fails. {limitCannotCount(queue.settings.rescue) ? 'It reports no cost, so the spending limit cannot stop it.' : `$${(queue.helpUsd ?? 0).toFixed(2)} ${limit === null ? 'used, with no limit' : `of $${limit.toFixed(2)} used`}, $${(queue.reviewUsd ?? 0).toFixed(2)} of it on reviews.`}</p>
       : <p className="bwm-branch bwm-no-help">No cloud help for this build. To add it, {running ? 'stop the build, ' : ''}choose it below, then continue or try again.</p>}
@@ -163,7 +165,7 @@ export function QueueCard({ queue, report, busy, onAction, onContinue, onOpenCon
       <h2>Morning report</h2>
       <p>{passed} passed. {count('set-aside') ? `${count('set-aside')} set aside for you:` : 'Nothing was set aside.'}</p>
       {count('set-aside') > 0 && <ul>{queue.tasks.filter((task) => task.state === 'set-aside').map((task) => <li key={task.id}>{task.title}: {task.reason ?? 'The check did not pass.'}</li>)}</ul>}
-      {toJudge.length > 0 && <p>{toJudge.length} passed {toJudge.length === 1 ? 'its' : 'their'} check but the review objected. The changes are in your files for you to judge.</p>}
+      {toJudge.length > 0 && <p>{toJudge.length} passed {toJudge.length === 1 ? 'its' : 'their'} check but {toJudge.length === 1 ? 'needs' : 'need'} your look. The changes are in your files for you to judge.</p>}
     </section>}
     <section className="bwm-card" aria-label="Task progress">
       {queue.tasks.map((task, index) => <BuildTaskReport key={task.id} task={task} index={index} running={running} busy={busy} onAction={onAction} onOpenConversation={onOpenConversation} onExplain={onExplain} />)}

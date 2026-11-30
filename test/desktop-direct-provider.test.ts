@@ -1004,7 +1004,7 @@ data: {"type":"message_stop"}
   });
 
   describe('publishing commands', () => {
-    async function runFullControl(command: string, approve: boolean, autonomy: 'full' | 'custom' = 'full') {
+    async function runFullControl(command: string, approve: boolean, autonomy: 'full' | 'custom' = 'full', askBeforePublish = false) {
       const projectRoot = await mkdtemp(path.join(tmpdir(), 'kai-direct-publish-'));
       temporaryDirectories.push(projectRoot);
       const bodies: Record<string, unknown>[] = [];
@@ -1030,10 +1030,10 @@ data: {"type":"message_stop"}
         settingsPort(enabledSettings(baseUrl, 'test-model')),
         credentialPort('provider.openai', 'sk-test-secret'),
       );
-      const asked: Array<{ tool: string; title: string }> = [];
-      await runtime.run({ ...runRequest(), autonomy }, projectRoot, undefined, undefined, {
+      const asked: Array<{ tool: string; title: string; always?: boolean }> = [];
+      await runtime.run({ ...runRequest(), autonomy, ...(askBeforePublish ? { askBeforePublish } : {}) }, projectRoot, undefined, undefined, {
         request: async (approval) => {
-          asked.push({ tool: approval.tool, title: approval.title });
+          asked.push({ tool: approval.tool, title: approval.title, ...(approval.always ? { always: true } : {}) });
           return approve;
         },
       }, undefined, undefined, { shellCommand: true });
@@ -1056,6 +1056,17 @@ data: {"type":"message_stop"}
       expect(asked).toEqual([]);
     // npm startup and local package validation can exceed Vitest's 5-second default on busy Windows workers.
     }, 30_000);
+
+    it('asks before a push in a run that carries itself on, even with Full access, and every time', async () => {
+      const { asked, followUp } = await runFullControl('git push origin main', false, 'full', true);
+      expect(asked).toEqual([{ tool: 'run_command', title: 'Publish work off this machine?', always: true }]);
+      expect(followUp).toContain('The user denied this project change.');
+    }, 30_000);
+
+    it('still runs ordinary commands without asking in such a run', async () => {
+      const { asked } = await runFullControl(nodeCommand("process.stdout.write('plain-ok')"), false, 'full', true);
+      expect(asked).toEqual([]);
+    });
 
     it.each([
       'git push origin main',

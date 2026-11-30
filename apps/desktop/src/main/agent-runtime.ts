@@ -565,8 +565,9 @@ export class DesktopAgentRuntime {
       if (cancelledDuringProxyLookup) return cancelledDuringProxyLookup;
     }
 
-    // A command-line agent cannot be stopped command by command, so pushing is switched off for all it starts.
-    if (buildGuard.rules(request.conversationId)) environment = { ...environment, ...pushBlockEnv(environment) };
+    // A command-line agent cannot be stopped command by command, so pushing is switched off for all it starts: in a
+    // build, and in a run that must ask first, which a command-line agent has no way to do.
+    if (buildGuard.rules(request.conversationId) || request.askBeforePublish) environment = { ...environment, ...pushBlockEnv(environment) };
 
     const proxyBaseUrl = request.route === 'proxy' && (request.agent === 'qwen' || request.agent === 'codex')
       ? environment.OPENAI_BASE_URL

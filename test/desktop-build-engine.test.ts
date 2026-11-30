@@ -69,7 +69,52 @@ describe('the build engine', () => {
     expect(advise).not.toHaveBeenCalled();
   });
 
-  it('holds a passing task back when the review finds a problem, and keeps it passed when no review can be had', async () => {
+  it('never passes a try that removed a rule nobody asked to remove, even without a reviewer', async () => {
+    const review = vi.fn(async () => ({ verdict: 'pass' as const, summary: 'ok', problems: [], model: 'big', costUsd: 0.1 }));
+    const removal = "@@ -1,2 +1,1 @@\n-  'Never share customer details outside the team. '\n+  'Be brief. '";
+    const { run, asked } = await setup([passes], queue({ reviewer: cloud }), { review, checkpoint: points(), restore: async () => undefined, changes: async () => [{ path: 'src/t1.ts', diff: removal }] });
+    const done = await run();
+    expect(done.tasks[0]).toMatchObject({ state: 'needs-look', review: { verdict: 'changes', model: 'KAI' } });
+    expect(done.tasks[0]!.reason).toContain('Never share customer details');
+    // One more try to put it back, and no review is paid for while KAI can already see what is wrong.
+    expect(asked()).toHaveLength(2);
+    expect(asked()[1]!.prompt).toContain('Never share customer details');
+    expect(review).not.toHaveBeenCalled();
+  });
+
+  it('holds a task whose check passed before the work when no test was added', async () => {
+    const proving = async (file: string) => (await setup([passes], queue(), { check: async () => ({ passed: true, output: 'ok' }), checkpoint: points(), changes: async () => [{ path: file, diff: '+x' }] })).run();
+    expect((await proving('src/t1.ts')).tasks[0]).toMatchObject({ state: 'needs-look', reason: expect.stringContaining('no test was added') });
+    expect((await proving('test/t1.test.ts')).tasks[0]!.state).toBe('passed');
+    expect((await proving('app/tests/test_thing.py')).tasks[0]!.state).toBe('passed');
+  });
+
+  it('will not commit work that breaks the project\'s own checks', async () => {
+    const test = { id: 'test' as const, command: 'npm test' };
+    let runs = 0;
+    const commit = vi.fn(async () => ({ hash: 'abc' }));
+    const { run, service } = await setup([passes], queue({ autoCommit: true, ownBranch: 'work' }), {
+      gates: async () => (++runs === 1 ? [{ gate: test, passed: true, output: 'ok' }] : [{ gate: test, passed: false, output: 'FAILED src/a.test.ts::reads the window' }]),
+      startBranch: async () => ({ branch: 'kai/work' }), currentBranch: async () => 'kai/work', dirty: async () => [], commit,
+      checkpoint: points(), changes: async () => [{ path: 'src/t1.ts', diff: '+x' }],
+    });
+    const done = await run();
+    expect(done.tasks[0]).toMatchObject({ state: 'passed', commit: null, commitNote: expect.stringContaining('reads the window') });
+    expect(done.gatesBefore).toEqual([{ ...test, passed: true, failures: [] }].map(({ id, command, passed, failures }) => ({ id, command, passed, failures })));
+    await expect(service.commit('q1')).rejects.toThrow('npm test');
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('says how the project\'s checks stand when a build without commits finishes', async () => {
+    const test = { id: 'test' as const, command: 'npm test' };
+    const { run } = await setup([passes], queue(), {
+      gates: async () => [{ gate: test, passed: false, output: 'FAILED src/old.test.ts::was broken' }],
+      checkpoint: points(), changes: async () => [{ path: 'src/t1.ts', diff: '+x' }],
+    });
+    expect((await run()).gateNote).toContain('no worse than before');
+  });
+
+  it('holds a passing task back when the review finds a problem, or when no review can be had', async () => {
     const review = vi.fn(async () => ({ verdict: 'changes' as const, summary: 'Not optional.', problems: ['src/t1.ts requires the field.'], model: 'small', costUsd: 0 }));
     const held = await setup([passes], queue({ reviewer: worker }), { review });
     const parked = await held.run();
@@ -78,7 +123,38 @@ describe('the build engine', () => {
     expect(parked.tasks[0]!.reason).toContain('src/t1.ts requires the field.');
 
     const absent = await setup([passes], queue({ reviewer: worker }), { review: async () => { throw new Error('offline'); } });
-    expect((await absent.run()).tasks[0]).toMatchObject({ state: 'passed', review: { verdict: 'unavailable' } });
+    expect((await absent.run()).tasks[0]).toMatchObject({ state: 'needs-look', review: { verdict: 'unavailable' }, reason: expect.stringContaining('nobody has judged') });
+  });
+
+  const second: RoleRun = { agent: 'claude', execution: 'cli', route: 'direct', model: 'other' };
+  const passing = (model: string) => ({ verdict: 'pass' as const, summary: 'ok', problems: [], model, costUsd: 0 });
+
+  it('asks the backup reviewer when the first one cannot be had', async () => {
+    const review = vi.fn(async (_work: unknown, role: RoleRun) => { if (role.model === 'other') throw new Error('memory short'); return passing('small'); });
+    const { run } = await setup([passes], queue({ reviewer: second, backupReviewer: worker }), { review });
+    const done = await run();
+    expect(done.tasks[0]).toMatchObject({ state: 'passed', review: { verdict: 'pass', model: 'small' } });
+    expect(review.mock.calls.map((call) => call[1].model)).toEqual(['other', 'small']);
+  });
+
+  it('has a second reader judge work the rescue model wrote, and listens to it', async () => {
+    const review = vi.fn(async (_work: unknown, role: RoleRun) => (role.model === 'other'
+      ? { verdict: 'changes' as const, summary: 'Missing case.', problems: ['src/t1.ts forgets empty lists.'], model: 'other', costUsd: 0 }
+      : passing('big')));
+    const { run } = await setup([fails, fails, passes], queue({ reviewer: cloud, rescue: cloud, takeoverReviewer: second, maxHelpUsd: null }), { review, advise });
+    const done = await run();
+    expect(done.tasks[0]).toMatchObject({ state: 'needs-look', review: { verdict: 'changes', model: 'other' } });
+    expect(review.mock.calls.map((call) => call[1].model)).toEqual(['big', 'other']);
+  });
+
+  it('asks no second reader about work the Worker wrote, and keeps the first review when the second cannot be had', async () => {
+    const review = vi.fn(async (_work: unknown, role: RoleRun) => { if (role.model === 'other') throw new Error('offline'); return passing('big'); });
+    const own = await setup([passes], queue({ reviewer: cloud, rescue: cloud, takeoverReviewer: second, maxHelpUsd: null }), { review });
+    await own.run();
+    expect(review).toHaveBeenCalledTimes(1);
+
+    const taken = await setup([fails, fails, passes], queue({ reviewer: cloud, rescue: cloud, takeoverReviewer: second, maxHelpUsd: null }), { review, advise });
+    expect((await taken.run()).tasks[0]).toMatchObject({ state: 'passed', review: { verdict: 'pass', model: 'big' } });
   });
 
   it('overnight, sets a failing task aside with what depends on it, and carries on with the rest', async () => {

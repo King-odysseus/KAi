@@ -29,8 +29,19 @@ describe('build review', () => {
     expect(prompt).toContain('FINAL_RESULT');
   });
 
-  it('repairs loose JSON and treats changes without a concrete problem as pass', () => {
-    expect(parseReview('Here: { verdict: "changes", summary: "Looks fine", problems: [], }')).toEqual({ verdict: 'pass', summary: 'Looks fine', problems: [] });
+  it('repairs loose JSON and never turns a request for changes into a pass', () => {
+    expect(parseReview('Here: { verdict: "changes", summary: "A rule was removed", problems: [], }')).toEqual({ verdict: 'changes', summary: 'A rule was removed', problems: ['A rule was removed'] });
+    expect(parseReview('{ "verdict": "Changes", "summary": "", "problems": "src/a.py drops a check" }')).toMatchObject({ verdict: 'changes', problems: ['src/a.py drops a check'] });
+  });
+
+  it('reads problems written as objects, which used to be thrown away and the task passed', () => {
+    const reply = parseReview(JSON.stringify({ verdict: 'changes', summary: 's', problems: [
+      { file: 'src/a.py', problem: 'The diff removes the privacy rule.' },
+      { path: 'src/b.py', description: 'src/b.py loses a field.' },
+      { odd: 1 },
+    ] }));
+    expect(reply.verdict).toBe('changes');
+    expect(reply.problems).toEqual(['src/a.py: The diff removes the privacy rule.', 'src/b.py loses a field.', '{"odd":1}']);
   });
 
   it('clamps findings and rejects unusable replies', () => {

@@ -24,6 +24,7 @@ export class RunMeasures {
   private folds = 0;
   private waitingSince: number | undefined;
   private waitingMs = 0;
+  private readonly firstWords: number[] = [];
 
   constructor(private readonly startedAt = Date.now()) {}
 
@@ -62,6 +63,14 @@ export class RunMeasures {
     }
   }
 
+  /**
+   * How long one request took to answer with anything. Hardware that reuses what it has already read starts again in
+   * seconds; one that reads the whole history every time takes longer the longer the run gets.
+   */
+  firstWord(ms: number): void {
+    this.firstWords.push(Math.max(0, ms));
+  }
+
   /** The line to show, or undefined for a run that used no tools. */
   summary(now = Date.now()): string | undefined {
     if (this.steps === 0) return undefined;
@@ -72,6 +81,11 @@ export class RunMeasures {
     if (this.missedEdits) parts.push(`${count(this.missedEdits, 'edit')} missed`);
     if (this.checks) parts.push(`${count(this.checks, 'check')} run${this.failedChecks ? `, ${this.failedChecks} failed` : ''}`);
     if (this.folds) parts.push(`history folded ${this.folds === 1 ? 'once' : `${this.folds} times`}`);
+    // Left out when every reply started at once, which says nothing worth reading.
+    if (this.firstWords.some((ms) => ms >= 1_000)) {
+      const sorted = [...this.firstWords].sort((a, b) => a - b);
+      parts.push(`replies started after ${duration(sorted[Math.floor(sorted.length / 2)]!)} (longest ${duration(sorted.at(-1)!)})`);
+    }
     return `This run: ${parts.join(' · ')}`;
   }
 

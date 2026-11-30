@@ -59,6 +59,8 @@ function harness(options: {
   planAdditions?: () => PlanItem[] | null;
   /** What the passing check does not confirm, as the coverage reader would put it. */
   coverage?: string | null;
+  /** The mark for the project's files as it stands now. Absent means Auto cannot tell. */
+  files?: () => string;
 } = {}): Harness {
   const prompts: string[] = [];
   const requests: AgentRunRequest[] = [];
@@ -106,6 +108,7 @@ function harness(options: {
     },
     checkCoverage: async () => options.coverage ?? null,
     changedFilesFor: async () => options.changedFiles?.() ?? [],
+    ...(options.files ? { workState: async () => ({ base: 'start', files: options.files!() }) } : {}),
     // `??` would swallow an explicit null, which is exactly the "nothing was detected" case under test.
     suggestCheck: async () => (options.suggestCheck === undefined ? 'npm test' : options.suggestCheck),
     capability: async () => ({ available: options.capabilityAvailable ?? true, name: 'DeepSeek', model: 'deepseek-chat' }),
@@ -183,6 +186,38 @@ describe('desktop auto session', () => {
     expect(h.prompts).toHaveLength(1);
   });
 
+  it('does not run a check it found itself when the run changed no files', async () => {
+    let checks = 0;
+    const h = harness({ files: () => 'same', check: () => { checks += 1; return false; } });
+    await start(h, { prompt: 'Have we pushed to GitHub?' });
+    const final = await settled(h);
+    expect(final.phase).toBe('finished');
+    expect(checks).toBe(0);
+    expect(h.prompts).toHaveLength(1);
+    expect(final.message).toContain('No files changed');
+  });
+
+  it('still holds a run to the check the person named, whether or not files changed', async () => {
+    const h = harness({ files: () => 'same', check: (call) => call >= 2 });
+    await start(h, { checkCommand: 'npm test' });
+    const final = await settled(h);
+    expect(final.turnCount).toBe(2);
+    expect(h.prompts[1]).toContain('make the change and run the check again');
+  });
+
+  it('stops sending back a failing check it found itself once the agent changes nothing more', async () => {
+    let reads = 0;
+    // The first turn edits files; the turn after the failure leaves them as they are.
+    const h = harness({ files: () => { reads += 1; return reads === 1 ? 'start' : 'edited'; }, check: () => false });
+    await start(h);
+    const final = await settled(h);
+    expect(final.phase).toBe('finished');
+    expect(final.checkStatus).toBe('failing');
+    expect(h.prompts).toHaveLength(2);
+    expect(h.prompts[1]).toContain('do not edit unrelated code');
+    expect(final.message).toContain('not verified');
+  });
+
   it('carries a task scope to the Auto run request', async () => {
     const h = harness();
     await start(h, { taskScope: { allowedFiles: ['src/parser.ts'], checkCommand: 'npm test -- parser' } });
@@ -218,8 +253,22 @@ describe('desktop auto session', () => {
     expect(h.prompts[1]).toContain('Wire the parser');
     expect(h.prompts[1]).toContain('outstanding');
     expect(h.requests[1].displaySource).toBe('kai');
+    // Auto picks the next step itself, so nothing it runs may publish without asking.
+    expect(h.requests.map((request) => request.askBeforePublish)).toEqual([true, true, true]);
     // The check confirms the finish rather than causing it: it ran once, after the plan was done.
     expect(checks).toBe(1);
+  });
+
+  it('files how a run went under the model that did it', async () => {
+    const files: string[][] = [['old.txt'], ['old.txt', 'src/a.ts', '.kai/plans/p.json']];
+    let looked = 0;
+    const h = harness({ check: (call) => call > 1, changedFiles: () => files[Math.min(looked++, 1)]! });
+    const filed: unknown[] = [];
+    h.ports.recordScore = async (score) => { filed.push(score); };
+    await start(h, { execution: 'api', apiConnection: { provider: 'openai-compatible', baseUrl: 'http://localhost:1', credentialId: 'k', model: 'gateway/coding' } });
+    await settled(h);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(filed).toEqual([expect.objectContaining({ execution: 'api', model: 'gateway/coding', completed: true, checkPassed: true, fixRounds: 1, filesChanged: 1, files: ['src/a.ts'] })]);
   });
 
   it('has the plan read against the task once, and follows what it named', async () => {

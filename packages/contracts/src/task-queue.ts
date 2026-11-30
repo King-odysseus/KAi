@@ -31,6 +31,10 @@ export const taskQueueSettingsSchema = z.object({
   rescue: roleRunSchema.nullable().optional(),
   /** Reads the changes against the brief before a task counts as done. */
   reviewer: roleRunSchema.nullable().optional(),
+  /** Asked when the reviewer cannot be reached or its reply cannot be read. */
+  backupReviewer: roleRunSchema.nullable().optional(),
+  /** A second reader for a task the rescue model wrote itself, so it is not only judged by the model that made it. */
+  takeoverReviewer: roleRunSchema.nullable().optional(),
   /** Nobody is watching: set a task aside and carry on, and never wait for an answer. */
   unattended: z.boolean().optional(),
   /** Work on a new Git branch named after this, so nothing lands on the branch the person was on. */
@@ -111,6 +115,12 @@ export const taskQueueSchema = z.object({
   branch: z.string().max(300).nullable().optional(),
   /** Why there is no branch of its own, when one was asked for. */
   branchNote: z.string().max(500).nullable().optional(),
+  /** How the project's own tests, type check and lint stood before the build changed anything. */
+  gatesBefore: z.array(z.object({ id: z.enum(['test', 'typecheck', 'lint', 'app']), command: z.string().max(1_000), passed: z.boolean(), failures: z.array(z.string().max(500)).max(1_000) }).strict()).max(10).optional(),
+  /** What those say now, when the build has made them worse or they could not be compared. */
+  gateNote: z.string().max(2_000).nullable().optional(),
+  /** What a model that can see made of the app's screens when the build ended. */
+  screenNote: z.string().max(2_000).nullable().optional(),
   /** The part of that spent on reviews, which may not take what is kept for stuck tasks. */
   reviewUsd: z.number().min(0).optional(),
   /** What rescue and review have cost so far. */

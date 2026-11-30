@@ -1,6 +1,6 @@
 import type { AgentRunRequest, AgentRunResult, RoleRun, TaskReview } from '@kai/contracts';
 import { parseRescue, rescuePrompt } from './build-rescue';
-import { parseReview, reviewPrompt, sizedReviewer, type TaskEvidence } from './build-review';
+import { parseReview, reviewPrompt, reviewRoom, sizedReviewer, type TaskEvidence } from './build-review';
 import type { TaskQueuePorts, TaskWork } from './task-queue';
 
 /** Stands between a task's own words and the agreed brief that is attached to them. */
@@ -31,6 +31,8 @@ export function workerPrompt(task: { title: string; instructions: string; allowe
 /** How many rounds of reading an adviser gets before it must answer. A reviewer has the change in front of it. */
 const READ_ROUNDS = 6;
 const REVIEW_ROUNDS = 3;
+/** The most one run request carries. */
+const PROMPT_LIMIT = 100_000;
 
 export interface BuildHelperPorts {
   /** A conversation for one call, kept out of the person's list. */
@@ -62,7 +64,7 @@ export function buildHelper(ports: BuildHelperPorts): Required<Pick<TaskQueuePor
     const ask = async (text: string, toolRoundLimit: number): Promise<string> => {
       const left = budgetUsd - (spent ?? 0);
       const result = await ports.ask({
-        conversationId, prompt: text.slice(0, 20_000), ...role, autonomy: 'plan', freshSession: true, toolRoundLimit, focusedContext: true,
+        conversationId, prompt: text.slice(0, PROMPT_LIMIT), ...role, autonomy: 'plan', freshSession: true, toolRoundLimit, focusedContext: true,
         ...(Number.isFinite(left) && left > 0 ? { maxCostUsd: Math.min(100, Math.max(0.01, left)) } : {}),
       }, work.ownerWindowId);
       if (result.costUsd !== undefined) spent = (spent ?? 0) + result.costUsd;
@@ -75,7 +77,7 @@ export function buildHelper(ports: BuildHelperPorts): Required<Pick<TaskQueuePor
       return { value: read(first), costUsd: spent };
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
-      const second = await ask(`${prompt.slice(0, 15_000)}\n\nYour last reply could not be used (${why.slice(0, 300)}). Do not read anything more. Reply again with only the JSON object.\nLast reply:\n${first.slice(0, 3_000)}`, 1);
+      const second = await ask(`${prompt.slice(0, PROMPT_LIMIT - 5_000)}\n\nYour last reply could not be used (${why.slice(0, 300)}). Do not read anything more. Reply again with only the JSON object.\nLast reply:\n${first.slice(0, 3_000)}`, 1);
       try {
         return { value: read(second), costUsd: spent };
       } catch (again) {
@@ -88,7 +90,7 @@ export function buildHelper(ports: BuildHelperPorts): Required<Pick<TaskQueuePor
     review: async (work, role, budgetUsd) => {
       const seen = evidence(work);
       const reviewer = sizedReviewer(role, seen);
-      const { value, costUsd } = await consult(work, reviewer, budgetUsd, 'Review', reviewPrompt(seen), parseReview, REVIEW_ROUNDS);
+      const { value, costUsd } = await consult(work, reviewer, budgetUsd, 'Review', reviewPrompt(seen, reviewRoom(reviewer)), parseReview, REVIEW_ROUNDS);
       return { ...value, model: nameOf(reviewer), costUsd } satisfies TaskReview & { costUsd: number | null };
     },
     advise: async (work, role, budgetUsd) => {

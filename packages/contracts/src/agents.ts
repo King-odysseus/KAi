@@ -105,7 +105,8 @@ export type TaskScope = z.infer<typeof taskScopeSchema>;
 export const agentRunRequestSchema = z
   .object({
     conversationId: z.string().min(1),
-    prompt: z.string().trim().min(1).max(20_000),
+    // Room for a review that carries a whole change; what a person types is far shorter.
+    prompt: z.string().trim().min(1).max(100_000),
     clientMessageId: z.string().min(1).max(128).optional(),
     maxCostUsd: z.number().positive().max(100).optional(),
     agent: agentIdSchema,
@@ -147,6 +148,8 @@ export const agentRunRequestSchema = z
     displayText: z.string().min(1).max(20_000).optional(),
     /** Labels a KAI-written continuation in the transcript without changing its model-facing user role. */
     displaySource: z.enum(['user', 'kai']).optional(),
+    /** Anything that publishes is put to the person first, whatever the access level. Auto sets it on every turn. */
+    askBeforePublish: z.boolean().optional(),
     /** A call about one piece of a build: it is sent a short context, without notes and memories from other work. */
     focusedContext: z.boolean().optional(),
     /** Starts from this prompt alone, without the conversation's earlier turns: a second attempt with a clear head. */

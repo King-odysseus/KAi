@@ -995,3 +995,8 @@ html[data-theme]:root :is(textarea, input:not([type="checkbox"]):not([type="radi
 
 /* Stop stays red. */
 html[data-theme]:root button.kai-stop { background: color-mix(in srgb, var(--red) 20%, var(--bg-hover)); color: var(--red); }
+
+/* What KAI told the agent by itself: one quiet line that opens to the full words, never a message of the person's. */
+.message.kai-note { color: var(--text-muted); font-size: 12px; }
+.message.kai-note summary { cursor: pointer; }
+.message.kai-note pre { max-height: 320px; margin: 8px 0 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }

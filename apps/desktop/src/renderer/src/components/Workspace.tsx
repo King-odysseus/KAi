@@ -6,6 +6,7 @@ import { Switch } from './ui/Switch';
 import { AutoSettings } from './AutoSettings';
 import { ComposerRunDetails, ComposerRunLine, useComposerRun } from './ComposerRunLine';
 import { AUTO_WORKING_AUTONOMY, buildAutoStartRequest, readAutoSettings, taskScopeForFiles } from './auto-settings';
+import { kaiNote } from './kai-note';
 import { settleWithin } from '../async-deadline';
 import { composerLimitPolicy } from '../cost-visibility';
 import { steerWaitingNotice } from '../run-controls';
@@ -2703,6 +2704,17 @@ const MessageTurn = memo(function MessageTurn({ turn, brainReady, onSaveToBrain,
   awaitingAnswer: boolean;
   onAnswer: (text: string) => void;
 }): ReactNode {
+  if (turn.role === 'user' && turn.displaySource === 'kai') {
+    const note = kaiNote(partText ?? turn.text);
+    return (
+      <article className="message kai-note">
+        <details>
+          <summary>{note.summary}</summary>
+          <pre>{note.detail}</pre>
+        </details>
+      </article>
+    );
+  }
   return (
     <article className={`message ${turn.role}${partFirst ? '' : ' continued'}`}>
       {partFirst && <div className="message-role">

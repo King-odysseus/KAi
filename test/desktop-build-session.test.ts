@@ -149,11 +149,14 @@ describe('Build with me', () => {
     await service.approveTasks({ projectId: 'p1', tasks: view.session!.tasks, mode: 'own', cloud: null, pace: 'between' }, 1);
     view = await until((item) => item.queue?.state === 'paused');
     expect(view.queue!.settings.rescue).toBeNull();
+    // The gateway's other model reads the coder's work, and the coder stands in when it cannot.
+    expect(view.queue!.settings).toMatchObject({ reviewer: { apiConnection: { model: 'gateway/general' } }, backupReviewer: { apiConnection: { model: 'gateway/coding' } }, takeoverReviewer: null });
 
     await service.continue('p1', 1, 'through', { mode: 'own-with-cloud', cloud, maxHelpUsd: 3 });
     view = await until((item) => item.queue?.state === 'finished');
     expect(view.session).toMatchObject({ mode: 'own-with-cloud', maxHelpUsd: 3 });
     expect(view.queue!.settings).toMatchObject({ rescue: { apiConnection: { model: 'cloud-model' } }, reviewer: { apiConnection: { model: 'cloud-model' } }, maxHelpUsd: 3 });
+    expect(view.queue!.settings).toMatchObject({ backupReviewer: null, takeoverReviewer: { apiConnection: { model: 'gateway/general' } } });
     // The Worker stays on your own hardware.
     expect(worked.at(-1)).toMatchObject({ apiConnection: { model: 'gateway/coding' } });
   });

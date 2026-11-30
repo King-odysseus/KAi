@@ -24,6 +24,17 @@ function outsideTool(tool: string): { publishes: boolean; reads: boolean } {
   return { publishes: writesToRepository || (!reads && words.some((word) => PUBLISHING_WORDS.has(word))), reads };
 }
 
+/** True when a tool call would publish work off this computer: a push or release command, or an outside tool that does. */
+export function publishes(tool: string, input: unknown, publishingCommand: (command: string) => boolean): boolean {
+  const name = /^mcp_.*_(terminal_(?:run|start|write))$/.exec(tool)?.[1] ?? tool;
+  const field = COMMAND_TOOLS[name];
+  if (field) {
+    const command = (input as Record<string, unknown> | null)?.[field];
+    return typeof command === 'string' && publishingCommand(command);
+  }
+  return tool.startsWith('mcp_') && outsideTool(tool).publishes;
+}
+
 export interface BuildRules {
   /** Nobody is watching, so nothing may wait for an answer. */
   unattended: boolean;

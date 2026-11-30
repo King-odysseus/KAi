@@ -55,16 +55,17 @@ import {
   projectToolDefinitions,
   type ExternalToolPort,
   isPublishingCommand,
+  preparedArguments,
   type ProjectToolExecution,
 } from './project-tools';
 import { cacheSavingsUsd, estimateCostUsd } from './usage-budget';
 import { WebToolRuntime } from './web-tools';
 import { applyPermissionRules } from './permission-rules';
 import { deferExternalTools } from './deferred-tools';
-import { buildGuard, SAME_FAILURES_BEFORE_HELP } from './build-guard';
+import { buildGuard, publishes, SAME_FAILURES_BEFORE_HELP } from './build-guard';
 import type { ToolHookRunner } from './automation';
 import { RateLimitError, RequestPacer } from './rate-limit';
-import { DEFAULT_MAX_RUN_COST_USD, maxRunCostFromEnvironment, REPEAT_STOP_MESSAGE, REPEAT_WARNING, type RunGuard } from './run-guard';
+import { DEFAULT_MAX_RUN_COST_USD, maxRunCostFromEnvironment, type RunGuard } from './run-guard';
 import { createParallelSession, isParallelCopy } from './parallel-session';
 import { runCheckCommand, suggestTestCommand } from './verification';
 import { describeOutcome, runWritingHelpers, type WritingBatchResult, type WritingTask } from './writing-helpers';
@@ -1755,6 +1756,7 @@ export class DesktopDirectProviderRuntime {
         if (providerRound === 0 && isLocalProvider(capability.provider)) {
           emit(lifecycleEvent(request, 'starting', `Waiting for the gateway to prepare model ${capability.model}. It will load the model when needed.`));
         }
+        let askedAt: number | undefined = Date.now();
         const response = await this.requestChatCompletionsResponse(
           request,
           capability,
@@ -1788,6 +1790,10 @@ export class DesktopDirectProviderRuntime {
 
           const choice = firstRecord(value.choices);
           const delta = asRecord(choice?.delta);
+          if (askedAt !== undefined && (delta?.content || delta?.reasoning_content || delta?.tool_calls)) {
+            runMeasures?.firstWord(Date.now() - askedAt);
+            askedAt = undefined;
+          }
           // DeepSeek's own reasoning stream. None of it is shown — it is the model working — but its presence still
           // means the turn produced something, so a turn that only reasoned is not mistaken for an empty reply.
           const reasoning = stringValue(delta?.reasoning_content);
@@ -3630,7 +3636,7 @@ async function executeToolCalls(
     const name = call.name || 'unknown';
     let argumentsValue: unknown;
     try {
-      argumentsValue = parseToolArguments(call.argumentsText);
+      argumentsValue = preparedArguments(name, parseToolArguments(call.argumentsText));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       toolRuntime.guard.noteToolOutcome(false);
@@ -3741,12 +3747,15 @@ async function executeToolCalls(
     // User-written project rules sit on top of the mode's own decision. A base deny is never relaxed.
     policy = applyPermissionRules(policy, toolRuntime.permissionRules, { tool: name, input: argumentsValue });
     // Ask-first protects publishing operations, but an explicit Full access choice in
-    // the composer authorizes the entire run, including Git commit/push.
+    // the composer authorizes the entire run, including Git commit/push. A run that carries itself on, such as Auto's,
+    // asks all the same: the person who chose Full access is not there to see the next step it picks.
+    const askFirst = request.askBeforePublish === true && publishes(name, argumentsValue, isPublishingCommand);
     if (
-      policy.decision === 'allow'
-      && request.autonomy !== 'full'
-      && name === 'run_command'
-      && isPublishingCommand(String((argumentsValue as { command?: unknown } | null)?.command ?? ''))
+      (askFirst && policy.decision !== 'deny')
+      || (policy.decision === 'allow'
+        && request.autonomy !== 'full'
+        && name === 'run_command'
+        && isPublishingCommand(String((argumentsValue as { command?: unknown } | null)?.command ?? '')))
     ) {
       policy = {
         decision: 'ask',
@@ -3856,7 +3865,8 @@ async function executeToolCalls(
         title: policy.title,
         detail: `${policy.detail}\n\n${truncate(JSON.stringify(argumentsValue, null, 2), MAX_APPROVAL_DETAIL)}`,
         risk: policy.risk,
-        ...(build?.decision === 'ask' ? { always: true } : {}),
+        // Asked about every time, so access given to the rest of the run does not answer it.
+        ...(build?.decision === 'ask' || askFirst ? { always: true } : {}),
       };
       emit({
         schemaVersion: 1,
@@ -3925,16 +3935,17 @@ async function executeToolCalls(
         emit(toolCallEvent(request, name, execution.ok ? 'completed' : 'failed', argumentsValue, execution.output, callId));
         throw signal.reason ?? new Error('The Architect is taking over after repeated tool calls.');
       }
-      // Stuck, not broken: ask rather than throw the run away. Continue sets the count aside, so it takes five more
-      // identical calls before the person is bothered again; Finish leaves the run to sum itself up.
-      const answer = await askToContinue(approvals, REPEAT_QUESTION(REPEAT_STOP_MESSAGE));
+      // Stuck, not broken: ask rather than throw the run away. Continue sets the counts aside, so it takes as many
+      // repeats again before the person is bothered; Finish leaves the run to sum itself up.
+      const why = toolRuntime.guard.stopMessage;
+      const answer = await askToContinue(approvals, REPEAT_QUESTION(why));
       if (answer === 'wrap-up') toolRuntime.guard.requestWrapUp();
       else toolRuntime.guard.resetRepeat();
-      const notice = answer === 'wrap-up' ? REPEAT_STOP_MESSAGE : `${REPEAT_STOP_MESSAGE} Carrying on because you asked.`;
+      const notice = answer === 'wrap-up' ? why : `${why} Carrying on because you asked.`;
       execution.output = { ...(asRecord(execution.output) ?? { result: execution.output }), kaiNotice: notice };
     }
     if (repeat === 'warn') {
-      execution.output = { ...(asRecord(execution.output) ?? { result: execution.output }), kaiNotice: REPEAT_WARNING };
+      execution.output = { ...(asRecord(execution.output) ?? { result: execution.output }), kaiNotice: toolRuntime.guard.warning };
     }
     // A model on the person's own hardware gets a second kind of watch: different edits, the same failing check. So
     // does any model working on a build's task.
@@ -4200,7 +4211,7 @@ export function chatMessages(
   return withImages(messages, request, openAiImagePart);
 }
 
-function chatCompletionsUrl(baseUrl: string): string {
+export function chatCompletionsUrl(baseUrl: string): string {
   const trimmed = baseUrl.replace(/\/+$/, '');
   return /\/chat\/completions$/i.test(trimmed) ? trimmed : `${trimmed}/chat/completions`;
 }

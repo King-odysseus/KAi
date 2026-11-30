@@ -11,6 +11,8 @@ import {
   type AutonomyMode,
   type RoleTarget,
   type RouteMode,
+  type RunScore,
+  classifyWork,
   type AutoLogEntry,
   type AutoProviderRef,
   type AutoSplitDirective,
@@ -42,6 +44,7 @@ import {
 } from './architect-loop';
 import { stepFilePath } from './step-file';
 import { formatDuration } from './autopilot';
+import type { WorkState } from './work-state';
 import { cooldownMs, detectRateLimit, RequestPacer, sleepAbortable } from './rate-limit';
 import { diagnoseRun, diagnosisLine } from './run-doctor';
 
@@ -120,6 +123,10 @@ export interface AutoSessionPorts {
   /** What the check will and will not confirm about the files this run changed, or null when there is nothing to say. */
   checkCoverage(projectId: string, command: string, changedFiles: string[]): Promise<string | null>;
   changedFilesFor(projectId: string): Promise<string[]>;
+  /** Files how a run went under the model that did it, so models can be compared on the person's own work. */
+  recordScore?(score: Omit<RunScore, 'at'>): Promise<void>;
+  /** What the project's files look like against `base` (or the current commit), so a run that changed none is known. */
+  workState?(projectId: string, base: string | null): Promise<WorkState | null>;
   suggestCheck(projectId: string): Promise<string | null>;
   capability(): Promise<AutoProviderCapability>;
   /** Turns request pacing on for the Direct API runtime while a job runs, and off again after. */
@@ -161,6 +168,8 @@ interface ActiveAutoRun {
   pendingAnswer: string | null;
   /** The one clean-context retry has been spent; the next dead end sets the task aside. */
   retried: boolean;
+  /** How many times a check has failed in this run, for its score. */
+  failedChecks: number;
   /** The next turn starts without the earlier turns. */
   cleanNext: boolean;
   /** Test changes that removed, changed or skipped a check, which a passing check cannot vouch for. */
@@ -238,11 +247,16 @@ function splitProtocol(): string {
   return `\n\nIf this task is bigger than one session can finish, hand the remainder over instead of stopping. End your reply with its own line:\n${AUTO_SPLIT_SENTINEL} {"title": "short name for the rest", "briefing": "exactly what is left, in enough detail that a fresh session carries on without you"}\nUse it only when you truly cannot finish the task here.`;
 }
 
-/** The next step of a task that is not finished. Small on purpose: the model needs the failure, not a restatement. */
-function continuationPrompt(command: string, failure: string): string {
+/**
+ * The next step of a task that is not finished. Small on purpose: the model needs the failure, not a restatement.
+ * A check nobody agreed on may be failing for reasons older than the run, and the model has to be free to say so.
+ */
+function continuationPrompt(command: string, failure: string, agreed: boolean): string {
   return [
     `The task is not finished: the check \`${command}\` did not pass.`,
-    'Carry on in this conversation. Do not restate the plan; make the change and run the check again.',
+    agreed
+      ? 'Carry on in this conversation. Do not restate the plan; make the change and run the check again.'
+      : ' If your own changes caused this, fix it and run the check again. If the failures come from something your changes did not touch, say so in a sentence or two and stop: do not edit unrelated code.',
     failure ? `\nThe check reported:\n${failure.slice(-TAIL_CHARS)}` : '',
     splitProtocol(),
   ].join('');
@@ -340,6 +354,7 @@ export class DesktopAutoSession {
       capability: null,
       pendingAnswer: null,
       retried: false,
+      failedChecks: 0,
       cleanNext: false,
       weakened: new Set(),
       accepted: new Set(),
@@ -382,6 +397,7 @@ export class DesktopAutoSession {
       this.record(conversation.id, ownerWindowId, 'info', `Task file scope: ${input.taskScope.allowedFiles.join(', ')}.`);
       if (input.execution === 'cli') this.record(conversation.id, ownerWindowId, 'warn', 'A CLI agent edits files itself, so KAI cannot hold it to this list. It names anything changed outside it at the end.');
     }
+    if (input.execution === 'cli') this.record(conversation.id, ownerWindowId, 'info', 'A CLI agent cannot stop to ask, so git push is switched off while Auto runs it. Push yourself when you have looked at the work.');
     if (!active.opened) {
       active.opened = true;
       this.ports.openConversation(ownerWindowId, conversation);
@@ -389,7 +405,7 @@ export class DesktopAutoSession {
     // Room for the agent's own request and the read-only helpers it starts beside it. A provider that pushes back
     // with a 429 slows the pacer by itself, so no smaller number is guessed here.
     this.ports.setPacer(new RequestPacer({ maxConcurrent: 4, minGapMs: input.minGapSeconds * 1_000 }));
-    active.done = this.drive(input, conversation.id, command, active).finally(() => {
+    active.done = this.scored(input, conversation.id, active, () => this.drive(input, conversation.id, command, active)).finally(() => {
       this.runs.delete(conversation.id);
       this.ports.setPacer(undefined);
     });
@@ -479,7 +495,15 @@ export class DesktopAutoSession {
     let handsOnApprovedPrompt: string | null = null;
     /** The plan is read against the task once per run, not once per turn. */
     let reviewed = false;
+    // A check the person or the task named is the goal. One KAI found by itself only vouches for what the run changed.
+    const agreed = Boolean(input.taskScope?.checkCommand?.trim() || input.checkCommand.trim());
+    /** The files as they were when a failing check was last sent back to the agent. */
+    let sentBackWith: string | null = null;
     try {
+      const startedWith = agreed ? null : await this.ports.workState?.(input.projectId, null).catch(() => null) ?? null;
+      const filesNow = async (): Promise<string | null> => (startedWith
+        ? (await this.ports.workState?.(input.projectId, startedWith.base).catch(() => null))?.files ?? null
+        : null);
       // What was already uncommitted, so only this run's changes are held against the task's file list.
       const changedBefore = input.taskScope?.allowedFiles.length
         ? new Set(await this.ports.changedFilesFor(input.projectId).catch(() => []))
@@ -660,6 +684,16 @@ export class DesktopAutoSession {
             `Finished, not verified: the agent said the task was done after ${turns(state.turnCount)}, with no check command to confirm it.`);
         }
 
+        // A run that only read and answered has nothing for the check to judge. Running it anyway, and handing the
+        // agent failures that were there before, turned a question into an order to go and fix them.
+        if (startedWith && await filesNow() === startedWith.files) {
+          const sentBack = await this.architectGate(input, conversationId, active, turn.output);
+          if (sentBack) { prompt = sentBack; continue; }
+          if (!(await this.acceptFinish(input, conversationId, active, changedBefore))) continue;
+          return this.settle(conversationId, owner, 'finished',
+            `Finished after ${turns(state.turnCount)}. No files changed, so \`${command}\` was not run.`);
+        }
+
         this.phase(conversationId, owner, 'checking', `Checking with \`${command}\`.`);
         const check = await this.ports.runCheck(input.projectId, command, active.controller.signal);
         state.checkStatus = check.passed ? 'passing' : 'failing';
@@ -679,6 +713,14 @@ export class DesktopAutoSession {
 
         const failure = `The check \`${command}\` failed${check.exitCode === null ? '' : ` (exit ${check.exitCode})`}. Fix the cause, do not weaken the check. Output:\n${check.output.slice(-TAIL_CHARS)}`;
         this.record(conversationId, owner, 'check', `Check failed after ${turns(state.turnCount)}.`);
+        active.failedChecks += 1;
+        // Told about it once, the agent changed nothing more: sending it again would only push it into unrelated work.
+        const filesAtFailure = await filesNow();
+        if (sentBackWith !== null && filesAtFailure === sentBackWith) {
+          return this.settle(conversationId, owner, 'finished',
+            `Finished, not verified: \`${command}\` is failing and the agent changed nothing more when told, so KAI stopped sending it back. The failures may be older than this run.`);
+        }
+        sentBackWith = filesAtFailure;
         const checkSignature = `check:${check.output.slice(-400)}`;
         if (!(await this.noteFailure(input, active, checkSignature))) {
           const checkStepIn = await this.tryStepIn(input, conversationId, active, checkSignature, `The check \`${command}\` keeps failing the same way: ${check.output.slice(-400)}`);
@@ -689,7 +731,7 @@ export class DesktopAutoSession {
             `The check failed the same way ${input.maxRepeatedFailures} times with no files changed in between, so running it again will not help: \`${command}\``));
           continue;
         }
-        prompt = continuationPrompt(command, failure);
+        prompt = continuationPrompt(command, failure, agreed);
       }
     } catch (error) {
       // The person stopped an Architect run while it was working: Auto stops with it, as it does for any stopped turn.
@@ -698,6 +740,41 @@ export class DesktopAutoSession {
       this.record(conversationId, owner, 'warn', message);
       return this.settle(conversationId, owner, 'failed', message);
     }
+  }
+
+  /**
+   * Runs the loop and files how it went. A run that was stopped before any check ran says nothing about the model, so it
+   * is left out. Keeping score never delays or fails the run.
+   */
+  private async scored(input: AutoStartInput, conversationId: string, active: ActiveAutoRun, drive: () => Promise<void>): Promise<void> {
+    if (!this.ports.recordScore) return drive();
+    const startedAt = this.ports.now();
+    const changed = (): Promise<string[]> => this.ports.changedFilesFor(input.projectId).catch(() => []);
+    const before = new Set(await changed());
+    await drive();
+    const state = this.statuses.get(conversationId);
+    if (!state || (state.phase === 'stopped' && state.checkStatus === 'unknown')) return;
+    const files = (await changed()).filter((file) => !before.has(file) && !file.startsWith('.kai/'));
+    const execution = state.activeProvider;
+    const implementer = architectSplitActive(input.architect) ? input.architect.implementer : null;
+    const asked = implementer
+      ? implementer.api?.model ?? implementer.model
+      : execution === 'api' ? input.apiConnection?.model : input.model;
+    const model = asked ?? (execution === 'api' ? (await this.ports.settings?.().catch(() => undefined))?.directApi.model : undefined);
+    await this.ports.recordScore({
+      projectId: input.projectId,
+      agent: input.agent,
+      execution,
+      ...(model ? { model } : {}),
+      level: classifyWork(input.prompt).level,
+      completed: state.phase === 'finished',
+      checkPassed: state.checkStatus === 'unknown' ? null : state.checkStatus === 'passing',
+      fixRounds: active.failedChecks,
+      filesChanged: files.length,
+      ...(files.length ? { files: files.slice(0, 100) } : {}),
+      durationMs: Math.max(0, this.ports.now() - startedAt),
+      ...(state.costUsd ? { costUsd: state.costUsd } : {}),
+    }).catch(() => undefined);
   }
 
   // -- Proof of done, and one way back from a dead end -----------------------------------------------------------
@@ -959,6 +1036,8 @@ export class DesktopAutoSession {
       // What gets filed about this turn names the person's task, not the plan reminder, the failure text or the brief.
       taskText: input.prompt,
       displaySource,
+      // Auto carries a plan on by itself, so a step such as "commit and push" would otherwise publish with nobody asked.
+      askBeforePublish: true,
       ...(clean ? { cleanContext: true } : {}),
       ...(input.taskScope ? { taskScope: input.taskScope } : {}),
       ...(architectSplitActive(input.architect) ? { splitRole: 'implementer' as const } : {}),

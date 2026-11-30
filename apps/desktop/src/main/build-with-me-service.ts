@@ -50,6 +50,8 @@ const NOTES_KEPT = 24;
 const READ_ROUNDS: Record<PlannerStage, number> = { brief: 8, tasks: 18 };
 /** What cloud advice, review and takeover may cost in one build unless another amount is chosen. */
 const DEFAULT_HELP_USD = 1;
+/** The gateway model that reviews what its coding model builds. */
+const SECOND_OWN_MODEL = 'gateway/general';
 const CLOSED = 'KAI closed while the Planner was working. Send your message again.';
 const BUSY = 'The Planner is still working. Wait for it, or stop it.';
 const BUILDING = 'The build is running. Stop it before changing the plan.';
@@ -445,8 +447,8 @@ function chosenLimit(...choices: Array<number | null | undefined>): number | nul
 }
 
 /**
- * Who reads a task's changes and who steps in when it keeps failing. On your own hardware a fresh run of the same model
- * reviews, and nothing ever goes to a paid service.
+ * Who reads a task's changes and who steps in when it keeps failing. On your own hardware another model of your gateway
+ * reviews, or a fresh run of the same one when there is no other, and nothing ever goes to a paid service.
  */
 /** The test files a check names, such as `test/store.test.js`. */
 function testFilesIn(check: string): string[] {
@@ -454,10 +456,23 @@ function testFilesIn(check: string): string[] {
     .filter((word) => /\.[a-z]{1,5}$/i.test(word) && /(?:^|[/\\._-])(?:tests?|spec)(?:[/\\._-]|$)/i.test(word) && !word.includes('*'));
 }
 
-function helpSettings(mode: BuildSendInput['mode'], roles: BuildRoles): Pick<TaskQueue['settings'], 'reviewer' | 'rescue'> {
-  if (mode === 'own') return { reviewer: runWith(roles.worker), rescue: null };
+/** Another of your gateway's models to read what its coding model wrote. Null when the Worker is not that model. */
+function secondOwnModel(worker: RoleTarget): RoleTarget | null {
+  const { api } = worker;
+  if (worker.execution !== 'api' || api?.provider !== 'openai-compatible' || !/^gateway\/coding$/i.test(api.model ?? '')) return null;
+  return { ...worker, api: { ...api, model: SECOND_OWN_MODEL } };
+}
+
+type HelpSettings = Pick<TaskQueue['settings'], 'reviewer' | 'rescue' | 'backupReviewer' | 'takeoverReviewer'>;
+
+function helpSettings(mode: BuildSendInput['mode'], roles: BuildRoles): HelpSettings {
+  const second = secondOwnModel(roles.worker);
+  if (mode === 'own') {
+    const worker = runWith(roles.worker);
+    return { reviewer: second ? runWith(second) : worker, backupReviewer: second ? worker : null, takeoverReviewer: null, rescue: null };
+  }
   const cloud = roles.rescue ? runWith(roles.rescue) : null;
-  return { reviewer: cloud, rescue: cloud };
+  return { reviewer: cloud, rescue: cloud, backupReviewer: null, takeoverReviewer: cloud && second ? runWith(second) : null };
 }
 
 function said(messages: readonly BuildMessage[], role: BuildMessage['role'], text: string, createdAt: string): BuildMessage[] {

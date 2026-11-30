@@ -36,4 +36,11 @@ describe('local run measures', () => {
     measures.record(call('list_files', 'completed'), 20);
     expect(measures.summary(5_000)).toBe('This run: 1 step in 5 s');
   });
+
+  it('says how soon replies started, usually and at worst', () => {
+    const measures = new RunMeasures(0);
+    measures.record(call('list_files', 'completed'), 20);
+    for (const wait of [4_000, 90_000, 6_000]) measures.firstWord(wait);
+    expect(measures.summary(120_000)).toBe('This run: 1 step in 2 min · replies started after 6 s (longest 2 min)');
+  });
 });

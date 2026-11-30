@@ -26,7 +26,10 @@ import { startWindowMcpHost, type WindowMcpHost } from './window-mcp-host';
 import { WindowControl } from './window-control';
 import { DesktopConfigBackupStore } from './backups';
 import { CredentialVault } from './credential-vault';
-import { DesktopDirectProviderRuntime } from './direct-provider-runtime';
+import { chatCompletionsUrl, DesktopDirectProviderRuntime } from './direct-provider-runtime';
+import { DesktopAppCheck } from './app-check';
+import { resolveGatewayAddress } from './gateway-address';
+import { askVision, VISION_MODEL, visionConnection } from './vision-route';
 import { DesktopExecutionRules } from './execution-rules';
 import { listStylesheets } from './stylesheet-guard';
 import { DesktopMcpRuntime } from './mcp-runtime';
@@ -59,6 +62,8 @@ import { TerminalManager } from './terminal';
 import { UpdateController } from './updater';
 import { autoUpdater } from 'electron-updater';
 import { hashFile, recordVerification, runCheckCommand, suggestTestCommand, VerificationStore } from './verification';
+import { workState } from './work-state';
+import { projectGates, runGates } from './build-gates';
 import { runToolHooks, type ToolHookCall } from './automation';
 import { gitDiffAgainstHead, gitOverview } from './git-tools';
 import { projectFingerprint } from './project-fingerprint';
@@ -1364,6 +1369,20 @@ async function startApplication(): Promise<void> {
     sleep: (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); }),
   };
   const checkNow = (): string => new Date().toISOString();
+  // Builds start the app too, and show its screens to the vision model on the person's own gateway.
+  const appCheck = new DesktopAppCheck({
+    browser: (tool, input) => checkRuntime.mcp.callServerTool(PLAYWRIGHT_MCP_SERVER_ID, tool, input).catch(() => null),
+    preview: { ...checkRuntime.preview, stop: (projectId, projectPath) => preview.stop(projectId, projectPath) },
+    look: async (question, images) => {
+      const current = await settings.load();
+      const connection = visionConnection(current);
+      const apiKey = connection ? await credentials.get(connection.credentialId) : undefined;
+      if (!connection || !apiKey) return null;
+      const address = await resolveGatewayAddress(connection, current, apiKey);
+      return { model: VISION_MODEL, answer: await askVision({ url: chatCompletionsUrl(address.baseUrl), apiKey }, question, images) };
+    },
+    sleep: checkRuntime.sleep,
+  });
   const devCheck = new DesktopDevCheck(playwrightDevCheckPorts(checkRuntime));
   // The visual check drives the Playwright MCP KAI already installs for its agents; screenshots land with the card.
   const uiCheck = new DesktopUiCheck(playwrightUiCheckPorts({
@@ -1712,6 +1731,7 @@ async function startApplication(): Promise<void> {
 
   auto = new DesktopAutoSession({
     settings: () => settings.load(),
+    recordScore: async (score) => ipcContext!.runScores.add({ at: new Date().toISOString(), ...score }),
     ownHardware: async (input) => {
       if (input.execution !== 'api' || input.route === 'proxy') return false;
       const current = await settings.load();
@@ -1736,6 +1756,7 @@ async function startApplication(): Promise<void> {
       return { passed: check.exitCode === 0, exitCode: check.exitCode, output: check.output };
     },
     changedFilesFor: async (projectId) => (await gitOverview(await projectRootFor(projectId))).changes.map((change) => change.path),
+    workState: async (projectId, base) => workState(await projectRootFor(projectId), base),
     suggestCheck: async (projectId) => suggestTestCommand(await projectRootFor(projectId)),
     // Auto's finish signal: the agent's own plan, read fresh after every turn. A missing or unreadable plan is no
     // plan — readPlan says so rather than throwing, which leaves the check as the thing to judge by.
@@ -1795,6 +1816,18 @@ async function startApplication(): Promise<void> {
       const check = await runCheckCommand(await projectFolder(projectId), command, undefined, pushBlockEnv());
       return { passed: check.exitCode === 0, output: check.output };
     },
+    // The project's whole suite, type check and lint. More of the output is kept, because every failing name is read.
+    gates: async (projectId) => {
+      const root = await projectFolder(projectId);
+      const runs = await runGates(await projectGates(root), async (command) => {
+        const check = await runCheckCommand(root, command, undefined, pushBlockEnv(), 2_000_000);
+        return { passed: check.exitCode === 0, output: check.output };
+      });
+      // Tests can all pass on an app that will not start.
+      const app = await appCheck.gate(projectId, root).catch(() => null);
+      return app ? [...runs, app] : runs;
+    },
+    screens: async (projectId) => appCheck.screens(projectId, await projectFolder(projectId)),
     checkpoint: async (projectId) => createProjectCheckpoint(await projectFolder(projectId)),
     restore: async (projectId, checkpoint) => { await restoreCheckpoint(await projectFolder(projectId), checkpoint); },
     restoreFiles: async (projectId, checkpoint, files) => {
@@ -1805,9 +1838,10 @@ async function startApplication(): Promise<void> {
       const root = await projectFolder(projectId);
       // KAI's own notes in the project are not part of the task's work.
       const changed = (await diffFromCheckpoint(root, checkpoint)).filter((change) => !change.path.startsWith('.kai/'));
+      // Whole diffs, because KAI reads every removed line itself; a review prompt cuts them to what its model can hold.
       return Promise.all(changed.map(async (change, index) => ({
         path: change.path,
-        diff: index < 20 ? await textDiffFileFromCheckpoint(root, checkpoint, change.path, 8_000).catch(() => '') : '',
+        diff: index < 100 ? await textDiffFileFromCheckpoint(root, checkpoint, change.path, 200_000).catch(() => '') : '',
       })));
     },
     startBranch: async (projectId, name) => startBuildBranch(await projectFolder(projectId), name),

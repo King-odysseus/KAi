@@ -28,6 +28,16 @@ describe('run scorecards', () => {
     expect(cards[0]).toMatchObject({ runs: 5, cleanRuns: 1, cleanRate: 0.2 });
   });
 
+  it('can split the cards by model, with how many checks each passed', () => {
+    const cards = summarizeScores([
+      score({ execution: 'api', model: 'gateway/coding', checkPassed: false }),
+      score({ execution: 'api', model: 'gateway/coding', checkPassed: true }),
+      score({ execution: 'api', model: 'gateway/coding' }),
+      score({ execution: 'api', model: 'deepseek-v4-pro', checkPassed: true }),
+    ], { byModel: true });
+    expect(cards.map((card) => [card.model, card.runs, card.passedRuns, card.checkedRuns])).toEqual([['deepseek-v4-pro', 1, 1, 1], ['gateway/coding', 3, 1, 2]]);
+  });
+
   it('escalates a level only after enough runs, and only for CLI agents below heavy', () => {
     const bad = (level: RunScore['level'], count: number, execution: RunScore['execution'] = 'cli') =>
       Array.from({ length: count }, () => score({ level, execution, completed: false }));

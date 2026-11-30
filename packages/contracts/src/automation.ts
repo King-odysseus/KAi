@@ -229,8 +229,13 @@ export const agentScorecardSchema = z
   .object({
     agent: agentIdSchema,
     execution: z.enum(['cli', 'api']),
+    /** The model these runs used, when the card is for one model. */
+    model: z.string().optional(),
     level: z.enum(['light', 'standard', 'heavy']),
     runs: z.number().int().nonnegative(),
+    /** Runs whose check ran, and how many of those passed. */
+    checkedRuns: z.number().int().nonnegative(),
+    passedRuns: z.number().int().nonnegative(),
     /** Completed with no failing check and no fix rounds. */
     cleanRuns: z.number().int().nonnegative(),
     cleanRate: z.number().min(0).max(1),

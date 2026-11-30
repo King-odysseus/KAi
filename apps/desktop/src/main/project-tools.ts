@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
 import { diffHunks, planItemStateSchema, type AutonomyMode, type PermissionKey, type PermissionRule } from '@kai/contracts';
 import type { ToolHookRunner } from './automation';
@@ -18,6 +19,7 @@ import { findDefinitions, findUsages } from './code-symbols';
 import { hidesFailure } from './check-progress';
 import { buildGuard } from './build-guard';
 import { pushBlockEnv } from './build-safety';
+import { argumentHint, ESCAPE_REPAIRS, MAX_COMMAND_TIMEOUT_MS, repairToolArguments } from './tool-call-repair';
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_READ_LINES = 400;
@@ -39,7 +41,6 @@ const MAX_EDIT_TEXT = 100_000;
 const MAX_COMMAND_LENGTH = 20_000;
 const MAX_COMMAND_OUTPUT = 200_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
-const MAX_COMMAND_TIMEOUT_MS = 120_000;
 /** How long to keep reading a finished command's output before giving up on pipes a background process still holds. */
 const OUTPUT_DRAIN_GRACE_MS = 400;
 const IGNORED_DIRECTORIES = new Set([
@@ -67,6 +68,13 @@ const ARGUMENT_ALIASES: ReadonlyArray<readonly [string, string]> = [
   ['maxChars', 'max_chars'],
 ];
 const LINE_ARGUMENTS = new Set(['start_line', 'end_line']);
+/** The built-in tools whose arguments may be put right. An outside server's tool keeps the names it was sent. */
+const REPAIRABLE_TOOLS = new Set(['read_file', 'search_files', 'list_files', 'replace_in_file', 'multi_edit', 'write_file', 'create_file', 'run_command', 'web_fetch']);
+
+/** A built-in tool's arguments as KAI judges and runs them. */
+export function preparedArguments(name: string, input: unknown): unknown {
+  return REPAIRABLE_TOOLS.has(name) ? repairToolArguments(name, withDeclaredNames(input)) : input;
+}
 
 /**
  * read_file answers with `startLine` and `endLine`, so a model asks with them, and was refused: in one run eight times
@@ -512,7 +520,7 @@ export const projectToolDefinitions = [
           type: 'integer',
           minimum: 100,
           maximum: MAX_COMMAND_TIMEOUT_MS,
-          description: 'Optional timeout in milliseconds. Defaults to 30000 and cannot exceed 120000.',
+          description: 'Optional timeout in milliseconds. Defaults to 30000 and cannot exceed 600000 (ten minutes).',
         },
       },
       required: ['command'],
@@ -758,7 +766,7 @@ export class DesktopProjectToolRuntime {
   }
 
   private async executeTool(name: string, sent: unknown, signal?: AbortSignal): Promise<ProjectToolExecution> {
-    const rawInput = withDeclaredNames(sent);
+    const rawInput = repairToolArguments(name, withDeclaredNames(sent));
     try {
       if (name === 'view_image') return await this.viewImage(deleteFileInputSchema.parse(rawInput));
       if (name === 'read_file') return await this.readFile(readFileInputSchema.parse(rawInput));
@@ -814,7 +822,7 @@ export class DesktopProjectToolRuntime {
       }
       return toolFailure(`Unknown project tool: ${name}.`);
     } catch (error) {
-      if (error instanceof z.ZodError) return toolFailure(describeArgumentError(name, rawInput, error));
+      if (error instanceof z.ZodError) return toolFailure(`${describeArgumentError(name, rawInput, error)}${argumentHint(name, rawInput)}`);
       return toolFailure(error instanceof Error ? error.message : String(error));
     }
   }
@@ -992,8 +1000,7 @@ export class DesktopProjectToolRuntime {
     // Matched with one kind of line ending. A model writes plain new lines, so in a file with Windows endings no
     // text of more than one line was ever found. The file is written back with the endings it had.
     const content = withPlainNewlines(opened.content);
-    const oldText = withPlainNewlines(input.old_text);
-    const newText = withPlainNewlines(input.new_text);
+    const { oldText, newText, repaired } = matchEdit(content, withPlainNewlines(input.old_text), withPlainNewlines(input.new_text));
     if (oldText === newText) throw new Error(SAME_TEXT);
     const occurrences = countOccurrences(content, oldText);
     if (occurrences === 0) throw new Error(`The exact old_text was not found in ${input.path}.${this.editHint(() => closestRegion(content, oldText))}`);
@@ -1005,13 +1012,14 @@ export class DesktopProjectToolRuntime {
       : content.replace(oldText, () => newText);
     await writeProjectFile(root, input.path, next, { expectedHash: opened.hash, eol: opened.eol, bom: opened.bom });
     const syntaxNotice = this.outputLimit ? await parseNotice(opened.content, next, input.path) : undefined;
+    const notice = [repaired ? REPAIRED_EDIT : '', syntaxNotice ?? ''].filter(Boolean).join(' ');
     return {
       ok: true,
       output: {
         path: normalizeRelative(input.path),
         replacements: input.replace_all ? occurrences : 1,
         occurrences,
-        ...(syntaxNotice ? { kaiNotice: syntaxNotice } : {}),
+        ...(notice ? { kaiNotice: notice } : {}),
       },
       changedFile: {
         path: normalizeRelative(input.path),
@@ -1078,9 +1086,10 @@ export class DesktopProjectToolRuntime {
     const opened = await readProjectFile(root, input.path);
     let content = withPlainNewlines(opened.content);
     let replacements = 0;
+    let repairedEdits = 0;
     for (const [index, edit] of input.edits.entries()) {
-      const oldText = withPlainNewlines(edit.old_text);
-      const newText = withPlainNewlines(edit.new_text);
+      const { oldText, newText, repaired } = matchEdit(content, withPlainNewlines(edit.old_text), withPlainNewlines(edit.new_text));
+      if (repaired) repairedEdits += 1;
       if (oldText === newText) throw new Error(`Edit ${index + 1}: ${SAME_TEXT} No edits were applied.`);
       const occurrences = countOccurrences(content, oldText);
       if (occurrences === 0) throw new Error(`Edit ${index + 1}: the exact old_text was not found in ${input.path}. No edits were applied.${this.editHint(() => closestRegion(content, oldText))}`);
@@ -1092,9 +1101,10 @@ export class DesktopProjectToolRuntime {
     }
     await writeProjectFile(root, input.path, content, { expectedHash: opened.hash, eol: opened.eol, bom: opened.bom });
     const syntaxNotice = this.outputLimit ? await parseNotice(opened.content, content, input.path) : undefined;
+    const notice = [repairedEdits ? REPAIRED_EDIT : '', syntaxNotice ?? ''].filter(Boolean).join(' ');
     return {
       ok: true,
-      output: { path: normalizeRelative(input.path), edits: input.edits.length, replacements, ...(syntaxNotice ? { kaiNotice: syntaxNotice } : {}) },
+      output: { path: normalizeRelative(input.path), edits: input.edits.length, replacements, ...(notice ? { kaiNotice: notice } : {}) },
       changedFile: {
         path: normalizeRelative(input.path),
         action: 'edited',
@@ -1260,6 +1270,9 @@ export class DesktopProjectToolRuntime {
 
     try {
       const result = await closed;
+      // Some tools colour their output even into a pipe; the codes are noise to the model and to the person.
+      stdout = stripVTControlCharacters(stdout);
+      stderr = stripVTControlCharacters(stderr);
       const output = {
         exitCode: result.code,
         signal: result.signal,
@@ -1505,6 +1518,21 @@ export function backgroundServerOptions(
 /** What a Windows command leaves behind when it is run in Git Bash. */
 const WINDOWS_COMMAND_FAILURE = /FINDSTR:|\btype: [^\n]+: not found|\b(?:findstr|dir|copy|del): [^\n]*(?:command not found|No such file or directory)|is not recognized as an internal or external command/i;
 const SAME_TEXT = 'old_text and new_text are identical, so nothing would change. Read the lines again and write what should be different.';
+const REPAIRED_EDIT = 'The text you sent had extra backslashes, so it was matched and written without them. Check the changed lines.';
+
+/**
+ * The text an edit really means. When `old_text` is in the file it is used as sent. Otherwise the same escaping mistake
+ * is taken out of both texts, and used only if that points at exactly one place.
+ */
+function matchEdit(content: string, oldText: string, newText: string): { oldText: string; newText: string; repaired: boolean } {
+  if (!content.includes(oldText)) {
+    for (const repair of ESCAPE_REPAIRS) {
+      const candidate = repair(oldText);
+      if (candidate !== oldText && countOccurrences(content, candidate) === 1) return { oldText: candidate, newText: repair(newText), repaired: true };
+    }
+  }
+  return { oldText, newText, repaired: false };
+}
 
 /** What a model needs to know about the shell its commands run in. Nothing on systems where the usual shell is used. */
 export function shellNote(platform: NodeJS.Platform = process.platform): string {

@@ -544,17 +544,18 @@ function ScorecardsCard(): ReactNode {
     <div className="automation-card">
       <div className="settings-subsection-title"><span>Agent scorecards</span></div>
       <p className="settings-note">
-        How each agent does on the work you give it. A run is clean when it finishes with no failing check and no fix round. When an agent is clean in fewer than half of its last runs at a level, Auto model sends that kind of work one level up.
+        How each model does on the work you give it, including Auto runs and builds. A run is clean when it finishes with no failing check and no fix round. When a command-line agent is clean in fewer than half of its last runs at a level, Auto model sends that kind of work one level up.
       </p>
       {cards === null ? null : cards.length === 0 ? <p className="settings-note">Nothing recorded yet. Scores appear as you run agents.</p> : (
         <table className="automation-table">
-          <thead><tr><th>Agent</th><th>Work</th><th>Runs</th><th>Clean</th><th>Median time</th><th>Cost</th><th /></tr></thead>
+          <thead><tr><th>Model</th><th>Work</th><th>Runs</th><th>Check passed</th><th>Clean</th><th>Median time</th><th>Cost</th><th /></tr></thead>
           <tbody>
             {cards.map((card) => (
-              <tr key={`${card.agent}-${card.execution}-${card.level}`}>
-                <td>{card.agent}{card.execution === 'api' ? ' (API)' : ''}</td>
+              <tr key={`${card.agent}-${card.execution}-${card.model ?? ''}-${card.level}`}>
+                <td>{card.execution === 'api' ? `${card.model ?? card.agent} (API)` : card.model ? `${card.agent}, ${card.model}` : card.agent}</td>
                 <td>{card.level}</td>
                 <td>{card.runs}</td>
+                <td>{card.checkedRuns ? `${card.passedRuns} of ${card.checkedRuns}` : 'no check'}</td>
                 <td>{Math.round(card.cleanRate * 100)}%</td>
                 <td>{formatDuration(card.medianDurationMs)}</td>
                 <td>{card.totalCostUsd > 0 ? `$${card.totalCostUsd.toFixed(2)}` : '-'}</td>

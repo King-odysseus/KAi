@@ -1061,7 +1061,7 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     await broadcastSharedState(context);
     return result;
   });
-  handle(context, 'scorecards:summary', async () => summarizeScores(await context.runScores.list()));
+  handle(context, 'scorecards:summary', async () => summarizeScores(await context.runScores.list(), { byModel: true }));
   handle(context, 'proxy:overview', async () => context.proxy.overview());
   handle(context, 'proxy:history', async (query) => context.proxy.history(query));
   handle(context, 'proxy:history-detail', async ({ id }) => context.proxy.historyDetail(id));
@@ -1895,7 +1895,7 @@ export async function runInteractiveAgent(
       projectId: project.id,
       agent: request.agent,
       execution: request.execution ?? 'cli',
-      ...(request.model ? { model: request.model } : {}),
+      ...(await modelOfRun(context, request)),
       level: request.effort ?? classifyWork(request.prompt).level,
       completed: outcome.result.status === 'completed',
       checkPassed: outcome.checkPassed,
@@ -1910,6 +1910,14 @@ export async function runInteractiveAgent(
     }).catch(() => undefined);
   }
   return outcome.result;
+}
+
+/** The model a run used, so its result is filed under it: the one asked for, else the API model chosen in Settings. */
+async function modelOfRun(context: IpcContext, request: AgentRunRequest): Promise<{ model?: string }> {
+  const model = request.model ?? (request.execution === 'api'
+    ? request.apiConnection?.model ?? (await context.settings.load().catch(() => undefined))?.directApi.model
+    : undefined);
+  return model ? { model } : {};
 }
 
 /** Runs a schedule's prompt in a fresh conversation, as the user would have. */

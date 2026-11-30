@@ -5,7 +5,10 @@ import { autoStartInputSchema, taskQueueSchema, type RoleRun, type TaskHelp, typ
 import type { DesktopAutoSession } from './auto-session';
 import { buildCommandRisk } from './build-safety';
 import { replaceFile } from './replace-file';
-import { workerPrompt } from './build-helper';
+import { BRIEF_MARK, workerPrompt } from './build-helper';
+import { changesScreens } from './app-check';
+import { compareGates, failureNames, gateSummary, type GateRun } from './build-gates';
+import { changeConcerns, concernSummary } from './change-concerns';
 
 type Checkpoint = NonNullable<TaskQueueTask['checkpoint']>;
 
@@ -34,6 +37,10 @@ export interface TaskQueuePorts {
   stuck?(conversationId: string): string | null;
   /** Runs a task's check. */
   check?(projectId: string, command: string): Promise<{ passed: boolean; output: string }>;
+  /** Runs the project's own tests, type check and lint, whichever it has. */
+  gates?(projectId: string): Promise<GateRun[]>;
+  /** What a model that can see makes of the app's screens. Null when nobody can look. Advice only: it blocks nothing. */
+  screens?(projectId: string): Promise<string | null>;
   checkpoint?(projectId: string): Promise<Checkpoint | null>;
   restore?(projectId: string, checkpoint: Checkpoint): Promise<void>;
   /** Puts only the named files back to how they were at a checkpoint. */
@@ -71,12 +78,15 @@ interface LiveRun {
 }
 
 type Pace = Pick<TaskQueue['settings'], 'pauseBetween' | 'autonomy' | 'unattended' | 'autoCommit'>;
-type Workers = Pick<TaskQueue['settings'], 'agent' | 'execution' | 'route' | 'model' | 'apiConnection' | 'reviewer' | 'rescue' | 'maxHelpUsd' | 'ownBranch'>;
+type Workers = Pick<TaskQueue['settings'], 'agent' | 'execution' | 'route' | 'model' | 'apiConnection' | 'reviewer' | 'rescue' | 'backupReviewer' | 'takeoverReviewer' | 'maxHelpUsd' | 'ownBranch'>;
 
 /** How one try at a task ended. */
 type Attempt =
   | { passed: true; output: string; costUsd: number }
   | { passed: false; reason: string; costUsd: number };
+
+/** What a reviewer said and cost. `failed` marks a review that was asked for and could not be had. */
+type Reviewed = { review: TaskReview; costUsd: number | null; failed?: boolean };
 
 const RESTARTED = 'KAI closed while this task was running. Approve the queue again to continue.';
 const STOPPED = 'Stopped by you.';
@@ -87,6 +97,11 @@ const YOURS = 'Yours to write.';
 const NOT_YET = 'Not there yet.';
 const TEST_CHANGE_ACCEPTED = 'A test was changed, and the review accepted it.';
 const TEST_CHANGE_UNJUDGED = 'The check passes, but a test was changed and no review judged it.';
+const REVIEW_FAILED = 'The check passes, but the review could not be had, so nobody has judged this change.';
+const NOT_PROVEN = 'The check passed before the work was done and no test was added or changed, so nothing shows the task was done.';
+const CONCERNS_FOUND = 'KAI found changes the task did not ask for.';
+const GATES_OK = 'The project’s own checks are no worse than before the build.';
+const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?)\/|[._-](?:test|spec)\.[a-z]+$|(?:^|\/)tests?(?:_[^/]*)?\.py$|_test\.(?:go|py)$/i;
 /** A task written as nothing but running a suite, from a plan made before tasks could say so. */
 const RUNS_A_SUITE = /^\s*run the (?:entire|full|whole)\b[^.]{0,80}?\b(?:suite|tests)\b/i;
 const COMMITTED = 'A commit appeared while this task ran. Builds never commit, so check Git before going on.';
@@ -447,6 +462,15 @@ export class DesktopTaskQueue {
     };
     const applyPace = (): void => { if (run.pace) queue = { ...queue, settings: { ...queue.settings, ...run.pace } }; };
 
+    // How the project stands before anything changes, so that what the build breaks can be told from what was broken.
+    const untouched = initial.tasks.find((task) => task.state === 'pending');
+    if (this.ports.gates && !queue.gatesBefore && untouched && initial.tasks.every((task) => !task.checkpoint && task.state !== 'passed')) {
+      await change(untouched.id, { state: 'running', busyWith: this.busy('check', 'Running the project’s own checks as they are now') });
+      const before = await this.ports.gates(queue.projectId).catch(() => null);
+      if (run.stopped) return;
+      await change(untouched.id, { state: 'pending', busyWith: null }, null, before ? { gatesBefore: namesOnly(before) } : {});
+    }
+
     for (const [index, { id }] of initial.tasks.entries()) {
       const first = queue.tasks.find((item) => item.id === id)!;
       if (finished(first)) continue;
@@ -502,8 +526,8 @@ export class DesktopTaskQueue {
       let lastCheckPassed = false;
       /** Changes to tests that could make a check weaker, kept across tries because the files are. */
       const testChanges = new Set<string>();
-      /** The try that passed changed a test, and no review judged that. */
-      let unjudged = false;
+      /** Why a try that passed its check still needs the person, when it does. */
+      let doubt: string | null = null;
       // First try, then one with advice, then the helper does it. Without a helper there is one try.
       for (let attempt = 0; attempt < 3 && !passed; attempt += 1) {
         const task = (): TaskQueueTask => queue.tasks.find((item) => item.id === id)!;
@@ -566,13 +590,26 @@ export class DesktopTaskQueue {
         }
         // With a saved point and nothing different from it, there is nothing for a review to read.
         const unchanged = Boolean(checkpoint && this.ports.changes) && changes.length === 0;
+        // Looked for by KAI itself, with no model: removals nobody asked for, and keys written into files. They go back
+        // to the Worker before any review is paid for, and a try that still has them is never passed.
+        const concerns = changeConcerns({ task: { title: task().title, instructions: task().instructions.split(BRIEF_MARK)[0]! }, diff: changes });
+        const found = concerns.filter((item) => item.kind !== 'unread');
+        if (found.length) {
+          problems = concernSummary(found).map((item) => item.slice(0, 500)).slice(0, 10);
+          const said: TaskReview = { verdict: 'changes', summary: CONCERNS_FOUND, problems, model: 'KAI' };
+          held = { checkpoint: await this.ports.checkpoint?.(queue.projectId) ?? null, review: said };
+          await change(id, { busyWith: null, review: said });
+          lastReason = `The check passed, but ${CONCERNS_FOUND} ${problems.join(' ')}`.slice(0, 2_000);
+          continue;
+        }
         const reviewer = queue.settings.reviewer;
         if (!unchanged && reviewer && this.ports.review) await change(id, { busyWith: this.busy('review', `${nameOf(reviewer)} is reviewing the changes`) });
         const notes = [
           ...(task().checkNote === PASSED_BEFORE ? ['The check already passed before the work was done. Confirm the changes add tests that would fail without them.'] : []),
           ...[...testChanges].map((note) => `A test may have been weakened: ${note} This is a problem unless the task asks for that change.`),
+          ...concernSummary(concerns),
         ];
-        const review = unchanged ? null : await this.reviewed(queue, task(), changes, result.output, ownerWindowId, run, notes);
+        const review = unchanged ? null : await this.judged(queue, task(), changes, result.output, ownerWindowId, run, notes, Boolean(worker), change);
         if (run.stopped) { await this.charge(queue.id, review?.costUsd, true); return; }
         await change(id, { busyWith: null, ...(unchanged && reviewer ? { reason: NOTHING_CHANGED } : {}) });
         if (run.stopped) return;
@@ -588,14 +625,19 @@ export class DesktopTaskQueue {
             continue;
           }
         }
-        unjudged = testChanges.size > 0 && review?.review.verdict !== 'pass';
+        // The check that passed may be the one that was changed, or one that proves nothing; a review that was asked
+        // for and could not be had is not an approval.
+        doubt = testChanges.size > 0 && review?.review.verdict !== 'pass' ? `${TEST_CHANGE_UNJUDGED} ${[...testChanges].join(' ')}`
+          : review?.failed ? `${REVIEW_FAILED} ${review.review.summary}`
+            : task().checkNote === PASSED_BEFORE && changes.length > 0 && !changes.some((item) => TEST_FILE.test(item.path.replace(/\\/g, '/'))) ? NOT_PROVEN
+              : null;
         passed = true;
       }
       if (run.stopped) return;
 
-      // The check that passed may be the one that was changed, so with nobody else to judge it, the person does.
-      if (passed && unjudged) {
-        await change(id, { state: 'needs-look', busyWith: null, reason: reasonText(`${TEST_CHANGE_UNJUDGED} ${[...testChanges].join(' ')}`), ...taken() });
+      // With nobody else to judge it, the person does.
+      if (passed && doubt) {
+        await change(id, { state: 'needs-look', busyWith: null, reason: reasonText(doubt), ...taken() });
         if (run.stopped) return;
         if (queue.settings.unattended) continue;
         await this.write({ ...queue, state: 'parked', currentTaskId: id, updatedAt: this.now() });
@@ -662,8 +704,36 @@ export class DesktopTaskQueue {
       applyPace();
     }
     if (run.stopped) return;
+    // With commits made as it goes, each one has been held to the project's checks already.
+    const last = [...queue.tasks].reverse().find((task) => task.changedFiles?.length);
+    if (this.ports.gates && last && !(run.pace?.autoCommit ?? queue.settings.autoCommit)) {
+      const state = last.state;
+      await change(last.id, { state: 'running', busyWith: this.busy('check', 'Running the project’s own checks on the finished work') });
+      const note = await this.gateProblem(queue);
+      await change(last.id, { state, busyWith: null }, null, { gateNote: (note ?? GATES_OK).slice(0, 2_000) });
+      if (run.stopped) return;
+    }
+    // Looked at once, at the end: loading a model that can see for every task would cost more than it finds.
+    if (this.ports.screens && last && changesScreens(queue.tasks.flatMap((task) => task.changedFiles ?? []))) {
+      const state = last.state;
+      await change(last.id, { state: 'running', busyWith: this.busy('check', 'Looking at the app’s screens') });
+      const seen = await this.ports.screens(queue.projectId).catch((error: unknown) => `The screens could not be looked at: ${message(error)}`);
+      await change(last.id, { state, busyWith: null }, null, { screenNote: seen?.slice(0, 2_000) ?? null });
+      if (run.stopped) return;
+    }
     // Anything set aside still needs the person, so the queue is not finished.
     await this.write({ ...queue, state: queue.tasks.every(settled) ? 'finished' : 'parked', currentTaskId: null, updatedAt: this.now() });
+  }
+
+  /** What the project's own checks say the work has broken, or null when they are no worse than before the build. */
+  private async gateProblem(queue: TaskQueue): Promise<string | null> {
+    if (!this.ports.gates) return null;
+    try {
+      const comparison = compareGates(queue.gatesBefore?.map((item) => ({ gate: { id: item.id, command: item.command }, passed: item.passed, output: '', failures: item.failures })) ?? null, await this.ports.gates(queue.projectId));
+      return comparison.blocking.length ? gateSummary({ blocking: comparison.blocking, alreadyFailing: [] }) : null;
+    } catch (error) {
+      return `The project’s own checks could not be run: ${message(error)}`;
+    }
   }
 
   /** Pauses the queue after a task that passed, when the person asked to look between tasks. */
@@ -694,7 +764,7 @@ export class DesktopTaskQueue {
     run.conversationId = conversation.id;
     await change(task.id, { conversationId: conversation.id, reason: null });
     if (run.stopped) return null;
-    const { pauseBetween: _pause, rescue: _rescue, reviewer: _reviewer, unattended, maxHelpUsd: _most, ownBranch: _branch, autoCommit: _commits, ...settings } = queue.settings;
+    const { pauseBetween: _pause, rescue: _rescue, reviewer: _reviewer, backupReviewer: _backup, takeoverReviewer: _takeover, unattended, maxHelpUsd: _most, ownBranch: _branch, autoCommit: _commits, ...settings } = queue.settings;
     // Help can follow the Worker's tries. After the helper's own try there is nobody further to ask.
     const helped = !helper && Boolean(queue.settings.rescue) && this.canSpend(queue);
     this.ports.guard?.(conversation.id, { unattended: Boolean(unattended), checkCommand: task.checkCommand, trying: true, helped });
@@ -758,10 +828,30 @@ export class DesktopTaskQueue {
     return { passed: true, output: status.message ?? '', costUsd };
   }
 
-  /** The second opinion on a task that passed its check. Null when none is asked for. */
-  private async reviewed(queue: TaskQueue, task: TaskQueueTask, changes: TaskWork['changes'], output: string, ownerWindowId: number, run: LiveRun, notes: string[]): Promise<{ review: TaskReview; costUsd: number | null } | null> {
-    const reviewer = queue.settings.reviewer;
-    if (!reviewer || !this.ports.review) return null;
+  /**
+   * Who judges a task that passed its check: the reviewer, the backup when the reviewer cannot be had, and a second
+   * reader when the rescue model wrote the work itself. Either reader asking for changes is enough.
+   */
+  private async judged(queue: TaskQueue, task: TaskQueueTask, changes: TaskWork['changes'], output: string, ownerWindowId: number, run: LiveRun, notes: string[], takenOver: boolean, change: (taskId: string, patch: Partial<TaskQueueTask>) => Promise<void>): Promise<Reviewed | null> {
+    const ask = (reviewer: RoleRun) => this.reviewed(queue, reviewer, task, changes, output, ownerWindowId, run, notes);
+    const { reviewer, backupReviewer, takeoverReviewer } = queue.settings;
+    if (!reviewer) return null;
+    let answer = await ask(reviewer);
+    if (answer?.failed && backupReviewer && !run.stopped) {
+      await change(task.id, { busyWith: this.busy('review', `${nameOf(backupReviewer)} is reviewing instead`) });
+      const backup = await ask(backupReviewer);
+      if (backup) answer = { ...backup, costUsd: added(answer.costUsd, backup.costUsd) };
+    }
+    if (!takenOver || !takeoverReviewer || answer?.review.verdict !== 'pass' || run.stopped) return answer;
+    await change(task.id, { busyWith: this.busy('review', `${nameOf(takeoverReviewer)} is reading the work too`) });
+    const other = await ask(takeoverReviewer);
+    // A second reader that cannot be had takes nothing away from the review that was given.
+    return other?.review.verdict === 'changes' ? { ...other, costUsd: added(answer.costUsd, other.costUsd) } : answer;
+  }
+
+  /** One reader's opinion on a task. Null when reviews cannot be asked for. */
+  private async reviewed(queue: TaskQueue, reviewer: RoleRun, task: TaskQueueTask, changes: TaskWork['changes'], output: string, ownerWindowId: number, run: LiveRun, notes: string[]): Promise<Reviewed | null> {
+    if (!this.ports.review) return null;
     // Only a paid reviewer is held to the limit; one on your own hardware costs nothing.
     const budget = queue.settings.rescue
       ? Math.min(this.budget(queue), limitOf(queue) * REVIEW_SHARE - (queue.reviewUsd ?? 0))
@@ -786,8 +876,8 @@ export class DesktopTaskQueue {
       const { costUsd, ...review } = answer;
       return { review, costUsd };
     } catch (error) {
-      // A review that cannot be had does not undo a passing check; it is said, so the person knows to look.
-      return { review: { verdict: 'unavailable', summary: `The review could not be run: ${message(error)}`.slice(0, 2_000), problems: [], model: nameOf(reviewer) }, costUsd: costOf(error) };
+      // A review that cannot be had does not undo a passing check, but the task waits for the person to look.
+      return { review: { verdict: 'unavailable', summary: `The review could not be run: ${message(error)}`.slice(0, 2_000), problems: [], model: nameOf(reviewer) }, costUsd: costOf(error), failed: true };
     }
   }
 
@@ -811,6 +901,9 @@ export class DesktopTaskQueue {
     if (files.length >= 200) return refused('too many files changed to be sure of them all. Commit it yourself.');
     const mixed = files.filter((file) => dirtyBefore?.includes(file));
     if (mixed.length) return refused(`${mixed.join(', ')} already had uncommitted changes, which KAI will not commit for you.`);
+    // Each task passed its own check; the commit also has to leave the project's checks no worse than they were.
+    const broken = await this.gateProblem(queue);
+    if (broken) return refused(broken);
     const result = await this.ports.commit(queue.projectId, queue.branch, files, text).catch((error: unknown) => ({ note: message(error) }));
     return 'hash' in result
       ? { commit: { hash: result.hash, message: text.split('\n')[0]!.slice(0, 300), files }, commitNote: null }
@@ -913,6 +1006,8 @@ const runCap = (left: number): number => (Number.isFinite(left) ? Math.min(left,
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 /** What a failed or stopped call said it had cost. */
 const costOf = (error: unknown): number | null => (error as { costUsd?: number | null } | null)?.costUsd ?? null;
+/** Two costs together, unknown only when neither is known. */
+const added = (first: number | null, second: number | null): number | null => (first === null && second === null ? null : (first ?? 0) + (second ?? 0));
 const delay = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms).unref?.(); });
 const nameOf = (role: RoleRun): string => role.apiConnection?.model ?? role.model ?? role.agent;
 /** Nothing more happens to a task that passed or was left out. */
@@ -933,6 +1028,11 @@ function remembered(task: TaskQueueTask): string[] {
     ...(task.help ?? []).map((help) => `${help.kind === 'advice' ? 'Cloud advice' : 'Cloud takeover'} by ${help.model}: ${help.summary}`),
   ].map((line) => line.slice(0, 2_000));
   return [...task.earlier ?? [], ...said].slice(-12);
+}
+
+/** A check's result as the queue keeps it: the names of what failed, not pages of output. */
+function namesOnly(runs: readonly GateRun[]): NonNullable<TaskQueue['gatesBefore']> {
+  return runs.slice(0, 10).map(({ gate, passed, output }) => ({ id: gate.id, command: gate.command.slice(0, 1_000), passed, failures: passed ? [] : failureNames(output).map((name) => name.slice(0, 500)) }));
 }
 
 function overlaps(left: TaskQueueTask, right: TaskQueueTask): boolean {

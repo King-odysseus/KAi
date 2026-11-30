@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import {
   isVerificationCommand,
   verificationCaveat,
@@ -197,18 +198,19 @@ export async function recordVerification(store: VerificationStore, projectId: st
 }
 
 /** Run a check command in the project. The caller must have the user's confirmation. */
-export function runCheckCommand(projectPath: string, command: string, signal?: AbortSignal, env?: Record<string, string>): Promise<RecordedCheck> {
+export function runCheckCommand(projectPath: string, command: string, signal?: AbortSignal, env?: Record<string, string>, keep = 20_000): Promise<RecordedCheck> {
   return new Promise((resolve) => {
     const startedAt = new Date();
     let output = '';
-    const child = spawn(command, { cwd: projectPath, shell: true, windowsHide: true, signal, timeout: RUN_TIMEOUT_MS, ...(env ? { env: { ...process.env, ...env } } : {}) });
+    // The output is read by people and models, never by a terminal: colour codes would reach both as stray characters.
+    const child = spawn(command, { cwd: projectPath, shell: true, windowsHide: true, signal, timeout: RUN_TIMEOUT_MS, env: { ...process.env, FORCE_COLOR: '0', ...env } });
     const append = (chunk: Buffer): void => {
-      output = (output + chunk.toString('utf8')).slice(-20_000);
+      output = (output + chunk.toString('utf8')).slice(-keep);
     };
     child.stdout?.on('data', append);
     child.stderr?.on('data', append);
     const finish = (exitCode: number | null): void =>
-      resolve({ command, source: 'user', exitCode, startedAt, durationMs: Date.now() - startedAt.getTime(), output });
+      resolve({ command, source: 'user', exitCode, startedAt, durationMs: Date.now() - startedAt.getTime(), output: stripVTControlCharacters(output) });
     child.once('error', (error) => {
       output += `\n${error.message}`;
       finish(null);
