@@ -1053,7 +1053,8 @@ async function startApplication(): Promise<void> {
   }
   workflowRunner = new DesktopWorkflowRunner({
     recordTeamRun: (run) => teamRecord.record(run).catch((error: unknown) => { logger.error('internal', 'Could not save team track record', undefined, error); }),
-    listConversations: () => conversations.list(),
+    // Only the conversations that hold a workflow: reading the whole history to find them ran KAI out of memory.
+    listConversations: () => conversations.listMatching((summary) => Boolean(summary.workflow)),
     getConversation: (id) => conversations.get(id),
     saveConversation: (conversation) => conversations.save(conversation),
     createConversation: createBlankConversation,

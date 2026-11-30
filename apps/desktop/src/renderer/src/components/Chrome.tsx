@@ -428,7 +428,7 @@ export function ConversationSidebar({ conversations, activeId, projectId, filesR
           label="Left panel"
           value={tab}
           onChange={setTab}
-          className="!border-b-0 !px-0"
+          className="shrink-0 !flex-nowrap !border-b-0 !px-0"
           tabs={[{ id: 'threads', label: 'Threads' }, { id: 'files', label: 'Files' }]}
         />
         <span className="flex-1" />

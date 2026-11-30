@@ -122,7 +122,7 @@ export function ProjectBuild({ projectId, settings, choices, onOpenFeature }: {
   };
 
   return <div className="bwm-body">
-    <div className="bwm-column">
+    <div className="bwm-column bwm-project">
       {error && <div className="bwm-card bwm-attention" role="alert">{error}</div>}
       {!view && !error && <p className="bwm-empty">Loading the project…</p>}
       {view?.run?.state === 'waiting' && <section className="bwm-card bwm-attention">

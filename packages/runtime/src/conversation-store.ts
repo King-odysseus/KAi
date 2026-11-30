@@ -48,6 +48,20 @@ export class ConversationStore implements ConversationStorePort {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
+  /**
+   * The full records whose header matches, newest first, read one at a time. A long history is gigabytes, so anything
+   * that wants only some conversations must come through here rather than `list`.
+   */
+  async listMatching(matches: (summary: ConversationRecord) => boolean): Promise<ConversationRecord[]> {
+    const found: ConversationRecord[] = [];
+    for (const summary of await this.listSummaries()) {
+      if (!matches(summary)) continue;
+      const conversation = await this.get(summary.id);
+      if (conversation) found.push(conversation);
+    }
+    return found;
+  }
+
   /** The sidebar needs the header, never the full history. Read only through the top-level turns key. */
   async listSummaries(): Promise<Array<ConversationRecord & { __summary: true }>> {
     const entries = (await this.fileSystem.list(this.directory).catch(() => [])).filter((entry) => entry.endsWith('.json'));

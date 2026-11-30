@@ -906,3 +906,79 @@ th,
 .conversation-canvas .message-body pre,
 .conversation-canvas .message-body table { max-width: 100%; overflow-x: auto; }
 .conversation-canvas .message-body table { display: block; }
+
+/*
+ * Page alignment and legibility. These come last on purpose: they settle where the older layers disagree.
+ */
+
+/* Everything under a page title starts where the title does. */
+.page-view > .ops-tabs,
+.crew-view > :not(.kai-page-header) { width: auto; margin-left: 20px; margin-right: 20px; }
+.crew-view > .studio-handoff { margin-top: 12px; }
+.studio-handoff .page-actions { justify-content: flex-start; }
+.studio-scroll:has(> .kai-page-header) > :not(.kai-page-header) { width: auto; margin-inline: 20px; }
+.cognitive1-panel > :not(.cognitive1-tabs),
+.page-view > .service-state-card { width: auto; }
+.crew-view .ops-panel > .workflow-field .kai-select { max-width: 20rem; }
+.learning-response-actions button, .learning-sources button { font-size: 12px; }
+.ops-actions { align-items: center; }
+
+/* Text boxes never show a drag handle. Forms grow with what is typed instead. */
+textarea { resize: none !important; }
+:where(.studio-idea, .studio-question, .studio-design-chat, .studio-step-prompt, .plan-action-editor, .teaching-editor) textarea { min-height: 72px; }
+html[data-theme]:root :is(.bwm-field, .guided-review-note, .brain-field-form, .proxy-json-field, .workflow-field, .field, .rule-editor, .side-question-compose, .goal-editor, .learning-explain-back, .studio-idea, .studio-question, .studio-design-chat, .studio-step-prompt, .plan-action-editor, .teaching-editor, .teaching-generate, .uap) textarea { field-sizing: content; max-height: 420px; }
+
+/* Checkboxes follow the theme rather than the white browser box. */
+html[data-theme]:root input[type="checkbox"] { border: 1px solid color-mix(in srgb, var(--text-muted) 70%, transparent); color: var(--accent); }
+html[data-theme]:root input[type="checkbox"]:checked { border-color: var(--accent); }
+html[data-theme]:root input[type="checkbox"]:not(:checked):not(:indeterminate) { background-color: var(--bg-input); }
+
+/* A disabled main button stays readable: never dark text on a dark surface. */
+button.primary-button:disabled, .uap button.btn:disabled { border-color: transparent !important; background: var(--bg-hover) !important; color: var(--text-muted) !important; opacity: 0.75 !important; }
+.message.user .message-tools .message-action { color: var(--text-muted); opacity: 0.85; }
+html[data-theme]:root .page-view .project-card.active .secondary-button,
+html[data-theme]:root .page-view .project-card.active .chip-button { background: color-mix(in srgb, var(--bg-hover) 84%, var(--text)); }
+.project-card.active .project-card-title .kai-pill { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.project-card-copy .project-card-title .kai-pill,
+.project-card-copy .project-card-title .kai-pill span { color: var(--text); }
+
+/* Build with me uses the page: one wide column for a feature, two for a whole project. */
+.bwm { --composer-max: 70rem; }
+.bwm-column { width: 100%; max-width: var(--composer-max); }
+.bwm-column.bwm-project { max-width: 96rem; }
+.bwm-project { container-type: inline-size; }
+.bwm-project-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(20rem, 1fr); align-items: start; gap: 14px; }
+.bwm-project-main, .bwm-project-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+@container (max-width: 52rem) { .bwm-project-grid { grid-template-columns: minmax(0, 1fr); } }
+.bwm-hint { color: var(--text-muted); font-size: 12px; }
+.bwm-project-grid fieldset.bwm-options label { font-size: 12.5px; }
+.bwm-describe textarea { min-height: 240px; }
+.bwm-card > button, .bwm-task-report > button, .bwm-column > button { align-self: flex-start; }
+.bwm-card > form.bwm-actions { align-items: flex-end; }
+fieldset.bwm-options:not(.bwm-card) { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; padding: 0; border: 0; }
+fieldset.bwm-options:not(.bwm-card) > legend { padding: 0 0 6px; font-size: 12px; }
+.bwm-scope { gap: 2px; }
+.bwm-scope .bwm-scope-tab { min-height: 28px; padding: 4px 16px; border-color: transparent; border-radius: var(--radius-pill) !important; font-size: 12px; }
+.bwm-scope .bwm-scope-tab[aria-selected="true"] { color: var(--text); }
+.bwm-scope .bwm-scope-tab[aria-selected="false"] { background: transparent; color: var(--text-muted); }
+.bwm-scope .bwm-scope-tab[aria-selected="false"]:hover { background: var(--bg-hover); color: var(--text); }
+
+/* Rows of controls: one height, and kept together. */
+.workspace-code-toolbar button:not([role="switch"]),
+.workspace-file-preview-head button,
+.code-tabs button:not([role="switch"]),
+.learning-panel-head-actions button:not([role="switch"]),
+.workspace-notices .workbench-notice button { min-height: 28px; }
+.conversation-tab-strip > button { align-self: center; }
+.guided-review-nav { justify-content: flex-start; }
+.guided-review-ai .guided-review-actions .primary-button { width: auto; }
+.learning-memory button.learning-memory-done { width: auto; align-self: flex-start; }
+.code-side-panel > .bwm-actions { flex-wrap: nowrap; padding: 8px 12px; }
+.code-side-panel > .bwm-actions > button { flex: 0 0 auto; }
+.code-side-panel > .bwm-actions > small { min-width: 0; font-size: 11px; }
+
+/* The Crew chat: phases wrap in the app's own type, and the message box covers what scrolls under it. */
+.crew-chat > .kai-composer { max-width: 100%; }
+html[data-theme]:root .crew-phases .command-chip-row { flex-wrap: wrap; overflow: visible; opacity: 1; }
+html[data-theme]:root .crew-phases .command-chip-row button { background: var(--bg-hover); color: var(--text); font-family: inherit; font-size: 11.5px; }
+html[data-theme]:root .crew-phases .command-chip-row .composer-text-button { background: transparent; color: var(--text-muted); }

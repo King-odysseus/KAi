@@ -1314,7 +1314,8 @@ export function registerIpc(context: IpcContext): IpcRegistry {
       return record;
     },
     save: async (record) => { await context.conversations.save(record); context.windows.broadcast('app:conversation-changed', { conversationId: record.id }); },
-    list: () => context.conversations.list(),
+    // Only the headers are read: they carry the project and the handoffs this needs.
+    list: () => context.conversations.listSummaries(),
     runs: (id) => context.verification.list(id),
     root: async (id) => { if (request.session && request.session.projectId !== id) throw new Error('The open project changed. Review this edit in its owning project.'); return (await resolveProject(context, id, true)).path; },
   });
@@ -3168,19 +3169,35 @@ export async function paidRunsFor(context: IpcContext): Promise<ExternalPaidRun[
   return [...(await conversationPaidRuns(context)), ...(await context.learningUsage.runs())];
 }
 
+/** How far a search reads into the history: titles are all searched, but only so many transcripts, and no giant ones. */
+const SEARCH_TRANSCRIPTS = 120;
+const SEARCH_LARGEST_BYTES = 12 * 1024 * 1024;
+/** The newest search. An older one still reading stops, so that typing never stacks up reads of the history. */
+let latestSearch = 0;
+
 async function globalSearch(context: IpcContext, query: string) {
   const needle = query.toLowerCase();
   const hits: import('@kai/contracts').GlobalSearchHit[] = [];
-  for (const conversation of await context.conversations.list()) {
-    if (hits.length >= 8) break;
-    const inTitle = conversation.title.toLowerCase().includes(needle);
-    const turn = inTitle ? undefined : conversation.turns.find((item) => item.text.toLowerCase().includes(needle));
+  latestSearch += 1;
+  const mine = latestSearch;
+  const sizes = await context.conversations.stamps();
+  let read = 0;
+  for (const summary of await context.conversations.listSummaries()) {
+    if (hits.length >= 8 || mine !== latestSearch) break;
+    const inTitle = summary.title.toLowerCase().includes(needle);
+    let turn: ConversationRecord['turns'][number] | undefined;
+    if (!inTitle) {
+      if (read >= SEARCH_TRANSCRIPTS || Number(sizes.get(summary.id)?.split(':')[1] ?? 0) > SEARCH_LARGEST_BYTES) continue;
+      read += 1;
+      const full = await context.conversations.get(summary.id).catch(() => null);
+      turn = full?.turns.find((item) => item.text.toLowerCase().includes(needle));
+    }
     if (!inTitle && !turn) continue;
     hits.push({
       source: 'conversation',
-      label: conversation.title || 'Untitled conversation',
-      detail: turn ? turn.text.replace(/\s+/g, ' ').slice(0, 120) : conversation.updatedAt,
-      conversationId: conversation.id,
+      label: summary.title || 'Untitled conversation',
+      detail: turn ? turn.text.replace(/\s+/g, ' ').slice(0, 120) : summary.updatedAt,
+      conversationId: summary.id,
     });
   }
   const brainSearched = await cognitive1Ready(context);

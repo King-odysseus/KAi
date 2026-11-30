@@ -443,7 +443,7 @@ export function LearningPanel({
           {progress.memory.filePath && <UiButton type="button" onClick={() => onReference(progress.memory!.filePath!)}>{progress.memory.filePath}</UiButton>}
           <p>{progress.memory.unresolvedCheck ? `Unresolved check: ${progress.memory.unresolvedCheck}` : progress.memory.understood ? 'Marked understood (self-reported).' : 'No outstanding check.'}</p>
           {progress.memory.recommendedNext && <UiButton type="button" onClick={() => { onQuestionChange(progress.memory!.recommendedNext); setTab('tutor'); }}>Next: {progress.memory.recommendedNext}</UiButton>}
-          {!progress.memory.understood && <UiButton type="button" disabled={Boolean(busy)} onClick={() => onUnderstood(progress.memory!.lessonId)}>Mark understood</UiButton>}
+          {!progress.memory.understood && <UiButton type="button" className="learning-memory-done" disabled={Boolean(busy)} onClick={() => onUnderstood(progress.memory!.lessonId)}>Mark understood</UiButton>}
         </section>}
         {!focus && tab === 'progress' && <section className="learning-path">
           <strong>Learning path</strong>

@@ -43,4 +43,21 @@ describe('desktop conversation summaries', () => {
     get.mockRestore();
     expect((await store.get(conversation.id))?.turns[0]?.text).toHaveLength(1_000_000);
   });
+
+  it('reads in full only the conversations whose header matches', async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), 'kai-summaries-'));
+    const store = new ConversationStore(directory);
+    for (const [id, projectId] of [['conv_a', 'p1'], ['conv_b', 'p2'], ['conv_c', 'p1']] as const) {
+      await store.save(conversationRecordV1Schema.parse({
+        schemaVersion: 1, id, projectId, title: id, createdAt: '2026-10-25T12:00:00.000Z', updatedAt: '2026-10-25T12:00:00.000Z',
+        archived: false, unread: false, activeAgent: null, route: null, autonomy: null,
+        turns: [{ id: 'turn_1', createdAt: '2026-10-25T12:00:00.000Z', role: 'user', text: 'hello' }], events: [],
+      }));
+    }
+    const get = vi.spyOn(store, 'get');
+    const found = await store.listMatching((summary) => summary.projectId === 'p1');
+    expect(found.map((item) => item.id).sort()).toEqual(['conv_a', 'conv_c']);
+    expect(found[0]!.turns).toHaveLength(1);
+    expect(get.mock.calls.map(([id]) => id).sort()).toEqual(['conv_a', 'conv_c']);
+  });
 });

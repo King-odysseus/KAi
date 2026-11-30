@@ -212,8 +212,8 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
       {session && <IconButton aria-label="Start something new" title="Start something new" disabled={busy} onClick={() => void startOver()} icon={<RotateCcw size={14} />} />}
     </header>
     <div className="bwm-scope" role="tablist" aria-label="What to build">
-      <UiButton type="button" role="tab" aria-selected={scope === 'feature'} className={scope === 'feature' ? 'primary-button' : 'secondary-button'} onClick={() => setScope('feature')}>This feature</UiButton>
-      <UiButton type="button" role="tab" aria-selected={scope === 'project'} className={scope === 'project' ? 'primary-button' : 'secondary-button'} onClick={() => setScope('project')}>Whole project</UiButton>
+      <UiButton type="button" role="tab" aria-selected={scope === 'feature'} className="bwm-scope-tab" onClick={() => setScope('feature')}>This feature</UiButton>
+      <UiButton type="button" role="tab" aria-selected={scope === 'project'} className="bwm-scope-tab" onClick={() => setScope('project')}>Whole project</UiButton>
     </div>
     {scope === 'project' ? <ProjectBuild key={project.id} projectId={project.id} settings={settings} choices={choices} onOpenFeature={() => { setScope('feature'); void act(() => window.kaiDesktop.readBuild(project.id)); }} /> : <>
     <ol className="bwm-steps" aria-label="Steps">
