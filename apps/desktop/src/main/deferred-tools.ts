@@ -8,8 +8,19 @@ import type { ExternalToolPort, ProjectToolExecution, ProjectToolPolicy } from '
  */
 export const DEFER_MIN_TOOLS = 12;
 export const DEFER_MIN_CHARS = 12_000;
-const MAX_NAMES_LISTED = 80;
+/** The search tool's own description is sent every round, so it stays short however many tools there are. */
+const MAX_SEARCH_DESCRIPTION = 2_400;
+const MAX_NAMES_PER_SERVER = 5;
 const MAX_LOADED_PER_SEARCH = 8;
+
+export interface DeferOptions {
+  /** Defer whatever the number of tools (a small model). */
+  force?: boolean;
+  /** Tool names that are always offered in full and never go behind the search. */
+  keep?: readonly string[];
+  /** The task text. With `force`, a few tools it clearly calls for are offered from the start. */
+  task?: string;
+}
 
 export const TOOL_SEARCH_NAME = 'tool_search';
 
@@ -34,6 +45,25 @@ export function shouldDefer(definitions: readonly unknown[]): boolean {
     try { chars += JSON.stringify(definition).length; } catch { /* an unserialisable schema counts as nothing */ }
   }
   return chars >= DEFER_MIN_CHARS;
+}
+
+const BROWSER_TOOLS = ['browser_navigate', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_evaluate', 'browser_console_messages', 'browser_resize'];
+const DESIGN_TOOLS = ['list_documents', 'list_pages', 'switch_page', 'get_page_tree', 'find_nodes', 'get_node', 'get_jsx', 'describe', 'render', 'create_page', 'set_fill', 'rename_node', 'delete_node'];
+
+/** Return catalogue names that match browser or design intent in a task. */
+export function preloadToolNames(task: string, names: readonly string[]): string[] {
+  const browserIntent = /\b(?:browser|playwright|web\s+page|webpage|website|screenshot|localhost|on\s+the\s+page|this\s+page|screen|button|form|layout|front\s+end|frontend|ui)\b/i.test(task);
+  const designIntent = /\b(?:open\s*-?\s*pencil|openpencil|mock\s*-?\s*up|figma|artboard|wireframe|design\s+file|design\s+board|match\s+the\s+design)\b/i.test(task);
+  return names.filter((name) => {
+    const browserTool = BROWSER_TOOLS.find((tool) => name.endsWith(`_${tool}`));
+    const designTool = DESIGN_TOOLS.find((tool) => name.endsWith(`_${tool}`));
+    if (!name.startsWith('mcp_')) return false;
+    const tool = browserTool || designTool;
+    if (!tool) return false;
+    const server = name.slice(4, -(tool.length + 1)).toLowerCase();
+    return (browserIntent && browserTool && server.includes('playwright')) ||
+      (designIntent && designTool && server.includes('pencil'));
+  });
 }
 
 function words(text: string): string[] {
@@ -63,13 +93,43 @@ export function rankTools(tools: readonly Described[], query: string, limit = MA
   return scored.filter((entry) => entry.score > 0).sort((a, b) => b.score - a.score).slice(0, limit).map((entry) => entry.tool);
 }
 
-function toolSearchDefinition(tools: readonly Described[]): unknown {
-  const listed = tools.slice(0, MAX_NAMES_LISTED).map((tool) => tool.name);
-  const more = tools.length > listed.length ? ` (and ${tools.length - listed.length} more)` : '';
+function serverName(description: string): string {
+  return /^MCP server ([^:]+):/.exec(description)?.[1]?.trim() || 'Other';
+}
+
+/** Every server with its tool count and a few names, the everyday ones first, so none is invisible to the model. */
+function catalogueText(tools: readonly Described[], namesPerServer: number): string {
+  const groups = new Map<string, string[]>();
+  for (const tool of tools) {
+    const group = serverName(tool.description);
+    groups.set(group, [...(groups.get(group) ?? []), tool.name]);
+  }
+  const everyday = [...BROWSER_TOOLS, ...DESIGN_TOOLS];
+  const rank = (name: string): number => {
+    const index = everyday.findIndex((tool) => name.endsWith(`_${tool}`));
+    return index < 0 ? everyday.length : index;
+  };
+  return [...groups].map(([server, names]) => {
+    const shown = [...names].sort((a, b) => rank(a) - rank(b)).slice(0, namesPerServer);
+    return `${server} (${names.length}): ${shown.join(', ')}${names.length > shown.length ? ', …' : ''}`;
+  }).join('; ');
+}
+
+function toolSearchDefinition(tools: readonly Described[], preloaded: readonly string[]): unknown {
+  const guidance = 'Outside tools: use them whenever the task involves them. To check a web page, use the browser and read it with browser_snapshot, which returns text. To read or draw a design, use the design editor. '
+    + 'They are not all loaded: call this with a few keywords, or "select:name1,name2" for exact names, and call them from your next step.';
+  const loaded = preloaded.length > 0 ? ` ${preloaded.length} likely ${preloaded.length === 1 ? 'tool is' : 'tools are'} already loaded: call ${preloaded.length === 1 ? 'it' : 'them'} directly.` : '';
+  // Fewer names for each server until it fits.
+  let namesPerServer = MAX_NAMES_PER_SERVER;
+  let description = '';
+  do {
+    description = `${guidance}${loaded} Servers: ${catalogueText(tools, namesPerServer)}.`;
+    namesPerServer -= 1;
+  } while (description.length > MAX_SEARCH_DESCRIPTION && namesPerServer > 0);
   return {
     type: 'function',
     name: TOOL_SEARCH_NAME,
-    description: `Outside tools are not all loaded up front. Call this with a few keywords (or "select:name1,name2" for exact names) to load the matching tools; they can be called from your next step. Available outside tools: ${listed.join(', ')}${more}.`,
+    description: description.slice(0, MAX_SEARCH_DESCRIPTION),
     parameters: {
       type: 'object',
       properties: { query: { type: 'string', description: 'Keywords describing what you need to do, or "select:" followed by comma-separated tool names.' } },
@@ -83,8 +143,11 @@ function toolSearchDefinition(tools: readonly Described[]): unknown {
  * One run's view of the outside tools. Call `definitions()` once at the start of the run and keep sending the array
  * it returns: loading a tool adds to that same array, so later rounds offer it without another lookup.
  */
-export function deferExternalTools(port: ExternalToolPort | undefined, force = false): ExternalToolPort | undefined {
+export function deferExternalTools(port: ExternalToolPort | undefined, forceOrOptions: boolean | DeferOptions = false): ExternalToolPort | undefined {
   if (!port) return port;
+  const options = typeof forceOrOptions === 'boolean' ? { force: forceOrOptions } : forceOrOptions;
+  const force = options.force === true;
+  const keep = new Set(options.keep || []);
   let live: unknown[] | undefined;
   let catalog: Described[] = [];
   const loaded = new Set<string>();
@@ -93,10 +156,21 @@ export function deferExternalTools(port: ExternalToolPort | undefined, force = f
     async definitions() {
       const all = await port.definitions();
       // `force` is for a small model, which pays for every schema it is sent: it sees one search tool and loads the rest by name.
-      if (!force && !shouldDefer(all)) return all;
-      catalog = all.map(describe).filter((entry): entry is Described => Boolean(entry));
-      live = [toolSearchDefinition(catalog)];
+      const retained = all.filter((definition) => {
+        const entry = describe(definition);
+        return entry && keep.has(entry.name);
+      });
+      const eligible = all.filter((definition) => {
+        const entry = describe(definition);
+        return !entry || !keep.has(entry.name);
+      });
+      if (eligible.length === 0) return all;
+      if (!force && !shouldDefer(eligible)) return all;
+      catalog = eligible.map(describe).filter((entry): entry is Described => Boolean(entry));
+      const preloaded = force && options.task ? preloadToolNames(options.task, catalog.map((tool) => tool.name)) : [];
       loaded.clear();
+      for (const name of preloaded) loaded.add(name);
+      live = [toolSearchDefinition(catalog, preloaded), ...retained, ...catalog.filter((tool) => loaded.has(tool.name)).map((tool) => tool.definition)];
       return live;
     },
     policy(name: string, autonomy: AutonomyMode): ProjectToolPolicy | undefined {
@@ -107,7 +181,20 @@ export function deferExternalTools(port: ExternalToolPort | undefined, force = f
     async execute(name: string, input: unknown, signal?: AbortSignal): Promise<ProjectToolExecution | undefined> {
       if (name !== TOOL_SEARCH_NAME || !live) return port.execute(name, input, signal);
       const query = typeof (input as { query?: unknown } | undefined)?.query === 'string' ? (input as { query: string }).query : '';
-      const matches = rankTools(catalog, query);
+      let matches = rankTools(catalog, query);
+      if (/^select:/i.test(query.trim())) {
+        const wanted = query.trim().slice(7).split(',').map((value) => value.trim()).filter(Boolean);
+        const expanded = new Set<string>();
+        for (const requested of wanted) {
+          expanded.add(requested);
+          const short = catalog.filter((tool) => tool.name.endsWith(`_${requested}`));
+          if (short.length) {
+            const servers = new Set(short.map((tool) => serverName(tool.description)));
+            if (short.length === 1 || servers.size === 1) for (const tool of short) expanded.add(tool.name);
+          }
+        }
+        matches = catalog.filter((tool) => expanded.has(tool.name)).slice(0, MAX_LOADED_PER_SEARCH);
+      }
       if (matches.length === 0) {
         return { ok: true, output: { loaded: [], note: `No outside tool matched "${query}". Try other keywords, or "select:" with an exact name from the list in this tool's description.` } };
       }

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BrainMirrorLoop,
   FileRefusalMemory,
+  MirrorFailureMemory,
   entryFingerprint,
   entryKey,
   fetchMirrorKeys,
@@ -145,6 +146,72 @@ describe('syncBrainToMirror', () => {
     expect(outcome).toEqual({ read: 2, posted: 1, rejected: 0, failed: 0, skipped: 1 });
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ type: 'bugs', title: 'Retry dropped the Retry-After header' });
+  });
+
+  it('collapses repeated hyphens in the posted title without changing its source key', async () => {
+    await fs.writeFile(path.join(brain, 'learned', 'bugs.md'), [
+      '# Bugs',
+      '## [2026-09-22] npm ci needs --include=dev -- claude-code',
+      '**Bug:** The install omitted development dependencies.',
+      '',
+    ].join('\n'));
+    const sent: Array<{ title?: string }> = [];
+    const fetchImpl = vi.fn(async (url: URL | string, init?: RequestInit) => {
+      if (String(url).includes('/api/brain/export')) return { ok: true, json: async () => ({ entries: [] }) } as unknown as Response;
+      sent.push(JSON.parse(String(init?.body ?? '{}')) as { title?: string });
+      return { ok: true, json: async () => ({ ok: true }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+    await syncBrainToMirror({ sourceBrain: brain, endpoint: 'http://127.0.0.1:9876', fetchImpl });
+    expect(sent[0]?.title).toBe('npm ci needs -include=dev');
+    expect(entryKey('bugs', 'npm ci needs --include=dev')).toBe(entryKey('bugs', 'npm ci needs -include=dev'));
+  });
+
+  it('reports thrown posts and sets an unchanged entry aside after three failed passes', async () => {
+    let now = 1_000;
+    const failures = new MirrorFailureMemory(() => now);
+    const reasons: string[] = [];
+    const fetchImpl = vi.fn(async (url: URL | string) => {
+      if (String(url).includes('/api/brain/export')) return { ok: true, json: async () => ({ entries: [] }) } as unknown as Response;
+      const cause = new Error('socket closed');
+      throw new Error('request failed', { cause });
+    }) as unknown as typeof fetch;
+    const options = { sourceBrain: brain, endpoint: 'http://127.0.0.1:9876', fetchImpl, failures, onFailed: (_entry: BrainEntry, reason: string) => reasons.push(reason) };
+    await syncBrainToMirror(options);
+    await syncBrainToMirror(options);
+    await syncBrainToMirror(options);
+    expect(reasons).toHaveLength(6);
+    expect(reasons[0]).toContain('cause: socket closed');
+    expect(reasons[4]).toContain('set aside for six hours');
+    const postsAfterSetAside = fetchImpl.mock.calls.filter(([url]) => !String(url).includes('/api/brain/export')).length;
+    await syncBrainToMirror(options);
+    expect(fetchImpl.mock.calls.filter(([url]) => !String(url).includes('/api/brain/export'))).toHaveLength(postsAfterSetAside);
+    now += 6 * 60 * 60_000;
+    await syncBrainToMirror(options);
+    expect(fetchImpl.mock.calls.filter(([url]) => !String(url).includes('/api/brain/export')).length).toBe(postsAfterSetAside + 2);
+  });
+
+  it('sets a failing entry aside even when another entry has the same title', async () => {
+    await fs.writeFile(path.join(brain, 'learned', 'bugs.md'), [
+      '# Bugs',
+      '## [2026-09-22] fix -- claude-code',
+      '**Bug:** The first one.',
+      '',
+      '## [2026-09-23] fix -- claude-code',
+      '**Bug:** The second one.',
+      '',
+    ].join('\n'));
+    const failures = new MirrorFailureMemory(() => 1_000);
+    let posts = 0;
+    const fetchImpl = vi.fn(async (url: URL | string) => {
+      if (String(url).includes('/api/brain/export')) return { ok: true, json: async () => ({ entries: [] }) } as unknown as Response;
+      posts += 1;
+      throw new Error('request failed');
+    }) as unknown as typeof fetch;
+    const options = { sourceBrain: brain, endpoint: 'http://127.0.0.1:9876', fetchImpl, failures };
+    for (let pass = 0; pass < 3; pass += 1) await syncBrainToMirror(options);
+    const before = posts;
+    await syncBrainToMirror(options);
+    expect(posts).toBe(before);
   });
 
   it('sends each entry under its own project, not one project for the whole sync', async () => {

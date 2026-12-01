@@ -73,6 +73,7 @@ export function parseLearnedMarkdown(type: BrainType, markdown: string): BrainEn
 export interface MirrorTransport {
   /** Files one entry. Answers true when the receiving brain took it. */
   post(entry: BrainEntry): Promise<boolean>;
+  onFailed?: (entry: BrainEntry, reason: string) => void;
 }
 
 export interface MirrorOutcome {
@@ -89,11 +90,58 @@ export async function postEntries(entries: readonly BrainEntry[], transport: Mir
     try {
       if (await transport.post(entry)) outcome.posted += 1;
       else outcome.rejected += 1;
-    } catch {
+    } catch (error) {
       outcome.failed += 1;
+      transport.onFailed?.(entry, errorReason(error));
     }
   }
   return outcome;
+}
+
+/** How often an entry may throw before it is set aside, and for how long. */
+const FAILURES_BEFORE_SETTING_ASIDE = 3;
+const SET_ASIDE_MS = 6 * 60 * 60_000;
+
+/**
+ * Remembers entries whose post threw, so one that cannot get through is not sent on every pass. Kept in memory only,
+ * so a restart tries again. Many entries share a title, so each wording is counted by itself.
+ */
+export class MirrorFailureMemory {
+  private readonly failures = new Map<string, { count: number; until: number }>();
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  shouldSkip(key: string, fingerprint: string): boolean {
+    return (this.failures.get(`${key}\n${fingerprint}`)?.until ?? 0) > this.now();
+  }
+
+  /** Counts one failure. True when it is now set aside. */
+  failed(key: string, fingerprint: string): boolean {
+    const count = (this.failures.get(`${key}\n${fingerprint}`)?.count ?? 0) + 1;
+    const setAside = count >= FAILURES_BEFORE_SETTING_ASIDE;
+    this.failures.set(`${key}\n${fingerprint}`, { count, until: setAside ? this.now() + SET_ASIDE_MS : 0 });
+    return setAside;
+  }
+
+  succeeded(key: string, fingerprint: string): void {
+    this.failures.delete(`${key}\n${fingerprint}`);
+  }
+}
+
+function errorReason(error: unknown): string {
+  if (error instanceof Error) {
+    if (error.name === 'TimeoutError' || error.name === 'AbortError') return 'no answer within 20 seconds';
+    const cause = error.cause;
+    const causeMessage = cause instanceof Error
+      ? cause.message
+      : typeof cause === 'string'
+        ? cause
+        : cause && typeof cause === 'object' && 'message' in cause && typeof cause.message === 'string'
+          ? cause.message
+          : '';
+    return `${error.message}${causeMessage ? ` (cause: ${causeMessage})` : ''}`;
+  }
+  return String(error);
 }
 
 /** A short fingerprint of what an entry says, so a refusal is remembered for this wording and not for the title forever. */
@@ -229,8 +277,12 @@ export interface MirrorBrainOptions {
    * entry or why. That is a loop nobody can see or fix.
    */
   onRejected?: (entry: BrainEntry, reason: string) => void;
+  /** Told about an entry that could not be filed, including when repeated failures set it aside temporarily. */
+  onFailed?: (entry: BrainEntry, reason: string) => void;
   /** Entries the mirror has turned away before are not sent again unless their text has changed. */
   refusals?: RefusalMemory;
+  /** Remembers transient posting failures in memory for this process. */
+  failures?: MirrorFailureMemory;
 }
 
 /**
@@ -251,10 +303,18 @@ export async function syncBrainToMirror(options: MirrorBrainOptions): Promise<Mi
   const send = options.fetchImpl ?? fetch;
   // A mirror that will not say what it holds is not a reason to stop: the entries it already has will be turned
   // away as duplicates, so the sync still converges, just with more requests.
-  const known = await fetchMirrorKeys(options.endpoint, options.token, send).catch(() => new Set<string>());
+  let couldReadMirror = true;
+  const known = await fetchMirrorKeys(options.endpoint, options.token, send).catch(() => {
+    couldReadMirror = false;
+    return new Set<string>();
+  });
   const absent = entries.filter((entry) => !known.has(entryKey(entry.type, entry.title)));
   // Turned away before and not changed since: the answer would be the same, so it is not asked again.
-  const missing = absent.filter((entry) => !options.refusals?.has(entryKey(entry.type, entry.title), entryFingerprint(entry)));
+  const missing = absent.filter((entry) => {
+    const key = entryKey(entry.type, entry.title);
+    const fingerprint = entryFingerprint(entry);
+    return !options.refusals?.has(key, fingerprint) && !options.failures?.shouldSkip(key, fingerprint);
+  });
   const knownRefused = absent.length - missing.length;
   if (missing.length === 0) return { ...empty, skipped: entries.length - absent.length, ...(options.refusals ? { knownRefused } : {}) };
 
@@ -270,7 +330,9 @@ export async function syncBrainToMirror(options: MirrorBrainOptions): Promise<Mi
         },
         body: JSON.stringify({
           type: entry.type,
-          title: entry.title,
+          // The receiving daemon ends a title at the first `--`, so one holding that was stored cut short, never matched
+          // again, and was filed afresh on every pass. `entryKey` ignores punctuation, so this still matches.
+          title: entry.title.replace(/-{2,}/g, '-'),
           note: entry.body.slice(0, 8_000),
           tags: entry.tags,
           agent: entry.agent,
@@ -302,7 +364,13 @@ export async function syncBrainToMirror(options: MirrorBrainOptions): Promise<Mi
         // refusal covers every wording under that title.
         if (payload?.duplicate !== true) options.refusals?.add(entryKey(entry.type, entry.title), /too similar/i.test(reason) ? ANY_WORDING : entryFingerprint(entry), reason);
       }
+      if (accepted) options.failures?.succeeded(entryKey(entry.type, entry.title), entryFingerprint(entry));
       return accepted;
+    },
+    onFailed: (entry, reason) => {
+      const key = entryKey(entry.type, entry.title);
+      const setAside = couldReadMirror && options.failures?.failed(key, entryFingerprint(entry));
+      options.onFailed?.(entry, setAside ? `${reason}; set aside for six hours after three failed passes` : reason);
     },
   });
   await options.refusals?.save?.();

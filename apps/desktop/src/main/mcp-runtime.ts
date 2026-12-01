@@ -10,6 +10,14 @@ const MAX_MCP_OUTPUT = 100_000;
 /** How long a server that failed to connect is left alone before the next call tries it again. */
 const RECONNECT_AFTER_MS = 15_000;
 
+/**
+ * Node closes a server stream that has been quiet for five minutes and the SDK opens it again, so that one message is
+ * not worth a warning. A server that is really gone still logs when reconnecting to it fails.
+ */
+export function isExpectedSseDisconnect(error: { message?: string }): boolean {
+  return error.message === 'SSE stream disconnected: TypeError: terminated';
+}
+
 interface McpSettingsPort {
   load(): Promise<AppSettings>;
 }
@@ -324,7 +332,9 @@ export class DesktopMcpRuntime implements ExternalToolPort {
         maxRetries: 2,
       },
     });
-    transport.onerror = (error) => this.logger.warn('internal', `MCP ${server.name}: ${error.message}`);
+    transport.onerror = (error) => {
+      if (!isExpectedSseDisconnect(error)) this.logger.warn('internal', `MCP ${server.name}: ${error.message}`);
+    };
     const client = new Client({ name: 'KAI Desktop', version: '0.1.0' });
     await client.connect(transport, { timeout: 15_000 });
     return client;

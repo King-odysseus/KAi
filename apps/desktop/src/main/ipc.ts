@@ -191,7 +191,7 @@ import type { DesktopProjectRunner } from './project-runner';
 import type { ProjectStateStore } from './project-state-store';
 import type { ArchitectLoop } from './architect-loop';
 import type { ArchitectReadiness, RoleTarget } from '@kai/contracts';
-import { FileRefusalMemory, syncBrainToMirror } from './brain-mirror';
+import { FileRefusalMemory, MirrorFailureMemory, syncBrainToMirror } from './brain-mirror';
 import type { BrainMirrorOutcome } from '@kai/contracts';
 import { modelBelongsToOtherAgent } from '@kai/contracts';
 import { composeRunLesson, type RunLessonInput } from './run-learning';
@@ -4435,6 +4435,7 @@ export function cancelConversationRun(context: IpcContext, conversationId: strin
  * which is what makes it cover agents that call brain_learn over their own MCP connection as well as KAI's own runs.
  */
 let mirrorRefusals: FileRefusalMemory | null = null;
+let mirrorFailures: MirrorFailureMemory | null = null;
 
 export async function mirrorBrainNow(context: IpcContext, dryRun: boolean): Promise<BrainMirrorOutcome> {
   const settings = await context.settings.load();
@@ -4450,10 +4451,14 @@ export async function mirrorBrainNow(context: IpcContext, dryRun: boolean): Prom
     // Entries the mirror has already refused are remembered across passes and restarts, and asked about again only
     // if their text changes. Before this, the same few were re-sent and re-refused every fifteen minutes for ever.
     refusals: (mirrorRefusals ??= new FileRefusalMemory(path.join(context.paths.root, 'brain-mirror-refused.json'))),
+    failures: (mirrorFailures ??= new MirrorFailureMemory()),
     // A refused entry is not a failure, so it stays out of the outcome — but silence about it means the same entry
     // comes back on every reconcile forever and nobody can see which one or why. The log is where it goes.
     onRejected: (entry, reason) => {
       context.logger.warn('internal', `The brain mirror refused "${entry.title}" (${entry.type}): ${reason}`);
+    },
+    onFailed: (entry, reason) => {
+      context.logger.warn('internal', `The brain mirror could not file "${entry.title}" (${entry.type}): ${reason}`);
     },
   });
   return outcome;

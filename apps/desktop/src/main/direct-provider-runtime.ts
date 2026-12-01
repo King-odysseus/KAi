@@ -2,8 +2,8 @@ import { isLeadRun, toolsForLead, leadToolAllowed } from './lead-run-policy';
 import { LEAD_FINAL_ANSWER, LEAD_OWN_TOOL_ROUND_LIMIT, leadToolProgress, leadToolRoundLimit } from './lead-tool-progress';
 import { randomUUID } from 'node:crypto';
 import { trimAnthropicToolResults, trimChatToolResults, trimGeminiToolResults } from './context-trimming';
-import { withBrainTools, type BrainAccess } from './brain-tools';
-import { withHistoryTools, type HistoryAccess } from './history-tools';
+import { BRAIN_RECALL_TOOL, BRAIN_REMEMBER_TOOL, withBrainTools, type BrainAccess } from './brain-tools';
+import { READ_HISTORY_TOOL, withHistoryTools, type HistoryAccess } from './history-tools';
 import { compactThresholdFor, modelContextFor, directProviderPreset, helperLimitOf, isLocalProvider, LOCAL_PROVIDER_PLACEHOLDER_KEY, openPlanReminder, pickLocalModel, planIsUnfinished, modelHostOf, type ApiConnection, type ModelHost, type ProviderId } from '@kai/contracts';
 import { localServerHint, resolveApiConnection, withGatewayProfile } from './api-connection';
 import { resolveGatewayAddress } from './gateway-address';
@@ -1016,15 +1016,19 @@ export class DesktopDirectProviderRuntime {
     // Lead reads with the bounded project tools; external tools can expose writes beyond the project.
     if (request?.permissionRules?.some((rule) => rule.id === 'lead-read-only')) return undefined;
     const reachable = this.externalTools && isParallelCopy(projectRoot) ? withoutTerminalTools(this.externalTools) : this.externalTools;
-    // A local model is offered the outside (MCP) tools through tool_search, whatever their number. The brain and history
-    // tools are added after this, so they stay in view.
-    const base = smallModel ? deferExternalTools(reachable, true) : reachable;
     // A run reads its earlier turns when it needs them rather than being sent them all; a helper's own short-lived
     // conversation has none to read.
-    const outside = this.history && request && !request.conversationId.startsWith('sub_') ? withHistoryTools(base, request.conversationId, this.history) : base;
+    const outside = this.history && request && !request.conversationId.startsWith('sub_') ? withHistoryTools(reachable, request.conversationId, this.history) : reachable;
     // The project brain is offered to every run that can reach it, in a copy of the project as well: what a helper
     // learns belongs to the project, not to the copy.
-    return this.brain ? withBrainTools(outside, projectRoot, this.brain) : outside;
+    const all = this.brain ? withBrainTools(outside, projectRoot, this.brain) : outside;
+    // Large sets, and every set for a local model, go behind tool_search. This has to wrap last: loading a tool adds to
+    // the list handed out here, and a wrapper around it would hand the run a copy that never grows.
+    return deferExternalTools(all, {
+      force: smallModel,
+      keep: [READ_HISTORY_TOOL, BRAIN_RECALL_TOOL, BRAIN_REMEMBER_TOOL],
+      ...(request ? { task: request.prompt } : {}),
+    });
   }
 
   private brain: BrainAccess | undefined;
@@ -1364,7 +1368,7 @@ export class DesktopDirectProviderRuntime {
     const cancelledDuringToolRuntime = checkCancelledEarly();
     if (cancelledDuringToolRuntime) return cancelledDuringToolRuntime;
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit)));
+    const externalPort = this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
@@ -1657,7 +1661,7 @@ export class DesktopDirectProviderRuntime {
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit)));
+    const externalPort = this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
@@ -2073,7 +2077,7 @@ export class DesktopDirectProviderRuntime {
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit)));
+    const externalPort = this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
@@ -2363,7 +2367,7 @@ export class DesktopDirectProviderRuntime {
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = deferExternalTools(this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit)));
+    const externalPort = this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
