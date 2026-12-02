@@ -335,7 +335,7 @@ export class DesktopStudio {
       const reference = await this.ports.artifacts.readSpecText(projectId, STUDIO_STYLE_REFERENCE_NOTES_PATH);
       if (reference?.trim()) inputs['style reference (from the user\'s images; follow it)'] = reference;
     }
-    const context = await loadProjectContext(root, undefined, GENERATE_CONTEXT_CHARS).catch(() => null);
+    const context = await loadProjectContext(root, undefined, GENERATE_CONTEXT_CHARS, false, Object.values(inputs).join('\n')).catch(() => null);
     const content = await this.ports.requester.structuredRequest(
       settings.promptGuide,
       NAMES,
@@ -360,7 +360,7 @@ export class DesktopStudio {
       this.ports.artifacts.readText(projectId, 'stack'),
     ]);
     if (!stories?.trim()) throw new Error('Write the stories first: the board is built from them.');
-    const context = await loadProjectContext(root, undefined, GENERATE_CONTEXT_CHARS).catch(() => null);
+    const context = await loadProjectContext(root, undefined, GENERATE_CONTEXT_CHARS, false, `${brief ?? ''}\n${stories}\n${stack ?? ''}`).catch(() => null);
     // A model that will not return the card JSON must not leave the project with no board: the stories already say
     // what the cards are, so fall back to reading them directly.
     const draft = await this.ports.requester.structuredRequest(
@@ -407,7 +407,7 @@ export class DesktopStudio {
       this.ports.board.read(projectId),
     ]);
     if (board.cards.length === 0) throw new Error('This project has no board to arrange yet.');
-    const context = await loadProjectContext(root, undefined, GENERATE_CONTEXT_CHARS).catch(() => null);
+    const context = await loadProjectContext(root, undefined, GENERATE_CONTEXT_CHARS, false, `${brief ?? ''}\n${stack ?? ''}\n${board.cards.map((card) => card.title).join(' ')}`).catch(() => null);
     const plan = await this.ports.requester.structuredRequest(
       settings.promptGuide,
       NAMES,
@@ -488,7 +488,7 @@ export class DesktopStudio {
     const stillMissing = remaining.filter((card) => !namedRoutes.some((item) => item.cardId === card.id));
     if (stillMissing.length === 0) return { suggestions: [...suggestions, ...namedRoutes], unresolved: [] };
     const settings = withStudioHelper(await this.ports.settings());
-    const context = await loadProjectContext(root, undefined, GENERATE_CONTEXT_CHARS).catch(() => null);
+    const context = await loadProjectContext(root, undefined, GENERATE_CONTEXT_CHARS, false, stillMissing.map((card) => card.title).join(' ')).catch(() => null);
     const sourceRoutes = routesInSource(context ?? '');
     const sourceMatches = stillMissing.flatMap((card) => {
       const title = normalizeRouteKey(card.title);
@@ -864,7 +864,7 @@ export class DesktopStudio {
       this.ports.projectRoot(projectId), this.ports.artifacts.readText(projectId, 'pages'),
       this.ports.board.read(projectId), this.ports.board.design(projectId),
     ]);
-    const context = await loadProjectContext(root, undefined, 10_000).catch(() => null);
+    const context = await loadProjectContext(root, undefined, 10_000, false, message).catch(() => null);
     const pageCards = board.cards.filter((card) => card.kind === 'page');
     const screens = design.components.filter((item) => item.screen);
     const scope = pageName ? findScreen(pageCards, (card) => card.title, pageName) : undefined;
@@ -908,7 +908,7 @@ export class DesktopStudio {
       const [pages, board, context, brief, stack, architecture, decisions] = await Promise.all([
         this.ports.artifacts.readText(projectId, 'pages'),
         this.ports.board.read(projectId),
-        loadProjectContext(root, undefined, 8_000).catch(() => null),
+        loadProjectContext(root, undefined, 8_000, false, message).catch(() => null),
         this.ports.artifacts.readText(projectId, 'brief'),
         this.ports.artifacts.readText(projectId, 'stack'),
         this.ports.artifacts.readText(projectId, 'architecture'),

@@ -24,7 +24,8 @@ import {
 } from '@kai/contracts';
 import { BRIEF_MARK } from './build-helper';
 import type { ModelChoice, ProjectFeaturesInput } from '@kai/contracts';
-import { briefMarkdown, parsePlannerReply, plannerPrompt, type PlannerReply, type PlannerStage } from './build-planner';
+import { briefMarkdown, parsePlannerReply, plannerPrompt, reviseTasksPrompt, type PlannerReply, type PlannerStage } from './build-planner';
+import { checkTaskList } from './task-list-check';
 import { explainPrompt, featurePrompt, leadPrompt, parseFeatureReply, parseLeadReply } from './feature-planner';
 import { replaceFile } from './replace-file';
 import type { DesktopTaskQueue } from './task-queue';
@@ -288,6 +289,22 @@ export class DesktopBuildWithMe {
         if (!current()) return;
         // One chance to put the reply right, with what was wrong with it.
         reply = parsePlannerReply(await ask(`${prompt.slice(0, 14_000)}\n\nYour last reply could not be used (${messageOf(error).slice(0, 300)}). Do not read anything more. Reply again with only the JSON object.\nLast reply:\n${first.slice(0, 3_000)}`, 1), stage);
+      }
+      if (stage === 'tasks' && current()) {
+        let concerns = checkTaskList(reply.tasks);
+        if (concerns.length) {
+          try {
+            const revised = parsePlannerReply(await ask(reviseTasksPrompt(first, concerns), 1), 'tasks');
+            reply = revised;
+            concerns = checkTaskList(reply.tasks);
+          } catch {
+            // A failed revision never makes the original task list unusable.
+          }
+          if (concerns.length) {
+            const titles = [...new Set(concerns.map(({ title }) => `“${title}”`))].slice(0, 4);
+            reply.say = [reply.say, `These tasks may still be too large or unchecked: ${titles.join(', ')}. You can edit them before approving.`].filter(Boolean).join(' ');
+          }
+        }
       }
       let tasks = stage === 'tasks' ? await this.markWeakChecks(session.projectId, reply.tasks) : [];
       const weak = tasks.filter((task) => task.weakCheck);

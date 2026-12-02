@@ -35,6 +35,7 @@ import { loadLearningStudioContext } from './learning-studio-context';
 import { modelFetch } from './model-transport';
 import type { ModelWaitStatus } from './model-transport';
 import { resolveGatewayAddress } from './gateway-address';
+import { rankProjectContextFiles } from './context-relevance';
 
 interface SettingsPort {
   load(): Promise<AppSettings>;
@@ -1102,14 +1103,14 @@ async function loadStudioPlanContext(projectRoot: string): Promise<string | null
   return 'Project plan written in the KAI Project Studio (.kai/spec; treat it as the project own decisions and conventions):' + NEWLINE + found.join(NEWLINE + NEWLINE);
 }
 
-export async function loadProjectContext(projectRoot: string, activeFilePath?: string, maxCharacters = MAX_PROJECT_CONTEXT_CHARS, includeStudioPlan = false): Promise<string | null> {
+export async function loadProjectContext(projectRoot: string, activeFilePath?: string, maxCharacters = MAX_PROJECT_CONTEXT_CHARS, includeStudioPlan = false, focus?: string): Promise<string | null> {
   const files = await listProjectFiles(projectRoot);
   if (files.length === 0) return null;
   const studioPlan = includeStudioPlan ? await loadStudioPlanContext(projectRoot) : null;
 
   const projectBrief = await buildProjectBrief(projectRoot, files);
   const active = activeFilePath ? normaliseProjectPath(activeFilePath) : '';
-  const selected = selectProjectContextFiles(files, active);
+  const selected = selectProjectContextFiles(files, active, focus);
   const snapshots = await Promise.all(selected.map(async (filePath) => {
     const content = await readProjectSnapshotFile(projectRoot, filePath);
     return content === null ? null : `File: ${filePath}\n${content.split('\n').map((line, index) => `${index + 1}: ${line}`).join('\n')}`;
@@ -1226,7 +1227,7 @@ async function listProjectFiles(projectRoot: string): Promise<string[]> {
   return files;
 }
 
-function selectProjectContextFiles(files: readonly string[], activeFilePath = ''): string[] {
+function selectProjectContextFiles(files: readonly string[], activeFilePath = '', focus?: string): string[] {
   const preferredNames = [
     'package.json',
     'pyproject.toml',
@@ -1251,7 +1252,8 @@ function selectProjectContextFiles(files: readonly string[], activeFilePath = ''
   if (!activeFilePath) {
     const tests = files.filter((filePath) => /(?:^|\/)(?:__tests__|tests?|specs?)\//i.test(filePath) || /\.(?:test|spec)\.[^.]+$/i.test(filePath));
     const manifests = files.filter((filePath) => /^(?:package\.json|pyproject\.toml|Cargo\.toml|go\.mod|composer\.json|requirements\.txt|Dockerfile|Makefile)$/i.test(filePath));
-    return [...new Set([...preferred, ...entryPoints, ...architecture, ...tests, ...manifests, ...files])].slice(0, 24);
+    const focused = focus ? rankProjectContextFiles(focus, files, 6) : [];
+    return [...new Set([...preferred, ...focused, ...entryPoints, ...architecture, ...tests, ...manifests, ...files])].slice(0, 24);
   }
   return [...new Set([...preferred, ...relatedTests, ...nearby, ...entryPoints, ...architecture])]
     .filter((filePath) => filePath !== activeFilePath)

@@ -121,7 +121,7 @@ export class DesktopPromptGuide {
       this.ports.projectRoot(input.projectId),
     ]);
     const promptGuide = localFirstHelperConnection(settings, 'studio');
-    const context = await loadProjectContext(root, undefined, GUIDE_CONTEXT_CHARS).catch(() => null);
+    const context = await loadProjectContext(root, undefined, GUIDE_CONTEXT_CHARS, false, JSON.stringify(input)).catch(() => null);
     const prompt = buildPromptGuidePrompt(input, team, context);
     const result = await this.ports.requester.structuredRequest(
       promptGuide,

@@ -34,8 +34,14 @@ export interface Excerpt {
 }
 
 /** The attached code as a section of the card, saying what it is and that it may be cut so the builder reads on if needed. */
-export function excerptSection(excerpts: readonly Excerpt[]): string {
+export function excerptSection(excerpts: readonly Excerpt[], options: { numbered?: boolean } = {}): string {
   if (excerpts.length === 0) return '';
-  const blocks = excerpts.map((item) => `--- ${item.path}${item.cut ? ' (the start of the file; read on if you need more)' : ''}\n${item.text}`);
-  return `Code this card names, read for you so you do not have to search for it:\n\n${blocks.join('\n\n')}`;
+  const blocks = excerpts.map((item) => {
+    const body = options.numbered ? item.text.split('\n').map((line, index) => `${index + 1}: ${line}`).join('\n') : item.text;
+    return `--- ${item.path}${item.cut ? ' (the start of the file; read on if you need more)' : ''}\n${body}`;
+  });
+  const intro = options.numbered
+    ? 'Code this card names, read for you so you do not have to search for it. This text is as of now; use read_file to see more or check the current file:'
+    : 'Code this card names, read for you so you do not have to search for it:';
+  return `${intro}\n\n${blocks.join('\n\n')}`;
 }

@@ -9,6 +9,8 @@ import { BRIEF_MARK, workerPrompt } from './build-helper';
 import { changesScreens } from './app-check';
 import { compareGates, failureNames, gateSummary, type GateRun } from './build-gates';
 import { changeConcerns, concernSummary } from './change-concerns';
+import type { Excerpt } from './crew-excerpts';
+import { taskSymbolNames } from './task-symbols';
 
 type Checkpoint = NonNullable<TaskQueueTask['checkpoint']>;
 
@@ -29,6 +31,10 @@ export interface TaskQueuePorts {
   auto: Pick<DesktopAutoSession, 'start' | 'status' | 'stop' | 'isRunning'>;
   /** A conversation for one try at a task. Its runs are build runs: they may never commit, push or deploy. */
   createConversation(projectId: string, title: string, queueId: string): Promise<{ id: string }>;
+  /** Reads the first lines of allowed files for an own-hardware API worker. */
+  excerpts?(projectId: string, files: readonly string[], role: RoleRun): Promise<Excerpt[]>;
+  /** Finds definitions for names in a task for an own-hardware API worker. */
+  symbols?(projectId: string, names: readonly string[], role: RoleRun): Promise<string>;
   /** Holds a task's conversation to the build rules, and says whether anyone is there to answer it. */
   guard?(conversationId: string, rules: { unattended: boolean; checkCommand: string; trying?: boolean; helped?: boolean }): void;
   /** Ends the run in a conversation, such as a review nobody is waiting for any more. */
@@ -560,7 +566,16 @@ export class DesktopTaskQueue {
         applyPace();
 
         const head = await this.ports.head?.(queue.projectId) ?? null;
-        const result = await this.attempt(queue, task(), worker, `${workerPrompt(task())}${advice}`.slice(0, 20_000), ownerWindowId, run, change);
+        const currentTask = task();
+        const role: RoleRun = worker ?? { agent: queue.settings.agent, execution: queue.settings.execution, route: queue.settings.route, ...(queue.settings.model ? { model: queue.settings.model } : {}), ...(queue.settings.apiConnection ? { apiConnection: queue.settings.apiConnection } : {}) };
+        const excerpts = attempt === 0 && !worker && currentTask.allowedFiles.length && this.ports.excerpts
+          ? await this.ports.excerpts(queue.projectId, currentTask.allowedFiles, role).catch(() => [])
+          : [];
+        const names = taskSymbolNames(currentTask.title, currentTask.instructions);
+        const symbols = attempt === 0 && !worker && names.length && this.ports.symbols
+          ? await this.ports.symbols(queue.projectId, names, role).catch(() => '')
+          : '';
+        const result = await this.attempt(queue, currentTask, worker, workerPrompt(currentTask, excerpts, advice, 20_000, symbols), ownerWindowId, run, change);
         // Once the try is over, anything typed into its conversation has someone there to answer for it.
         if (task().conversationId) this.ports.guard?.(task().conversationId!, { unattended: false, checkCommand: task().checkCommand });
         if (!result || run.stopped) {

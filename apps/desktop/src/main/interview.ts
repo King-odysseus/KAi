@@ -524,7 +524,7 @@ export class DesktopInterview {
       this.ports.settings().then(withStudioHelper),
       this.ports.projectRoot(state.projectId, state.linkedProjectId),
     ]);
-    const context = await loadProjectContext(root, undefined, INTERVIEW_CONTEXT_CHARS).catch(() => null);
+    const context = await loadProjectContext(root, undefined, INTERVIEW_CONTEXT_CHARS, false, `${state.goal}\n${state.assumptions.join(' ')}`).catch(() => null);
     const styleReference = (await this.ports.spec.read?.(root, STUDIO_STYLE_REFERENCE_NOTES_PATH).catch(() => null)) ?? null;
     const history = await this.ports.store.list();
     const stackRecommendation = stackRecommendationFromHistory(history.filter((item) => item.projectId !== state.projectId));

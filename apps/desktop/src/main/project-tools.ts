@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
 import { diffHunks, planItemStateSchema, type AutonomyMode, type PermissionKey, type PermissionRule } from '@kai/contracts';
@@ -19,7 +20,9 @@ import { findDefinitions, findUsages } from './code-symbols';
 import { hidesFailure } from './check-progress';
 import { buildGuard } from './build-guard';
 import { pushBlockEnv } from './build-safety';
-import { argumentHint, ESCAPE_REPAIRS, MAX_COMMAND_TIMEOUT_MS, repairToolArguments } from './tool-call-repair';
+import { argumentHint, MAX_COMMAND_TIMEOUT_MS, repairToolArguments } from './tool-call-repair';
+import { matchEdit } from './edit-match';
+import { planStateWord } from './plan-state';
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_READ_LINES = 400;
@@ -188,15 +191,6 @@ const updatePlanInputSchema = z
   .strict();
 
 /** The other words models use for the three plan states, so a plan is not refused and sent again over one of them. */
-function planStateWord(value: unknown): unknown {
-  if (typeof value !== 'string') return value;
-  const word = value.trim().toLowerCase().replace(/[ _]+/g, '-');
-  if (['in-progress', 'inprogress', 'doing', 'current', 'started'].includes(word)) return 'active';
-  if (['completed', 'complete', 'finished'].includes(word)) return 'done';
-  if (['todo', 'to-do', 'not-started'].includes(word)) return 'pending';
-  return word;
-}
-
 const diagnosticsInputSchema = z.object({ path: z.string().trim().min(1).max(1_024).optional() }).strict();
 
 const runCommandInputSchema = z
@@ -616,6 +610,7 @@ export class DesktopProjectToolRuntime {
   /** The conversation this run belongs to: the plan it keeps is that conversation's own, never the project's. */
   conversationId: string | undefined;
   private readonly largeWriteCounts = new Map<string, number>();
+  private readonly failedEdits = new Map<string, { hash: string; oldText: string }>();
 
   constructor(
     private readonly root: string,
@@ -1000,10 +995,10 @@ export class DesktopProjectToolRuntime {
     // Matched with one kind of line ending. A model writes plain new lines, so in a file with Windows endings no
     // text of more than one line was ever found. The file is written back with the endings it had.
     const content = withPlainNewlines(opened.content);
-    const { oldText, newText, repaired } = matchEdit(content, withPlainNewlines(input.old_text), withPlainNewlines(input.new_text));
+    const { oldText, newText, repaired, spacingAdjusted } = matchEdit(content, withPlainNewlines(input.old_text), withPlainNewlines(input.new_text));
     if (oldText === newText) throw new Error(SAME_TEXT);
     const occurrences = countOccurrences(content, oldText);
-    if (occurrences === 0) throw new Error(`The exact old_text was not found in ${input.path}.${this.editHint(() => closestRegion(content, oldText))}`);
+    if (occurrences === 0) throw this.failedEditError(input.path, content, input.old_text, `The exact old_text was not found in ${input.path}.${this.editHint(() => closestRegion(content, oldText))}`);
     if (!input.replace_all && occurrences !== 1) {
       throw new Error(`The exact old_text occurs ${occurrences} times in ${input.path}; make it unique or set replace_all.${this.editHint(() => matchLines(content, oldText))}`);
     }
@@ -1012,7 +1007,7 @@ export class DesktopProjectToolRuntime {
       : content.replace(oldText, () => newText);
     await writeProjectFile(root, input.path, next, { expectedHash: opened.hash, eol: opened.eol, bom: opened.bom });
     const syntaxNotice = this.outputLimit ? await parseNotice(opened.content, next, input.path) : undefined;
-    const notice = [repaired ? REPAIRED_EDIT : '', syntaxNotice ?? ''].filter(Boolean).join(' ');
+    const notice = [repaired ? REPAIRED_EDIT : '', spacingAdjusted ? 'Matched old_text ignoring spacing differences. Check the changed lines.' : '', syntaxNotice ?? ''].filter(Boolean).join(' ');
     return {
       ok: true,
       output: {
@@ -1028,6 +1023,19 @@ export class DesktopProjectToolRuntime {
         diff: unifiedDiff(normalizeRelative(input.path), content, next),
       },
     };
+  }
+
+  private failedEditError(filePath: string, content: string, oldText: string, original: string): Error {
+    const hash = createHash('sha256').update(content).digest('hex');
+    const previous = this.failedEdits.get(filePath);
+    if (previous?.hash === hash && previous.oldText === oldText) {
+      const region = closestRegion(content, oldText);
+      return new Error(`You already sent exactly this text and it was not found; the file has not changed; do not send it again; call read_file for the lines named (${region}) and copy the lines exactly.`);
+    }
+    this.failedEdits.delete(filePath);
+    this.failedEdits.set(filePath, { hash, oldText });
+    if (this.failedEdits.size > 50) this.failedEdits.delete(this.failedEdits.keys().next().value!);
+    return new Error(original);
   }
 
   private async createFile(input: z.infer<typeof createFileInputSchema>): Promise<ProjectToolExecution> {
@@ -1087,12 +1095,14 @@ export class DesktopProjectToolRuntime {
     let content = withPlainNewlines(opened.content);
     let replacements = 0;
     let repairedEdits = 0;
+    let spacingAdjustedEdits = 0;
     for (const [index, edit] of input.edits.entries()) {
-      const { oldText, newText, repaired } = matchEdit(content, withPlainNewlines(edit.old_text), withPlainNewlines(edit.new_text));
+      const { oldText, newText, repaired, spacingAdjusted } = matchEdit(content, withPlainNewlines(edit.old_text), withPlainNewlines(edit.new_text));
       if (repaired) repairedEdits += 1;
+      if (spacingAdjusted) spacingAdjustedEdits += 1;
       if (oldText === newText) throw new Error(`Edit ${index + 1}: ${SAME_TEXT} No edits were applied.`);
       const occurrences = countOccurrences(content, oldText);
-      if (occurrences === 0) throw new Error(`Edit ${index + 1}: the exact old_text was not found in ${input.path}. No edits were applied.${this.editHint(() => closestRegion(content, oldText))}`);
+      if (occurrences === 0) throw this.failedEditError(input.path, content, edit.old_text, `Edit ${index + 1}: the exact old_text was not found in ${input.path}. No edits were applied.${this.editHint(() => closestRegion(content, oldText))}`);
       if (!edit.replace_all && occurrences !== 1) {
         throw new Error(`Edit ${index + 1}: old_text occurs ${occurrences} times in ${input.path}; make it unique or set replace_all. No edits were applied.${this.editHint(() => matchLines(content, oldText))}`);
       }
@@ -1101,7 +1111,7 @@ export class DesktopProjectToolRuntime {
     }
     await writeProjectFile(root, input.path, content, { expectedHash: opened.hash, eol: opened.eol, bom: opened.bom });
     const syntaxNotice = this.outputLimit ? await parseNotice(opened.content, content, input.path) : undefined;
-    const notice = [repairedEdits ? REPAIRED_EDIT : '', syntaxNotice ?? ''].filter(Boolean).join(' ');
+    const notice = [repairedEdits ? REPAIRED_EDIT : '', spacingAdjustedEdits ? 'Matched old_text ignoring spacing differences. Check the changed lines.' : '', syntaxNotice ?? ''].filter(Boolean).join(' ');
     return {
       ok: true,
       output: { path: normalizeRelative(input.path), edits: input.edits.length, replacements, ...(notice ? { kaiNotice: notice } : {}) },
@@ -1519,20 +1529,6 @@ export function backgroundServerOptions(
 const WINDOWS_COMMAND_FAILURE = /FINDSTR:|\btype: [^\n]+: not found|\b(?:findstr|dir|copy|del): [^\n]*(?:command not found|No such file or directory)|is not recognized as an internal or external command/i;
 const SAME_TEXT = 'old_text and new_text are identical, so nothing would change. Read the lines again and write what should be different.';
 const REPAIRED_EDIT = 'The text you sent had extra backslashes, so it was matched and written without them. Check the changed lines.';
-
-/**
- * The text an edit really means. When `old_text` is in the file it is used as sent. Otherwise the same escaping mistake
- * is taken out of both texts, and used only if that points at exactly one place.
- */
-function matchEdit(content: string, oldText: string, newText: string): { oldText: string; newText: string; repaired: boolean } {
-  if (!content.includes(oldText)) {
-    for (const repair of ESCAPE_REPAIRS) {
-      const candidate = repair(oldText);
-      if (candidate !== oldText && countOccurrences(content, candidate) === 1) return { oldText: candidate, newText: repair(newText), repaired: true };
-    }
-  }
-  return { oldText, newText, repaired: false };
-}
 
 /** What a model needs to know about the shell its commands run in. Nothing on systems where the usual shell is used. */
 export function shellNote(platform: NodeJS.Platform = process.platform): string {

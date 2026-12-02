@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_AWAY_POLICY, MAX_SUB_AGENTS_TOTAL, buildRoadmap, isOwnNetworkApi, phaseKey, roleAccess } from '@kai/contracts';
 import type { CrewAsk, CrewAwayPolicy, CrewChatEntry, CrewConfig, CrewFeedEntry, CrewReview, CrewRole, CrewRun, CrewTask } from '@kai/contracts';
+import { readReplyObjects } from './reply-json';
 
 /**
  * The rules of a Crew run, kept apart from anything that starts an agent so they can be tested without one. Every
@@ -1094,10 +1095,9 @@ ${output.slice(-3_000)}`,
  * a missing field) reads as "no verdict" and the caller asks again, because guessing would accept unchecked work.
  */
 export function parseReview(text: string): { verdict: CrewReview['verdict']; feedback: string; notes: string[] } | null {
-  const candidates = jsonObjects(text).filter((candidate) => candidate.includes('"verdict"'));
-  for (const candidate of candidates.reverse()) {
-    try {
-      const value = JSON.parse(candidate) as { verdict?: unknown; feedback?: unknown; notes?: unknown };
+  for (const candidate of readReplyObjects(text).reverse()) {
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue;
+      const value = candidate as { verdict?: unknown; feedback?: unknown; notes?: unknown };
       const verdict = value.verdict === 'accept' || value.verdict === 'sendBack' || value.verdict === 'needsYou' ? value.verdict : null;
       if (!verdict) continue;
       const feedback = typeof value.feedback === 'string' ? value.feedback : '';
@@ -1108,9 +1108,6 @@ export function parseReview(text: string): { verdict: CrewReview['verdict']; fee
         ? value.notes.filter((note): note is string => typeof note === 'string' && note.trim().length > 0).map((note) => note.trim().slice(0, 300)).slice(0, 6)
         : [];
       return { verdict, feedback, notes };
-    } catch {
-      continue;
-    }
   }
   return null;
 }

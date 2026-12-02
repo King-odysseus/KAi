@@ -1,6 +1,7 @@
 import type { AgentRunRequest, AgentRunResult, RoleRun, TaskReview } from '@kai/contracts';
 import { parseRescue, rescuePrompt } from './build-rescue';
 import { parseReview, reviewPrompt, reviewRoom, sizedReviewer, type TaskEvidence } from './build-review';
+import { excerptSection, type Excerpt } from './crew-excerpts';
 import type { TaskQueuePorts, TaskWork } from './task-queue';
 
 /** Stands between a task's own words and the agreed brief that is attached to them. */
@@ -15,17 +16,33 @@ function background(brief: string): string {
  * What the Worker is told for one task of a build. A smaller model acts on whatever it reads, so the brief is cut to
  * background, the task comes after it, and the files it may change are said before it tries any other.
  */
-export function workerPrompt(task: { title: string; instructions: string; allowedFiles: readonly string[] }): string {
+export function workerPrompt(task: { title: string; instructions: string; allowedFiles: readonly string[] }, excerpts: readonly Excerpt[] = [], suffix = '', limit = 20_000, symbols = ''): string {
   const [own = '', brief] = task.instructions.split(BRIEF_MARK);
-  if (brief === undefined) return task.instructions;
-  return [
+  const parts = brief === undefined ? [task.instructions] : [
     'Background only, so you know what the whole change is for. Other tasks build the other parts: do not build them.',
     background(brief),
     `YOUR TASK, and the only thing to do now: ${task.title}`,
     own,
-    task.allowedFiles.length ? `You may change only these files: ${task.allowedFiles.join(', ')}. Every other file belongs to another task, and KAI stops a change to it.` : '',
-    'A plan, if you keep one, covers this task only. Mark a step done only after you have made that change.',
-  ].filter(Boolean).join('\n\n');
+  ];
+  const beforeFiles = parts.filter(Boolean).join('\n\n');
+  // A task with no brief and nothing attached is sent as it was written, plus only the advice.
+  const tail = brief === undefined && !excerpts.length ? suffix : [task.allowedFiles.length ? `You may change only these files: ${task.allowedFiles.join(', ')}. Every other file belongs to another task, and KAI stops a change to it.` : '', 'A plan, if you keep one, covers this task only. Mark a step done only after you have made that change.', suffix].filter(Boolean).join('\n\n');
+  const fixed = [beforeFiles, tail].filter(Boolean).join('\n\n');
+  if (!excerpts.length && !symbols) return fixed.slice(0, limit);
+  const available = Math.max(0, limit - fixed.length - 8);
+  if (!excerpts.length) return [beforeFiles, symbols.slice(0, available), tail].filter(Boolean).join('\n\n').slice(0, limit);
+  // Each part keeps a share: the symbols shrink first, but the excerpts never take every character.
+  const symbolMin = Math.min(symbols.length, Math.floor(available * 0.25));
+  const fullSection = excerptSection(excerpts, { numbered: true });
+  const room = Math.min(fullSection.length, Math.max(0, available - symbolMin));
+  const symbolSection = symbols.slice(0, Math.max(0, available - room));
+  let section = fullSection;
+  if (section.length > room) {
+    const bodyRoom = Math.max(0, room - section.slice(0, section.indexOf('\n\n') + 2).length);
+    section = excerptSection(excerpts.map((item) => ({ ...item, text: item.text.slice(0, bodyRoom), cut: true })), { numbered: true });
+    if (section.length > room) section = section.slice(0, room);
+  }
+  return [beforeFiles, section, symbolSection, tail].filter(Boolean).join('\n\n').slice(0, limit);
 }
 
 /** How many rounds of reading an adviser gets before it must answer. A reviewer has the change in front of it. */

@@ -12,6 +12,7 @@ import {
   type BoardCard,
 } from '@kai/contracts';
 import { writePlan } from './plan-store';
+import { planStateWord } from './plan-state';
 import type { StudioArtifacts } from './artifacts';
 import type { StudioBoardStore } from './board';
 import type { SecurityFindingsStore } from './security-findings-store';
@@ -80,14 +81,14 @@ export function createKaiProjectTools(ports: KaiProjectPorts): KaiProjectTool[] 
           .array(
             z.object({
               text: z.string().min(1).max(300).describe('One step, short enough to read at a glance.'),
-              state: planItemStateSchema.describe('How far this step has got.'),
+              state: z.preprocess(planStateWord, planItemStateSchema).describe('How far this step has got.'),
             }),
           )
           .max(50)
           .describe('The whole plan, in order. Replace the list rather than appending to it.'),
       },
       run: async (input) => {
-        const items = z.array(z.object({ text: z.string().min(1).max(300), state: planItemStateSchema })).max(50).parse(input.items);
+        const items = z.array(z.object({ text: z.string().min(1).max(300), state: z.preprocess(planStateWord, planItemStateSchema) })).max(50).parse(input.items);
         // A CLI agent reaches this server through a config that cannot say which tab it serves, so the briefing hands it
         // the id. Without one there is no task to attach a plan to, and saying so beats writing a plan nobody reads.
         const conversationId = typeof input.conversationId === 'string' ? input.conversationId : undefined;

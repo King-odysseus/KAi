@@ -95,8 +95,8 @@ describe('a Planner that remembers the project', () => {
   });
 
   it('asks once more when a check could pass with no work done, and keeps the better list', async () => {
-    const weak = wrap({ say: 'One.', tasks: [{ title: 'Add it', instructions: 'i', files: ['src/a.js'], check: 'node --test test/old.test.js' }] });
-    const better = wrap({ say: 'One.', tasks: [{ title: 'Add it', instructions: 'i', files: ['src/a.js', 'test/new.test.js'], check: 'node --test test/new.test.js' }] });
+    const weak = wrap({ say: 'One.', tasks: [{ title: 'Add it', instructions: 'Add the new page and its test as described in the brief.', files: ['src/a.js'], check: 'node --test test/old.test.js' }] });
+    const better = wrap({ say: 'One.', tasks: [{ title: 'Add it', instructions: 'Add the new page and its test as described in the brief.', files: ['src/a.js', 'test/new.test.js'], check: 'node --test test/new.test.js' }] });
     const { service, project, asked, until } = await setup([wrap({ say: 'ok', questions: [], brief }), weak, better]);
     await fs.mkdir(path.join(project, 'test'), { recursive: true });
     await fs.writeFile(path.join(project, 'test', 'old.test.js'), '');
@@ -110,7 +110,7 @@ describe('a Planner that remembers the project', () => {
   });
 
   it('keeps the first list when the second cannot be used', async () => {
-    const weak = wrap({ say: 'One.', tasks: [{ title: 'Add it', instructions: 'i', files: [], check: 'node --test test/old.test.js' }] });
+    const weak = wrap({ say: 'One.', tasks: [{ title: 'Add it', instructions: 'Add the new page and its test as described in the brief.', files: [], check: 'node --test test/old.test.js' }] });
     const { service, project, until } = await setup([wrap({ say: 'ok', questions: [], brief }), weak, 'sorry']);
     await fs.mkdir(path.join(project, 'test'), { recursive: true });
     await fs.writeFile(path.join(project, 'test', 'old.test.js'), '');

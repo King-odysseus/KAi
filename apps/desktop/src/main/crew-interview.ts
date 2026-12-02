@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import { CREW_INTERVIEW_TOPICS, crewInterviewSchema, withStudioHelper, type AppSettings, type CrewInterview, type CrewInterviewInput, type CrewInterviewTopic } from '@kai/contracts';
 import type { StructuredRequester } from './prompt-guide';
 import { ReplyShapeError } from './learning-tutor';
+import { readReplyObjects } from './reply-json';
 
 const NAMES = { feature: 'the Crew', card: 'Crew' };
 /** Enough of a plan file to see its parts and rules, without sending a long document whole. */
@@ -103,11 +104,7 @@ export function buildCrewInterviewPrompt(input: { goal: string; digest: string; 
 
 /** Reads the model's reply into an interview: questions only for topics that matter, and the rest listed as left out. */
 export function parseCrewInterview(text: string): CrewInterview | null {
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  let value: unknown;
-  try { value = JSON.parse(text.slice(start, end + 1)); } catch { return null; }
+  const value = readReplyObjects(text).reverse().find((item) => item && typeof item === 'object' && !Array.isArray(item) && ('questions' in item || 'topics' in item || 'phases' in item));
   if (!value || typeof value !== 'object') return null;
   const raw = value as { summary?: unknown; phases?: unknown; topics?: unknown; questions?: unknown };
   const topics = Array.isArray(raw.topics) ? raw.topics : [];

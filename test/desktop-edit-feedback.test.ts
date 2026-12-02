@@ -65,6 +65,29 @@ describe('local model edit feedback', () => {
     expect(failure(twice)).toContain('lines 1, 2');
   });
 
+  it('matches spacing differences, preserves replace_all, and refuses an identical resend', async () => {
+    const { root, tools } = project({ 'a.txt': 'value = 1;   \nvalue = 1;   \n' });
+    const spaced = await tools.execute('replace_in_file', { path: 'a.txt', old_text: 'value = 1;\n', new_text: 'value = 2;\n' });
+    expect(spaced.ok).toBe(false); // Two equivalent locations are ambiguous.
+    const all = await tools.execute('replace_in_file', { path: 'a.txt', old_text: 'value = 1;', new_text: 'value = 2;', replace_all: true });
+    expect(all.ok).toBe(true);
+    expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('value = 2;   \nvalue = 2;   \n');
+
+    await tools.execute('replace_in_file', { path: 'a.txt', old_text: 'missing line', new_text: 'x' });
+    const repeated = await tools.execute('replace_in_file', { path: 'a.txt', old_text: 'missing line', new_text: 'y' });
+    expect(failure(repeated)).toContain('You already sent exactly this text');
+    const changedText = await tools.execute('replace_in_file', { path: 'a.txt', old_text: 'other missing line', new_text: 'x' });
+    expect(failure(changedText)).not.toContain('You already sent exactly this text');
+  });
+
+  it('keeps real trailing spaces outside a spacing-adjusted replacement', async () => {
+    const { root, tools } = project({ 'a.txt': 'value = 1;   \n' });
+    const result = await tools.execute('replace_in_file', { path: 'a.txt', old_text: 'value = 1;\n', new_text: 'value = 2;' });
+    expect(result.ok).toBe(true);
+    expect(notice(result)).toContain('Matched old_text ignoring spacing differences');
+    expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('value = 2;   \n');
+  });
+
   it('adds nothing for a model that is not on the person’s own hardware', async () => {
     const { tools } = project({ 'a.js': 'const value = 2;\n' });
     tools.outputLimit = undefined;

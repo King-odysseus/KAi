@@ -68,6 +68,8 @@ import { runToolHooks, type ToolHookCall } from './automation';
 import { gitDiffAgainstHead, gitOverview } from './git-tools';
 import { projectFingerprint } from './project-fingerprint';
 import { EXCERPT_CHARS, type Excerpt } from './crew-excerpts';
+import { findDefinitions } from './code-symbols';
+import { renderTaskSymbols } from './task-symbols';
 import type { ArchitectReadiness, ArchitectSplit, ArchitectStatus, RoleTarget } from '@kai/contracts';
 import { NotificationCenter } from './notification-rules';
 import { DesktopServiceController } from './service-controller';
@@ -1809,6 +1811,57 @@ async function startApplication(): Promise<void> {
   taskQueue = new DesktopTaskQueue(path.join(paths.root, 'task-queues'), {
     auto,
     createConversation: (projectId, title, queueId) => createBlankConversation(projectId, title, { kind: 'build', queueId }),
+    excerpts: async (projectId, files, role) => {
+      const settingsNow = await settings.load();
+      if (role.execution !== 'api' || !role.apiConnection || modelHostOf(role.apiConnection, settingsNow) === 'cloud') return [];
+      const root = await projectFolder(projectId);
+      const found: Excerpt[] = [];
+      for (const relative of files.slice(0, 3)) {
+        if (/(^|\/)(?:\.git|node_modules|\.kai)(\/|$)|(^|\/)\.env(?:\.|$)|(?:secret|credential|private[-_.]?key)/i.test(relative)) continue;
+        try {
+          const target = await resolveInside(root, relative);
+          const info = await stat(target);
+          if (!info.isFile() || info.size > 256 * 1024) continue;
+          const ignored = await runGit(root, ['check-ignore', '--', relative]).then((output) => Boolean(output.trim())).catch(() => false);
+          if (ignored) continue;
+          const text = await readFile(target, 'utf8');
+          if (text.includes('\0')) continue;
+          found.push({ path: relative, text: text.slice(0, EXCERPT_CHARS), cut: text.length > EXCERPT_CHARS });
+        } catch {
+          // Missing, ignored and unsafe paths are simply not attached.
+        }
+      }
+      return found;
+    },
+    symbols: async (projectId, names, role) => {
+      const controller = new AbortController();
+      const found: Awaited<ReturnType<typeof findDefinitions>>[] = [];
+      let timeout: ReturnType<typeof setTimeout>;
+      const lookup = async (): Promise<string> => {
+        try {
+          const settingsNow = await settings.load();
+          if (role.execution !== 'api' || !role.apiConnection || modelHostOf(role.apiConnection, settingsNow) === 'cloud') return '';
+          const root = await projectFolder(projectId);
+          for (const name of names.slice(0, 8)) {
+            if (controller.signal.aborted) break;
+            const result = await Promise.race([
+              findDefinitions(root, name, { limit: 3, signal: controller.signal }).catch(() => null),
+              new Promise<null>((resolve) => controller.signal.addEventListener('abort', () => resolve(null), { once: true })),
+            ]);
+            if (result) found.push(result);
+          }
+        } catch {
+          // Symbol lookup is only extra context for the worker.
+        }
+        return renderTaskSymbols(found);
+      };
+      try {
+        return await Promise.race([
+          lookup(),
+          new Promise<string>((resolve) => { timeout = setTimeout(() => { controller.abort(); resolve(renderTaskSymbols(found)); }, 1_500); }),
+        ]);
+      } finally { clearTimeout(timeout!); }
+    },
     guard: (conversationId, rules) => buildGuard.set(conversationId, rules),
     stuck: (conversationId) => buildGuard.stuck(conversationId),
     cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId); },

@@ -1,6 +1,7 @@
 import { DEFAULT_AWAY_POLICY } from '@kai/contracts';
 import { isOwnNetworkApi, type CrewAwayPolicy, type CrewConfig, type CrewDesign, type CrewRun, type CrewTask } from '@kai/contracts';
 import { boardSummary, roleAccess } from './crew-engine';
+import { readReplyObjects } from './reply-json';
 
 /**
  * What the Lead and the reviewers are asked, and how their replies are read. Kept short on purpose: every agent gets
@@ -338,19 +339,14 @@ export function coveragePrompt(run: CrewRun): string {
 
 /** Reads the Lead's coverage check. An unreadable answer means nothing is known to be left, so the run can finish. */
 export function parseCoverage(text: string): { remaining: string[] } | null {
-  const candidates = [...text.matchAll(/\{[^{}]*"complete"[^{}]*\}|\{[^{}]*\[[^\]]*\][^{}]*"complete"[^{}]*\}|\{[^{}]*"complete"[^{}]*\[[^\]]*\][^{}]*\}/g)].map((match) => match[0]);
-  for (const candidate of candidates.reverse()) {
-    try {
-      const value = JSON.parse(candidate) as { complete?: unknown; remaining?: unknown };
+  for (const candidate of readReplyObjects(text).reverse()) {
+      const value = candidate as { complete?: unknown; remaining?: unknown };
       if (typeof value.complete !== 'boolean') continue;
       if (value.complete) return { remaining: [] };
       const remaining = Array.isArray(value.remaining)
         ? value.remaining.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map((item) => item.trim().slice(0, 300)).slice(0, 20)
         : [];
       return { remaining };
-    } catch {
-      continue;
-    }
   }
   return null;
 }
@@ -425,10 +421,8 @@ export function awayPrompt(run: CrewRun, task: CrewTask): string {
  * option that does not exist, or anything unreadable keeps the question waiting.
  */
 export function parseAwayChoice(text: string, count: number): { index: number; reason: string; check: string; instruction?: string } | { none: true; reason: string } | null {
-  const candidates = [...text.matchAll(/\{[^{}]*"choice"[^{}]*\}/g)].map((match) => match[0]);
-  for (const candidate of candidates.reverse()) {
-    try {
-      const value = JSON.parse(candidate) as { choice?: unknown; reason?: unknown; check?: unknown; instruction?: unknown };
+  for (const candidate of readReplyObjects(text).reverse()) {
+      const value = candidate as { choice?: unknown; reason?: unknown; check?: unknown; instruction?: unknown };
       const reason = typeof value.reason === 'string' ? value.reason.trim().slice(0, 300) : '';
       const check = typeof value.check === 'string' ? value.check.trim().slice(0, 800) : '';
       // "none" keeps the question for the person, with the Lead's reason so they can see why.
@@ -440,19 +434,14 @@ export function parseAwayChoice(text: string, count: number): { index: number; r
       }
       const number = typeof value.choice === 'number' ? value.choice : typeof value.choice === 'string' ? Number(value.choice) : NaN;
       if (Number.isInteger(number) && number >= 1 && number <= count) return { index: number - 1, reason, check };
-    } catch {
-      continue;
-    }
   }
   return null;
 }
 
 /** Reads the Lead's call on a stuck task. Anything else reads as no decision, so the user is asked. */
 export function parseStuckDecision(text: string): { decision: 'retry' | 'skip' | 'ask'; text: string; options?: string[]; lesson?: string } | null {
-  const candidates = [...text.matchAll(/\{[^{}]*"decision"[^{}]*\}/g)].map((match) => match[0]);
-  for (const candidate of candidates.reverse()) {
-    try {
-      const value = JSON.parse(candidate) as { decision?: unknown; guidance?: unknown; reason?: unknown; options?: unknown; lesson?: unknown };
+  for (const candidate of readReplyObjects(text).reverse()) {
+      const value = candidate as { decision?: unknown; guidance?: unknown; reason?: unknown; options?: unknown; lesson?: unknown };
       const options = Array.isArray(value.options) ? value.options.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map((item) => item.trim().slice(0, 400)).slice(0, 3) : [];
       const lesson = typeof value.lesson === 'string' ? value.lesson.trim().slice(0, 400) : '';
       const extras = { ...(options.length > 0 ? { options } : {}), ...(lesson ? { lesson } : {}) };
@@ -461,9 +450,6 @@ export function parseStuckDecision(text: string): { decision: 'retry' | 'skip' |
       // A retry with nothing new to say would only fail again, so it is not a usable decision.
       if (value.decision === 'retry' && !words.trim()) continue;
       return { decision: value.decision, text: words.trim(), ...extras };
-    } catch {
-      continue;
-    }
   }
   return null;
 }
@@ -473,11 +459,8 @@ export function parseStuckDecision(text: string): { decision: 'retry' | 'skip' |
  * ids are made safe and unique here so a model's repeated or odd ids cannot overwrite each other.
  */
 export function parsePlan(text: string): PlannedTask[] | null {
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  let value: unknown;
-  try { value = JSON.parse(text.slice(start, end + 1)); } catch { return null; }
+  const value = readReplyObjects(text).reverse().find((item) => Array.isArray((item as { tasks?: unknown } | null)?.tasks) && (item as { tasks: unknown[] }).tasks.length > 0);
+  if (!value) return null;
   const list = (value as { tasks?: unknown } | null)?.tasks;
   if (!Array.isArray(list) || list.length === 0) return null;
   const seen = new Set<string>();
@@ -521,21 +504,12 @@ export function parsePlanFull(text: string): { tasks: PlannedTask[]; approvals: 
   const tasks = parsePlan(text);
   if (!tasks) {
     // An empty list on purpose, with a reason, is the Lead saying there is nothing left to build; that is an answer, not a failure.
-    const open = text.indexOf('{');
-    const close = text.lastIndexOf('}');
-    if (open < 0 || close <= open) return null;
-    try {
-      const value = JSON.parse(text.slice(open, close + 1)) as { tasks?: unknown; note?: unknown };
-      if (Array.isArray(value.tasks) && value.tasks.length === 0) return { tasks: [], approvals: [], ...(typeof value.note === 'string' && value.note.trim() ? { note: value.note.trim().slice(0, 300) } : {}) };
-    } catch {
-      return null;
-    }
+    const value = readReplyObjects(text).reverse().find((item) => Array.isArray((item as { tasks?: unknown } | null)?.tasks) && (item as { tasks: unknown[] }).tasks.length === 0) as { tasks?: unknown; note?: unknown } | undefined;
+    if (value) return { tasks: [], approvals: [], ...(typeof value.note === 'string' && value.note.trim() ? { note: value.note.trim().slice(0, 300) } : {}) };
     return null;
   }
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  let list: unknown;
-  try { list = (JSON.parse(text.slice(start, end + 1)) as { approvals?: unknown }).approvals; } catch { list = []; }
+  const planValue = readReplyObjects(text).reverse().find((item) => Array.isArray((item as { tasks?: unknown } | null)?.tasks) && (item as { tasks: unknown[] }).tasks.length > 0) as { approvals?: unknown } | undefined;
+  const list: unknown = planValue?.approvals;
   const approvals: PlanApproval[] = [];
   if (Array.isArray(list)) {
     for (const raw of list) {
