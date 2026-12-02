@@ -3862,6 +3862,11 @@ async function executeToolCalls(
       }
       guard.allow(unagreed);
     }
+    // A Crew card's explicit file list is permission for ordinary edits to those files in every autonomy mode.
+    // High-risk build decisions and publish approvals keep their own person-facing stop.
+    if (request.crewRunId && guard?.changesAreInScope(name, argumentsValue) && policy.decision === 'ask' && !askFirst && build?.decision !== 'ask') {
+      policy = { decision: 'allow' };
+    }
     if (policy.decision === 'ask') {
       const approvalRequest: DirectApiApprovalRequest = {
         requestId: `approval_${randomUUID()}`,

@@ -1,20 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { ARCHITECT_STUCK_SENTINEL, DEFAULT_AWAY_POLICY, classifyWork, crewConfigSchema, crewRunSchema, isOwnNetworkApi, modelHostOf, phaseReportMarkdown } from '@kai/contracts';
-import type { AgentRunRequest, AgentRunResult, AppSettings, ConversationOrigin, CrewAwayPolicy, CrewRevertPreview, CrewConfig, CrewDesign, CrewRole, CrewRun, CrewTask, CrewTaskDiff } from '@kai/contracts';
+import { ARCHITECT_STUCK_SENTINEL, DEFAULT_AWAY_POLICY, classifyWork, crewConfigSchema, crewRunSchema, isOwnNetworkApi, modelHostOf, phaseReportMarkdown, taskScopeSchema } from '@kai/contracts';
+import type { AgentRunRequest, AgentRunResult, AppSettings, ConversationOrigin, CrewAwayPolicy, CrewRevertPreview, CrewConfig, CrewDesign, CrewRole, CrewRun, CrewTask, CrewTaskDiff, TaskScope } from '@kai/contracts';
+import type { DirectApiApprovalRequest } from './direct-provider-runtime';
 import {
   acceptPhase, addNotes, clearNotes, phaseToPauseAfter, setPauseAfter, openTasks, reopenOpenTasks, addChat, addCheckFix, addSpend, addTasks, continueToNextPhase, decideApproval, isBareContinue, mergeChat, phaseFromFollowUp, requestApprovals, resetForRevert, ruleBlock, isUsageLimit, setTaskCheckpoint, tasksToRebuild, teachBlockers, answerAsk, enforceLimits, failBuild, failBuildSmart, helperChoiceFor, isFinished, parseReview, pickTasks, reviewTask,
-  clearSettledAsk, escalatedRole, noteBuild, noteEscalation, shouldEscalate, reassignReadOnlyTasks, resolveStuck, roleAccess, settle, startFollowUp, stuckTask, startTask, uniqueTaskIds, submitTask, subAgentsFor, taskBrief, unfinishedReason, guideCrewRun, offerOptions, awayEligible, applyAwayPick, applyTriage, repeatsFailure, setAway, parkAsk, parkableAsk, queueAsks, askTaskSpend, isConnectionDrop, recordAwayDecision,
+  clearSettledAsk, escalatedRole, noteBuild, noteEscalation, shouldEscalate, reassignReadOnlyTasks, resolveStuck, roleAccess, settle, startFollowUp, stuckTask, startTask, uniqueTaskIds, submitTask, subAgentsFor, taskBrief, unfinishedReason, guideCrewRun, offerOptions, awayEligible, applyAwayPick, applyTriage, repeatsFailure, setAway, parkAsk, parkableAsk, queueAsks, askTaskSpend, isConnectionDrop, recordAwayDecision, personContextLines, projectConventions,
 } from './crew-engine';
-import { askPrompt, awayPrompt, parseAwayChoice, coveragePrompt, parseCoverage, parsePlanFull, parseStuckDecision, planPrompt, retryPrompt, reviewPrompt, reviewRolePrompt, stuckPrompt } from './crew-prompts';
+import { askPrompt, awayPrompt, parseAwayChoice, coveragePrompt, parseCoverage, parsePlanFull, parseStuckDecision, planPrompt, retryPrompt, reviewPrompt, reviewRolePrompt, splitLocalTasksPrompt, stuckPrompt, type PlannedTask } from './crew-prompts';
 import { excerptSection, pathsMentioned, type Excerpt } from './crew-excerpts';
 import type { ParallelSession } from './parallel-session';
 import { implementerIsStuck, repeatsItself, stuckReason } from './architect-loop';
+import { readReplyObjects } from './reply-json';
 
 export interface CrewRunnerPorts {
   settings?(): Promise<AppSettings>;
   /** Opens a conversation for the crew's agents. `origin` marks it as the crew's, so the Workspace keeps it out of its tabs. */
   createConversation(projectId: string, title: string, origin?: ConversationOrigin): Promise<{ id: string }>;
-  runAgent(request: AgentRunRequest, ownerWindowId: number, options?: { cwd?: string }): Promise<AgentRunResult>;
+  runAgent(request: AgentRunRequest, ownerWindowId: number, options?: { cwd?: string; unattended?: boolean; crewApproval?: (approval: DirectApiApprovalRequest) => Promise<boolean | 'ask' | null>; crewApprovalResult?: (approval: DirectApiApprovalRequest, approved: boolean) => Promise<void>; crewChoice?: (approval: DirectApiApprovalRequest) => Promise<string | null | 'ask'> }): Promise<AgentRunResult>;
   cancelAgent(conversationId: string): boolean;
   runCheck(projectId: string, command: string, signal: AbortSignal, options?: { cwd?: string }): Promise<{ passed: boolean; output: string }>;
   suggestCheck?(projectId: string): Promise<string | null>;
@@ -26,6 +28,8 @@ export interface CrewRunnerPorts {
   notifyChanged(ownerWindowId: number, run: CrewRun): void;
   /** A few lines on how this developer usually builds things, for the goal. Optional: no conventions, no lines. */
   conventions?(projectId: string, goal: string): Promise<string>;
+  /** The project's spec and package dependencies, used to keep conflicting remembered UI-kit habits out of prompts. */
+  projectChoices?(projectId: string): Promise<string>;
   /** Paths with uncommitted changes, so a task's files can be told apart from what was already changed. */
   changedFiles?(projectId: string): Promise<string[]>;
   /** The start of each named file, read for a small local builder. A path that is missing, outside the project or not text is left out. */
@@ -74,6 +78,7 @@ export interface CrewStartInput {
   keepGoing?: boolean;
   /** From the start interview: write for a developer who is not very technical. */
   explainSimply?: boolean;
+  runOnItsOwn?: boolean;
 }
 
 /** The reviewer id the per-task project check is recorded under; it is not a role. */
@@ -115,11 +120,43 @@ const ASK_LABEL: Record<'plan' | 'review' | 'stuck' | 'coverage' | 'away', strin
 /** The most phases a crew moves through by itself in one run, so a plan that never runs out still stops. */
 const MAX_AUTO_PHASES = 12;
 
+/** Parses the card's explicit file list. Semicolons delimit paths, so spaces, parentheses and brackets remain intact. */
+export function scopeFromTask(task: Pick<CrewTask, 'description'>): TaskScope | undefined {
+  const match = /^\s*Change only:\s*(.+?)(?=\.\s|\r?$)/im.exec(task.description);
+  if (!match) return undefined;
+  const allowedFiles = match[1]!.split(';').map((path) => path.trim().replace(/\.$/, '').trim()).filter(Boolean);
+  if (!allowedFiles.length) return undefined;
+  const parsed = taskScopeSchema.safeParse({ allowedFiles, checkCommand: null });
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Replaces oversized plan cards in place and rewrites every reference to a replaced card. */
+export function applyLocalTaskSplits(tasks: readonly PlannedTask[], offenders: readonly PlannedTask[], splitTasks: readonly PlannedTask[]): PlannedTask[] {
+  const offenderIds = new Set(offenders.map((task) => task.id));
+  const unaffected = tasks.filter((task) => !offenderIds.has(task.id));
+  const replacements = uniqueTaskIds(unaffected, splitTasks.map((task) => {
+    const source = offenders.find((offender) => task.id.startsWith(`${offender.id}-part-`)) ?? (offenders.length === 1 ? offenders[0] : undefined);
+    return source ? { ...task, dependsOn: [...new Set([...source.dependsOn, ...task.dependsOn.filter((id) => id !== source.id)])] } : task;
+  }));
+  const bySource = new Map<string, PlannedTask[]>();
+  for (const offender of offenders) {
+    bySource.set(offender.id, replacements.filter((task) => task.id.startsWith(`${offender.id}-part-`) || (offenders.length === 1 && splitTasks.length > 0)));
+  }
+  const replacementIds = new Map<string, string[]>();
+  for (const [id, replacementsForSource] of bySource) replacementIds.set(id, replacementsForSource.map((task) => task.id));
+  const remap = (ids: readonly string[]) => ids.flatMap((id) => replacementIds.get(id) ?? [id]);
+  return tasks.flatMap((task) => {
+    if (!offenderIds.has(task.id)) return [{ ...task, dependsOn: remap(task.dependsOn) }];
+    return (bySource.get(task.id) ?? []).map((replacement) => ({ ...replacement, dependsOn: remap(replacement.dependsOn) }));
+  });
+}
+
 interface ActiveRun {
   ownerWindowId: number;
   conversationId: string;
   controller: AbortController;
   run: CrewRun;
+  runQuestionContinues: Map<string, number>;
   settings?: AppSettings;
   /** Whether the project's check already failed before the crew changed anything; then it cannot blame a task. */
   baselineFailing?: boolean;
@@ -141,6 +178,7 @@ interface ActiveRun {
  */
 export class DesktopCrewRunner {
   private readonly active = new Map<string, ActiveRun>();
+  private readonly runQuestionContinues = new Map<string, Map<string, number>>();
   /** Questions to the Lead being answered right now, by run, so one can be stopped on its own. */
   private readonly asking = new Map<string, { conversationId: string; cancelled: boolean }>();
   /** What a builder said about the task it just finished, for the Lead's review of it. */
@@ -167,6 +205,12 @@ export class DesktopCrewRunner {
     return this.ports.now?.() ?? new Date();
   }
 
+  private async conventionsFor(run: CrewRun, goal: string): Promise<string> {
+    const conventions = (await this.ports.conventions?.(run.projectId, goal).catch(() => '')) ?? '';
+    const choices = (await this.ports.projectChoices?.(run.projectId).catch(() => '')) ?? '';
+    return projectConventions(conventions, `${run.briefSnapshot ?? ''}\n${choices}`);
+  }
+
   async start(input: CrewStartInput, ownerWindowId: number): Promise<CrewRun> {
     const settings = await this.ports.settings?.();
     const at = this.now().toISOString();
@@ -183,10 +227,11 @@ export class DesktopCrewRunner {
     const others = (await this.ports.list(input.projectId).catch(() => [] as CrewRun[])).filter((other) => other.status !== 'completed' && other.status !== 'stopped');
     const base = crewRunSchema.parse({
       schemaVersion: 1, id: runId, projectId: input.projectId, goal: input.goal, briefSnapshot, status: 'planning', conversationId: conversation.id,
-      ...(input.keepGoing !== undefined ? { keepGoing: input.keepGoing } : {}), ...(input.explainSimply !== undefined ? { explainSimply: input.explainSimply } : {}),
+      ...(input.keepGoing !== undefined || input.runOnItsOwn ? { keepGoing: input.runOnItsOwn || input.keepGoing } : {}), ...(input.explainSimply !== undefined ? { explainSimply: input.explainSimply } : {}),
       config: input.config, tasks: [], feed: [], startedAt: at, updatedAt: at,
     });
-    let run = teachBlockers(base, learned);
+    let run = input.runOnItsOwn ? setAway(base, true, 0, at) : base;
+    run = teachBlockers(run, learned);
     if (early) run = this.info(run, `Checked the project's commit rules before starting: ${early.note}`);
     if (others.length > 0) run = this.info(run, `${others.length === 1 ? 'Another crew on this project is' : `${others.length} other crews on this project are`} not finished. Two crews changing the same files can undo each other, so finish or stop one first.`);
     const active = this.attach(run, ownerWindowId, conversation.id, settings);
@@ -417,7 +462,7 @@ export class DesktopCrewRunner {
     const lead = run.config.roles.find((role) => role.kind === 'lead');
     if (!lead) throw new Error('This crew has no Lead to ask.');
     const active = await this.localActive(run, ownerWindowId);
-    const answer = await this.askJson(active, lead, coveragePrompt(active.run), 'coverage', parseCoverage);
+    const answer = await this.askJson(active, lead, coveragePrompt(active.run, active.settings), 'coverage', parseCoverage);
     const at = this.now().toISOString();
     const paid: CrewRun = { ...active.run, spentUsd: active.run.spentUsd + answer.costUsd };
     const remaining = answer.value?.remaining ?? paid.remaining;
@@ -443,6 +488,22 @@ export class DesktopCrewRunner {
     const finished = run.status === 'completed' || run.status === 'stopped';
     if (keepGoing && finished && run.remaining.length > 0) return this.resumeWith(run, ownerWindowId, continueToNextPhase(next, run.remaining, at));
     await this.ports.save(next);
+    return next;
+  }
+
+  /** Applies the combined setting in one stored run update. Turning it off only disables away mode. */
+  async setRunOnItsOwn(runId: string, enabled: boolean, ownerWindowId: number): Promise<CrewRun> {
+    const run = await this.require(runId);
+    let next = enabled ? setAway(run, true, 0, this.now().toISOString()) : setAway(run, false, run.away.minutes, this.now().toISOString());
+    if (enabled) {
+      const at = this.now().toISOString();
+      const text = 'Keep going is on. When a phase is finished the crew will plan the next one itself, and stop only for a security block, a limit, or a question only you can answer.';
+      next = addChat({ ...next, keepGoing: true }, { from: 'lead', kind: 'note', text }, at);
+    }
+    const active = this.active.get(runId);
+    if (active) { await this.commit(active, next); return active.run; }
+    await this.ports.save(next);
+    this.armAway(next, ownerWindowId);
     return next;
   }
 
@@ -476,8 +537,10 @@ export class DesktopCrewRunner {
     const live = this.active.get(run.id);
     if (live) return live;
     const conversationId = run.conversationId ?? (await this.ports.createConversation(run.projectId, `Crew: ${run.goal.slice(0, 50)}`, { kind: 'crew', runId: run.id })).id;
+    let runQuestions = this.runQuestionContinues.get(run.id);
+    if (!runQuestions) { runQuestions = new Map(); this.runQuestionContinues.set(run.id, runQuestions); }
     return {
-      ownerWindowId, conversationId, controller: new AbortController(), run: { ...run, conversationId }, cancelled: false, done: Promise.resolve(),
+      ownerWindowId, conversationId, controller: new AbortController(), run: { ...run, conversationId }, runQuestionContinues: runQuestions, cancelled: false, done: Promise.resolve(),
       wave: 0, leadDecided: new Set(), autoPhases: 0, serialRetryTasks: [], children: new Set(),
     };
   }
@@ -597,7 +660,9 @@ export class DesktopCrewRunner {
   }
 
   private attach(run: CrewRun, ownerWindowId: number, conversationId: string, settings?: AppSettings): ActiveRun {
-    const active: ActiveRun = { ownerWindowId, conversationId, controller: new AbortController(), run, settings, cancelled: false, done: Promise.resolve(), wave: 0, leadDecided: new Set(), autoPhases: 0, serialRetryTasks: run.tasks.filter((task) => task.note.startsWith('Its changes conflicted with another independent task') || task.note.startsWith('Its changes conflicted with another task')).map((task) => task.id), children: new Set() };
+    let runQuestions = this.runQuestionContinues.get(run.id);
+    if (!runQuestions) { runQuestions = new Map(); this.runQuestionContinues.set(run.id, runQuestions); }
+    const active: ActiveRun = { ownerWindowId, conversationId, controller: new AbortController(), run, runQuestionContinues: runQuestions, settings, cancelled: false, done: Promise.resolve(), wave: 0, leadDecided: new Set(), autoPhases: 0, serialRetryTasks: run.tasks.filter((task) => task.note.startsWith('Its changes conflicted with another independent task') || task.note.startsWith('Its changes conflicted with another task')).map((task) => task.id), children: new Set() };
     this.active.set(run.id, active);
     return active;
   }
@@ -674,7 +739,7 @@ export class DesktopCrewRunner {
     if (this.awayDeclined.has(key)) return null;
     const lead = active.run.config.roles.find((role) => role.kind === 'lead');
     if (!lead) return null;
-    const answer = await this.askJson(active, lead, awayPrompt(active.run, task), 'away', (text) => parseAwayChoice(text, options.length));
+    const answer = await this.askJson(active, lead, awayPrompt(active.run, task, active.settings), 'away', (text) => parseAwayChoice(text, options.length), task.id);
     if (active.cancelled) return null;
     const at = this.now().toISOString();
     const paid = addSpend(active.run, task.id, answer.costUsd, at);
@@ -728,13 +793,29 @@ export class DesktopCrewRunner {
   private async plan(active: ActiveRun): Promise<void> {
     const { run: current } = active;
     const planner = current.config.roles.find((role) => role.kind === 'planner') ?? current.config.roles.find((role) => role.kind === 'lead')!;
-    const conventions = (await this.ports.conventions?.(current.projectId, current.goal).catch(() => '')) ?? '';
+    const conventions = await this.conventionsFor(current, current.goal);
     const design = (await this.ports.design?.status().catch(() => null)) ?? null;
-    const answer = await this.askJson(active, planner, planPrompt(current.goal, current.config, conventions, current, design), 'plan', parsePlanFull);
+    let answer = await this.askJson(active, planner, planPrompt(current.goal, current.config, conventions, current, design, active.settings), 'plan', parsePlanFull);
+    let splitNote = '';
+    if (answer.value) {
+      const localIds = new Set(current.config.roles.filter((role) => roleAccess(role) === 'edit' && isLocalCrewRole(role, active.settings)).map((role) => role.id));
+      const offenders = answer.value.tasks.filter((task) => {
+        const fileCount = scopeFromTask(task)?.allowedFiles.length ?? pathsMentioned(`${task.title}\n${task.description}`).length;
+        return localIds.has(task.role) && (fileCount > 2 || task.acceptance.length > 3);
+      });
+      if (offenders.length) {
+        const split = await this.askJson(active, planner, splitLocalTasksPrompt(current, offenders), 'plan', parsePlanFull);
+        if (split.value?.tasks.length) {
+          const ordered = applyLocalTaskSplits(answer.value.tasks, offenders, split.value.tasks);
+          answer = { ...answer, value: { ...answer.value, tasks: ordered, approvals: [...answer.value.approvals, ...split.value.approvals] }, costUsd: answer.costUsd + split.costUsd };
+        } else splitNote = `The Lead could not split ${offenders.length} oversized local-builder card${offenders.length === 1 ? '' : 's'} into smaller cards; the original plan was kept.`;
+      }
+    }
     if (design) active.run = { ...active.run, design };
     if (active.cancelled) return;
     const at = this.now().toISOString();
     let run = active.run;
+    if (splitNote) run = this.info(run, splitNote);
     // A crew that still has planned tasks carries on with them. "Continue" meant that, and a plan with nothing to add
     // is the Lead saying so, not a reason to finish with work still on the board.
     if ((answer.value === null || answer.value.tasks.length === 0) && current.followUp && openTasks(run).length > 0) {
@@ -921,16 +1002,16 @@ export class DesktopCrewRunner {
           active.children.add(conversationId);
           this.announce(active);
           if (active.cancelled) return;
-          const conventions = (await this.ports.conventions?.(active.run.projectId, `${active.run.goal} ${task.title}`).catch(() => '')) ?? '';
+          const conventions = await this.conventionsFor(active.run, `${active.run.goal} ${task.title}`);
           // The same ladder as a single build: this attempt is the task's round plus one (it was read before it started).
           let builder = role;
           let escalated = false;
-          if (shouldEscalate(active.run.config, role, task.round + 1)) {
-            const stronger = escalatedRole(active.run.config, role);
+          if (shouldEscalate(active.run.config, role, task.round + 1, active.settings)) {
+            const stronger = escalatedRole(active.run.config, role, active.settings);
             if (stronger) { builder = stronger; escalated = true; }
           }
           tiers.set(task.id, { tier: isLocalCrewRole(builder, active.settings) ? 'local' : 'cloud', escalated, label: roleModelLabel(builder), attempts: task.round });
-          const result = await this.call(active, builder, taskBrief(active.run, task.id, conventions), { effortFrom: `${task.title}\n${task.description}`, fresh: true, cwd, conversationId, label: `Build: ${task.title}` });
+          const result = await this.call(active, builder, taskBrief(active.run, task.id, conventions, active.settings), { effortFrom: `${task.title}\n${task.description}`, fresh: true, cwd, conversationId, label: `Build: ${task.title}`, taskScope: scopeFromTask(task), taskId: task.id });
           if (active.cancelled) return;
           if (result.status === 'failed') {
             outcomes.set(task.id, { taskId: task.id, status: 'failed', files: [], output: result.output, costUsd: result.costUsd ?? 0, error: result.error ?? 'The agent stopped without finishing.' });
@@ -1024,7 +1105,7 @@ export class DesktopCrewRunner {
   private async settleWithCoverage(active: ActiveRun, at: string, check?: { passed: boolean }): Promise<boolean> {
     const lead = active.run.config.roles.find((role) => role.kind === 'lead');
     if (lead) {
-      const answer = await this.askJson(active, lead, coveragePrompt(active.run), 'coverage', parseCoverage);
+      const answer = await this.askJson(active, lead, coveragePrompt(active.run, active.settings), 'coverage', parseCoverage);
       if (active.cancelled) return true;
       const remaining = answer.value?.remaining ?? [];
       const paid: CrewRun = { ...active.run, remaining, spentUsd: active.run.spentUsd + answer.costUsd, updatedAt: this.now().toISOString() };
@@ -1086,14 +1167,14 @@ export class DesktopCrewRunner {
     const key = `${active.run.id}|${taskId}`;
     if (!task || task.status !== 'backlog' || (!force && !repeatsFailure(previousNote, error)) || ruleBlock(error) || isUsageLimit(error) || (this.triaged.get(key) ?? 0) >= 2) return;
     const failures = Number(task.note.match(/^Build failed \((\d+)\):/)?.[1] ?? 0);
-    if (failures >= 2 && !task.escalated && active.run.config.escalation && escalatedRole(active.run.config, active.run.config.roles.find((role) => role.id === task.role) ?? active.run.config.roles[0]!)) {
+    if (failures >= 2 && !task.escalated && active.run.config.escalation && escalatedRole(active.run.config, active.run.config.roles.find((role) => role.id === task.role) ?? active.run.config.roles[0]!, active.settings)) {
       // Give the next attempt to the model the person explicitly allowed. The normal loop enforces spend limits first.
       return;
     }
     const lead = active.run.config.roles.find((role) => role.kind === 'lead');
     if (!lead) return;
     this.triaged.set(key, (this.triaged.get(key) ?? 0) + 1);
-    const answer = await this.askJson(active, lead, stuckPrompt(active.run, task), 'stuck', parseStuckDecision);
+    const answer = await this.askJson(active, lead, stuckPrompt(active.run, task, active.settings), 'stuck', parseStuckDecision, task.id);
     if (active.cancelled) return;
     const at = this.now().toISOString();
     const paid = addSpend(active.run, taskId, answer.costUsd, at);
@@ -1127,16 +1208,16 @@ export class DesktopCrewRunner {
       const saved = (await this.ports.checkpoint?.(active.run.projectId).catch(() => null)) ?? null;
       if (saved) await this.commit(active, setTaskCheckpoint(active.run, taskId, saved, at()));
     }
-    const conventions = (await this.ports.conventions?.(active.run.projectId, `${active.run.goal} ${task.title}`).catch(() => '')) ?? '';
+    const conventions = await this.conventionsFor(active.run, `${active.run.goal} ${task.title}`);
     const before = await this.changed(active.run.projectId);
-    const brief = taskBrief(active.run, taskId, conventions);
+    const brief = taskBrief(active.run, taskId, conventions, active.settings);
     // The model ladder: a local builder that has had its attempts on this card hands it to the stronger model, this card
     // only. `task` was read before the round was counted, so this attempt is its round plus one.
     const attempt = task.round + 1;
     let builder = role;
     let escalated = false;
-    if (role.kind !== 'designer' && (shouldEscalate(active.run.config, role, attempt) || (active.run.config.escalation && attempt >= 3 && !task.escalated))) {
-      const stronger = escalatedRole(active.run.config, role);
+    if (role.kind !== 'designer' && (shouldEscalate(active.run.config, role, attempt, active.settings) || (active.run.config.escalation && attempt >= 3 && !task.escalated))) {
+      const stronger = escalatedRole(active.run.config, role, active.settings);
       if (stronger) {
         builder = stronger;
         escalated = true;
@@ -1153,7 +1234,7 @@ export class DesktopCrewRunner {
       : brief;
     const result = role.kind === 'designer' && this.ports.design
       ? await this.draw(active, task, brief)
-      : await this.call(active, builder, buildPrompt, { effortFrom: `${task.title}\n${task.description}`, fresh: true, label: `Build: ${task.title}`, escalate: task.round >= 2 });
+      : await this.call(active, builder, buildPrompt, { effortFrom: `${task.title}\n${task.description}`, fresh: true, label: `Build: ${task.title}`, escalate: task.round >= 2, taskScope: scopeFromTask(task), taskId: task.id });
     if (active.cancelled) return;
     let run = addSpend(active.run, taskId, result.costUsd ?? 0, at());
     // Who built it, for the savings line and the card's badge. A designer draws in Open Pencil, which is not a model choice.
@@ -1227,16 +1308,16 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
       for (const reviewer of roles.filter((role) => role.kind === kind)) {
         if (!mayChangeFiles) continue;
         if (task().reviews.some((review) => review.reviewer === reviewer.id && review.round === task().round)) continue;
-        let answer = await this.askJson(active, reviewer, reviewRolePrompt(kind, active.run, task()), 'review', parseReview);
+        let answer = await this.askJson(active, reviewer, reviewRolePrompt(kind, active.run, task(), active.settings), 'review', parseReview, taskId);
         if (active.cancelled) return;
         if (!answer.value) {
           // Keep retrying malformed responses. A configured plain reviewer is the backup for a specialist.
-          const again = await this.askJson(active, reviewer, reviewRolePrompt(kind, active.run, task()), 'review', parseReview);
+          const again = await this.askJson(active, reviewer, reviewRolePrompt(kind, active.run, task(), active.settings), 'review', parseReview, taskId);
           if (active.cancelled) return;
           answer = { ...again, costUsd: answer.costUsd + again.costUsd, raw: [answer.raw, again.raw].filter(Boolean).join('\n--- retry ---\n') };
           const backup = !answer.value && kind !== 'reviewer' ? roles.find((role) => role.kind === 'reviewer' && role.id !== reviewer.id) : undefined;
           if (backup) {
-            const fallback = await this.askJson(active, backup, reviewRolePrompt('reviewer', active.run, task()), 'review', parseReview);
+            const fallback = await this.askJson(active, backup, reviewRolePrompt('reviewer', active.run, task(), active.settings), 'review', parseReview, taskId);
             if (active.cancelled) return;
             answer = { ...fallback, costUsd: answer.costUsd + fallback.costUsd, raw: [answer.raw, fallback.raw].filter(Boolean).join('\n--- backup reviewer ---\n') };
             if (answer.value) {
@@ -1273,10 +1354,10 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
     }
 
     const lead = roles.find((role) => role.kind === 'lead')!;
-    let answer = await this.askJson(active, lead, reviewPrompt(active.run, task(), this.builderReply.get(taskId) ?? '', this.checkNote.get(taskId)), 'review', parseReview);
+    let answer = await this.askJson(active, lead, reviewPrompt(active.run, task(), this.builderReply.get(taskId) ?? '', this.checkNote.get(taskId), active.settings), 'review', parseReview, taskId);
     if (active.cancelled) return;
     if (!answer.value) {
-      const again = await this.askJson(active, lead, reviewPrompt(active.run, task(), this.builderReply.get(taskId) ?? '', this.checkNote.get(taskId)), 'review', parseReview);
+      const again = await this.askJson(active, lead, reviewPrompt(active.run, task(), this.builderReply.get(taskId) ?? '', this.checkNote.get(taskId), active.settings), 'review', parseReview, taskId);
       if (active.cancelled) return;
       answer = { value: again.value, costUsd: answer.costUsd + again.costUsd, raw: again.raw || answer.raw, callFailed: again.callFailed };
     }
@@ -1299,7 +1380,7 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
     active.leadDecided.add(stuck.id);
     const lead = active.run.config.roles.find((role) => role.kind === 'lead');
     if (!lead) return false;
-    const answer = await this.askJson(active, lead, stuckPrompt(active.run, stuck), 'stuck', parseStuckDecision);
+    const answer = await this.askJson(active, lead, stuckPrompt(active.run, stuck, active.settings), 'stuck', parseStuckDecision, stuck.id);
     if (active.cancelled) return true;
     const at = this.now().toISOString();
     const paid = addSpend(active.run, stuck.id, answer.costUsd, at);
@@ -1326,19 +1407,142 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
   }
 
   /** Asks a role for a reply that must parse; if it does not, asks once more with a stricter request. */
-  private async askJson<T>(active: ActiveRun, role: CrewRole, prompt: string, kind: 'plan' | 'review' | 'stuck' | 'coverage' | 'away', parse: (text: string) => T | null): Promise<{ value: T | null; costUsd: number; raw: string; callFailed: boolean }> {
+  private async decideToolApproval(active: ActiveRun, approval: DirectApiApprovalRequest, taskId?: string, canAskLead = true): Promise<boolean | 'ask' | null> {
+    const live = (await this.get(active.run.id)) ?? active.run;
+    if (active.cancelled) return false;
+    if (approval.runQuestion) {
+      if (!live.away.enabled) return null;
+      const key = taskId ?? 'unassigned-card';
+      const used = active.runQuestionContinues.get(key) ?? 0;
+      const allow = used < 2;
+      if (allow) active.runQuestionContinues.set(key, used + 1);
+      await this.commit(active, this.info(active.run, `The Lead ${allow ? 'continued' : 'stopped'} a run-health question${taskId ? ` on ${live.tasks.find((task) => task.id === taskId)?.title ?? 'a crew card'}` : ''}${allow ? ` (${used + 1} of 2)` : ' after two continues'} while you were away.`));
+      return allow;
+    }
+    const argsStart = approval.detail.indexOf('\n\n{');
+    let args: Record<string, unknown> = {};
+    if (argsStart >= 0) {
+      try {
+        const parsed: unknown = JSON.parse(approval.detail.slice(argsStart + 2));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+      } catch { /* The approval detail can contain prose before a truncated argument object. */ }
+    }
+    const tool = approval.tool ?? '';
+    const isFileTool = /file/i.test(tool) || /workspace[_-](?:read|write)/i.test(tool);
+    const commandTool = /command|shell|terminal|exec|run/i.test(tool);
+    const command = commandTool ? String(args.command ?? args.cmd ?? '') : '';
+    const actionText = `${approval.title} ${tool}${command ? ` ${command}` : ''}`.slice(0, 1_400);
+    const shownDetail = isFileTool
+      ? `${approval.title}. Path: ${String(args.path ?? args.filePath ?? '(not provided)').slice(0, 300)}. Excerpt: ${String(args.content ?? args.text ?? args.newText ?? args.patch ?? '').slice(0, 600) || '(no content excerpt)'}`
+      : commandTool ? `${approval.title}. Command: ${command.slice(0, 600)}` : `${approval.title}. ${approval.detail.slice(0, 500)}`;
+    const declined = live.approvals.find((item) => item.status === 'declined' && actionText.toLowerCase().includes(item.what.toLowerCase()));
+    const policy = live.away.policy ?? DEFAULT_AWAY_POLICY;
+    const forbidden =
+      (!policy.dependencies && /dependenc|package|install|npm|pnpm|yarn/i.test(actionText))
+      || (!policy.paid && /paid|billing|subscription|upgrade|purchase|costs money/i.test(actionText))
+      || (!policy.security && /security|permission|authori[sz]ation|authenticat|access control|firewall|credential/i.test(actionText))
+      || (!policy.deleteWork && /delete|remove|overwrite|destroy|drop table|rm\s/i.test(actionText))
+      || (commandTool && /\bgit\s+push\b|\bnpm\s+publish\b|\bdeploy(?:ment)?\b/i.test(command));
+    let allow = false;
+    let reason = '';
+    let who = 'crew';
+    if (declined) {
+      reason = `Refused because the person previously declined ${declined.what}.`;
+    } else if (live.away.enabled && (approval.risk === 'high' || forbidden)) {
+      reason = approval.risk === 'high' ? 'Refused because high-risk requests always need the person.' : 'Refused because the person\'s away policy does not allow this kind of change.';
+    } else if (!live.away.enabled && live.config.autonomy === 'full' && approval.risk !== 'high') {
+      allow = true;
+      reason = 'Allowed under the person\'s Full access setting.';
+    } else if (live.away.enabled && !forbidden && !canAskLead) {
+      reason = 'Refused to avoid asking the Lead to approve its own tool request while the person is away.';
+    } else if (live.away.enabled && !forbidden) {
+      const lead = live.config.roles.find((role) => role.kind === 'lead');
+      if (!lead || active.cancelled) {
+        reason = 'Refused because no Lead was available to decide while the person was away.';
+      } else {
+        const task = live.tasks.find((item) => item.id === taskId);
+        const prompt = [
+          'You are the crew Lead deciding one tool approval for the person while they are away. This is a separate approval check; do not use tools, do not ask anyone else, and reply with exactly one JSON object: {"allow":true|false,"reason":"..."}.',
+          `Project goal: ${live.goal}`,
+          ...personContextLines(live),
+          `Card: ${task?.title ?? 'unknown card'}`,
+          `Tool: ${approval.tool ?? 'file or project tool'}`,
+          `Request: ${shownDetail}`,
+          `Away policy allowed actions: dependencies=${policy.dependencies}, paid services=${policy.paid}, security/permission changes=${policy.security}, delete or overwrite work=${policy.deleteWork}.`,
+          `The person's own away rule: ${(policy.other ?? '').slice(0, 500) || '(none)'}.`,
+          'Never allow something the person already declined. Refuse when uncertain, when the request exceeds the away policy, or when the answer is not a clear yes.',
+        ].join('\n');
+        const question = await this.ports.createConversation(live.projectId, 'Crew approval decision', { kind: 'crew', runId: live.id }).catch(() => null);
+        if (!question) reason = 'Refused because a separate Lead approval call could not be started.';
+        else {
+          active.children.add(question.id);
+          const call = this.call(active, lead, prompt, { fresh: true, conversationId: question.id, label: 'Decide a tool approval', crewApproval: false, unattended: true });
+          let timeoutId: ReturnType<typeof setTimeout> | undefined;
+          const timeout = new Promise<null>((resolve) => { timeoutId = setTimeout(() => resolve(null), 4 * 60_000); });
+          const answer = await Promise.race([call, timeout]);
+          if (timeoutId) clearTimeout(timeoutId);
+          if (answer === null) {
+            this.ports.cancelAgent(question.id);
+            reason = 'Refused because the Lead approval call timed out.';
+            void call.then(async (late) => {
+              if (late.costUsd && taskId && !active.cancelled) await this.commit(active, addSpend(active.run, taskId, late.costUsd, this.now().toISOString()));
+            }).catch(() => undefined);
+          } else {
+            const value = answer.status === 'completed' ? readReplyObjects(answer.output).reverse().find((item) => item && typeof item === 'object' && typeof (item as { allow?: unknown }).allow === 'boolean') as { allow: boolean; reason?: unknown } | undefined : undefined;
+            if (!value) reason = 'Refused because the Lead did not return a readable approval decision.';
+            else if (forbidden && value.allow) reason = 'Refused because the away policy forbids this request, regardless of the Lead\'s answer.';
+            else {
+              allow = value.allow;
+              reason = typeof value.reason === 'string' ? value.reason.trim().slice(0, 300) : (allow ? 'The Lead allowed this request while the person was away.' : 'The Lead refused this request while the person was away.');
+              who = lead.id;
+            }
+            if (answer.costUsd && taskId) {
+              const current = active.run;
+              await this.commit(active, addSpend(current, taskId, answer.costUsd, this.now().toISOString()));
+            }
+          }
+          active.children.delete(question.id);
+        }
+      }
+    } else if (!live.away.enabled && live.config.autonomy === 'full' && approval.risk === 'high') {
+      return 'ask'; // High-risk requests always reach the person, even with Full access.
+    } else {
+      return null; // Keep the existing person-facing approval path unchanged when away is off.
+    }
+    const actor = who === 'crew' ? 'KAI automatically' : 'The Lead';
+    const sentence = `${actor} ${allow ? 'allowed' : 'refused'} tool approval for ${approval.tool ?? 'a project change'} on ${live.tasks.find((item) => item.id === taskId)?.title ?? 'a crew card'}: ${reason}`.replace(/\s+/g, ' ').slice(0, 500);
+    await this.commit(active, this.info(active.run, sentence));
+    return allow;
+  }
+
+  private async recordToolApproval(active: ActiveRun, approval: DirectApiApprovalRequest, approved: boolean, taskId?: string): Promise<void> {
+    if (active.cancelled) return;
+    const at = this.now().toISOString();
+    const sentence = `The person ${approved ? 'approved' : 'declined'} a tool request${taskId ? ` for ${active.run.tasks.find((task) => task.id === taskId)?.title ?? 'a crew card'}` : ''}: ${approval.title}.`;
+    await this.commit(active, this.info(active.run, sentence.slice(0, 500)));
+  }
+
+  private async decideCrewChoice(active: ActiveRun, taskId: string | undefined, approval: DirectApiApprovalRequest): Promise<string | null | 'ask'> {
+    const live = (await this.get(active.run.id)) ?? active.run;
+    if (!live.away.enabled) return 'ask';
+    const task = live.tasks.find((item) => item.id === taskId);
+    await this.commit(active, this.info(active.run, `The Lead chose its best answer for “${approval.title}”${task ? ` on ${task.title}` : ''} while you were away.`));
+    return null;
+  }
+
+  private async askJson<T>(active: ActiveRun, role: CrewRole, prompt: string, kind: 'plan' | 'review' | 'stuck' | 'coverage' | 'away', parse: (text: string) => T | null, taskId?: string): Promise<{ value: T | null; costUsd: number; raw: string; callFailed: boolean }> {
     let costUsd = 0;
-    const first = await this.call(active, role, prompt, { fresh: true, label: ASK_LABEL[kind] });
+    const first = await this.call(active, role, prompt, { fresh: true, label: ASK_LABEL[kind], taskId });
     costUsd += first.costUsd ?? 0;
     if (active.cancelled) return { value: null, costUsd, raw: first.output, callFailed: true };
     const value = first.status === 'completed' ? parse(first.output) : null;
     if (value !== null) return { value, costUsd, raw: first.output, callFailed: false };
-    const second = await this.call(active, role, `${prompt}\n\n${retryPrompt(kind)}\nYour previous call ${first.status === 'failed' ? 'failed to complete' : 'completed but did not contain a readable verdict'}. Reply with the required format.`, { fresh: false, label: `${ASK_LABEL[kind]} (asked again)`, escalate: true });
+    const second = await this.call(active, role, `${prompt}\n\n${retryPrompt(kind)}\nYour previous call ${first.status === 'failed' ? 'failed to complete' : 'completed but did not contain a readable verdict'}. Reply with the required format.`, { fresh: false, label: `${ASK_LABEL[kind]} (asked again)`, escalate: true, taskId });
     costUsd += second.costUsd ?? 0;
     return { value: second.status === 'completed' ? parse(second.output) : null, costUsd, raw: [first.output, second.output].filter(Boolean).join('\n--- retry ---\n'), callFailed: first.status === 'failed' || second.status === 'failed' };
   }
 
-  private async call(active: ActiveRun, role: CrewRole, prompt: string, options: { fresh: boolean; effortFrom?: string; cwd?: string; conversationId?: string; label?: string; escalate?: boolean }): Promise<CallResult> {
+  private async call(active: ActiveRun, role: CrewRole, prompt: string, options: { fresh: boolean; effortFrom?: string; cwd?: string; conversationId?: string; label?: string; escalate?: boolean; taskScope?: TaskScope; crewApproval?: boolean; taskId?: string; unattended?: boolean }): Promise<CallResult> {
     // A stop that lands while an agent is between attempts must not be followed by a new agent that nothing cancels.
     if (active.cancelled) return { status: 'failed', output: '', error: 'Stopped before this started.' };
     const { config } = active.run;
@@ -1356,11 +1560,19 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
       // A task on its third attempt, or a reply asked for again, is not routine work: it is given the heavier setting.
       ...(role.model ? { model: role.model } : options.escalate ? { effort: 'heavy' as const } : options.effortFrom && config.savings.lightModelForRoutine ? { effort: classifyWork(options.effortFrom).level } : {}),
       ...(options.fresh ? { freshSession: true } : {}),
+      ...(options.taskScope ? { taskScope: options.taskScope } : {}),
+      crewRunId: active.run.id,
       // The log shows a short line, not the whole brief.
       ...(options.label ? { displayText: options.label.replace(/\s+/g, ' ').trim().slice(0, 500) } : {}),
     };
     try {
-      return await this.ports.runAgent(request, active.ownerWindowId, options.cwd ? { cwd: options.cwd } : undefined);
+      return await this.ports.runAgent(request, active.ownerWindowId, {
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.unattended ? { unattended: true } : {}),
+        ...(options.crewApproval === false ? {} : { crewApproval: (approval) => this.decideToolApproval(active, approval, options.taskId, role.kind !== 'lead') }),
+        ...(options.crewApproval === false ? {} : { crewApprovalResult: (approval, approved) => this.recordToolApproval(active, approval, approved, options.taskId) }),
+        ...(options.crewApproval === false ? {} : { crewChoice: (approval) => this.decideCrewChoice(active, options.taskId, approval) }),
+      });
     } catch (error) {
       return { status: 'failed', output: '', error: error instanceof Error ? error.message : String(error) };
     }

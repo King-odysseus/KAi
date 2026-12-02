@@ -1,6 +1,6 @@
 import { DEFAULT_AWAY_POLICY } from '@kai/contracts';
-import { isOwnNetworkApi, type CrewAwayPolicy, type CrewConfig, type CrewDesign, type CrewRun, type CrewTask } from '@kai/contracts';
-import { boardSummary, roleAccess } from './crew-engine';
+import { isOwnNetworkApi, modelHostOf, type AppSettings, type CrewAwayPolicy, type CrewConfig, type CrewDesign, type CrewRun, type CrewTask } from '@kai/contracts';
+import { boardSummary, personContextLines, projectConventions, roleAccess } from './crew-engine';
 import { readReplyObjects } from './reply-json';
 
 /**
@@ -48,27 +48,29 @@ function designReviewLines(run: CrewRun, task: CrewTask): string[] {
   ];
 }
 
-export function planPrompt(goal: string, config: CrewConfig, conventions: string, existing: Pick<CrewRun, 'tasks'> & { followUp?: string | null }, design: CrewDesign | null = null): string {
+export function planPrompt(goal: string, config: CrewConfig, conventions: string, existing: Pick<CrewRun, 'tasks'> & Partial<Pick<CrewRun, 'approvals' | 'guidanceNotes' | 'briefSnapshot'>> & { followUp?: string | null }, design: CrewDesign | null = null, settings?: AppSettings): string {
   const done = existing.tasks.filter((task) => task.status === 'accepted' && !task.proposed).map((task) => task.title);
   const roles = config.roles.filter((role) => roleAccess(role) === 'edit' || role.kind === 'security' || role.kind === 'reviewer');
-  const localBuilders = roles.filter((role) => roleAccess(role) === 'edit' && role.execution === 'api' && role.api && isOwnNetworkApi(role.api));
+  const localBuilders = roles.filter((role) => roleAccess(role) === 'edit' && role.execution === 'api' && role.api && (settings ? modelHostOf(role.api, settings) !== 'cloud' : isOwnNetworkApi(role.api)));
   return [
     'You are the Lead of a small crew that will build a project. Read the project, then split the goal into tasks.',
     'Do not change any files. Reply with one JSON object and nothing else.',
     '',
     `Goal: ${goal}`,
+    ...personContextLines(existing),
     '',
     'Roles that can be given a task (use the id):',
     ...roles.map((role) => `- ${role.id}: ${role.label}${roleAccess(role) === 'edit' ? ' (writes code)' : ' (reviews, read-only)'}${localBuilders.some((builder) => builder.id === role.id) ? ' (small local model; assign only focused microtasks)' : ''}`),
     ...(localBuilders.length ? ['', 'Local builder task sizing:', `These roles use local models: ${localBuilders.map((role) => role.id).join(', ')}. Give each one a tiny, concrete task that changes one behavior in one or two files and can be finished in one short turn. If a feature needs more work, make separate ordered task cards with explicit "dependsOn" links; each card must have its own checkable acceptance criteria and be independently reviewable. Do not give a local model a whole feature, a multi-file refactor, or a task that mixes investigation, implementation and cleanup.`] : []),
-    ...(conventions.trim() ? ['', 'How this developer usually builds things (follow these unless the goal says otherwise):', conventions.trim()] : []),
+    ...(projectConventions(conventions, existing.briefSnapshot) ? ['', 'Developer conventions (subordinate to the project\'s own choices):', projectConventions(conventions, existing.briefSnapshot)] : []),
+    'Project choices have priority: the UI library, styling approach and stack already used by this project or named in its spec always win over habits, remembered preferences or instructions from other projects. Do not propose replacing them or ask approval to replace them. Only suggest a usual preference if the project has chosen nothing.',
     ...designPlanLines(config, design),
     ...(existing.tasks.length > 0 ? ['', 'The board already has these tasks; add only what is missing:', boardSummary(existing)] : []),
-    ...(existing.followUp ? ['', 'The earlier work is finished and accepted:', ...done.slice(0, 30).map((title) => `- ${title}`), '', `The user has now asked for more. Plan only this, building on what is done: ${existing.followUp}`, 'Do not repeat tasks that are already accepted. Prefer 1 to 6 tasks. Anything that runs, builds, installs or commits the project is a task for a role that writes code.', 'How to plan it: first read any plan file the goal names and find which parts of it the accepted tasks above already cover; then plan the next unfinished part, and only that. A request such as "continue" or "next phase" means exactly that.', 'If the plan truly has nothing left to build, reply {"tasks":[],"note":"one plain sentence saying why"} instead of inventing work.'] : []),
+    ...(existing.followUp ? ['', 'The earlier work is finished and accepted:', ...done.slice(0, 30).map((title) => `- ${title}`), '', `The user has now asked for more. Plan only this, building on what is done: ${existing.followUp}`, 'Do not repeat tasks that are already accepted.', 'Anything that runs, builds, installs or commits the project is a task for a role that writes code.', 'How to plan it: first read any plan file the goal names and find which parts of it the accepted tasks above already cover; then plan the next unfinished part, and only that. A request such as "continue" or "next phase" means exactly that.', 'If the plan truly has nothing left to build, reply {"tasks":[],"note":"one plain sentence saying why"} instead of inventing work.'] : []),
     '',
     'Rules for the tasks:',
-    '- Small enough for one agent to finish in one sitting. Prefer 5 to 14 tasks.',
-    ...(localBuilders.length ? ['- For tasks assigned to a local builder, keep each card to one concrete code change, one or two files, and 1 to 3 acceptance checks. Split bigger work into dependency-ordered cards; Crew checks and reviews each card before accepting it.'] : []),
+    '- Small enough for one agent to finish in one sitting.',
+    ...(localBuilders.length ? ['- Local builders need microtasks: one small change, preferably one file and at most two files including a test; one behavior; roughly 100 to 150 new lines at most; and 1 to 3 acceptance checks. Never combine install + configure, schema + logic, logic + UI, or UI + wiring. Make as many small dependency-ordered cards as needed; do not cap the task count. Each description is self-contained, starts "Change only: ...", names what to read, and says exactly what to produce.'] : []),
     '- Each task has 1 to 5 acceptance criteria that can be checked by reading the code or running a command.',
     '- Every build task names the exact files it will change in its description. Split a task that needs more than 3 files or more than one independent behavior into small dependency-ordered tasks.',
     '- Never write a criterion only the person can meet (their approval, their sign-off, "every change is one they approved"). The crew cannot satisfy it, so the task would stop and wait. Put what needs their yes under "approvals" instead, and write the criterion as something the crew can check.',
@@ -82,8 +84,24 @@ export function planPrompt(goal: string, config: CrewConfig, conventions: string
   ].join('\n');
 }
 
+export function splitLocalTasksPrompt(run: CrewRun, tasks: readonly PlannedTask[]): string {
+  return [
+    'You are the Lead. Split only the oversized local-builder cards below into small independent cards. Do not change project files. Reply with one JSON object: {"tasks":[...]}.',
+    `Project goal: ${run.goal}`,
+    ...personContextLines(run),
+    'Each card changes one behavior in preferably one file and at most two files including a test, about 100 to 150 new lines, with 1 to 3 acceptance checks. Never combine install + configure, schema + logic, logic + UI, or UI + wiring. Each description starts "Change only: ...", names what to read, and says exactly what to produce.',
+    'Keep tasks unrelated to these cards out of your reply. Preserve the purpose and dependencies, and make the new cards independently checkable. For each source card with id "source-id", name its replacements "source-id-part-1", "source-id-part-2", and so on, in order. Every replacement must depend on all dependencies of its source card.',
+    JSON.stringify({ tasks }),
+  ].join('\n');
+}
+
 /** Anything that shows on screen is checked by looking at it, not by asking the person. */
 export const BROWSER_CHECK_LINE = 'To check anything that shows on screen (a page, a layout, a button, that a change left the rest of the app as it was), start the app if it is not running and look at it yourself with the browser tools (the playwright tools: navigate, snapshot, screenshot). Do that instead of asking the person to look.';
+const PROJECT_CHOICES_RULE = 'The UI library, styling approach and stack already used by this project or named in its spec always win over habits, remembered preferences or instructions from other projects. Do not propose replacing them and do not raise approval to replace them. Only suggest a usual preference if the project has chosen nothing.';
+function localCardRule(config: CrewConfig, settings?: AppSettings): string[] {
+  const local = config.roles.some((role) => roleAccess(role) === 'edit' && role.execution === 'api' && Boolean(role.api && (settings ? modelHostOf(role.api, settings) !== 'cloud' : isOwnNetworkApi(role.api))));
+  return local ? ['', 'A builder runs on the person\'s own hardware. Keep every card to one small change, preferably one file and at most two files including a test; one behavior; roughly 100 to 150 new lines at most; and 1 to 3 acceptance checks. Never combine install + configure, schema + logic, logic + UI, or UI + wiring. Make many small cards as needed without a task-count cap. Descriptions are self-contained, start "Change only: ...", name what to read and say exactly what to produce. Any retry or send-back asks for just one small fix, and retries narrow the instruction.'] : [];
+}
 
 /**
  * A task several rounds in is usually stuck on wording, a report detail or a criterion read two ways, not on broken
@@ -131,15 +149,17 @@ export function allowedWhileAway(policy: CrewAwayPolicy): string[] {
   ];
 }
 
-export function reviewPrompt(run: CrewRun, task: CrewTask, builderReply: string, checkNote?: string): string {
-  return `${reviewPromptBase(run, task, builderReply, checkNote)}\n\n${REVIEW_SCOPE_RULE}`;
+export function reviewPrompt(run: CrewRun, task: CrewTask, builderReply: string, checkNote?: string, settings?: AppSettings): string {
+  return `${reviewPromptBase(run, task, builderReply, checkNote, settings)}\n\n${REVIEW_SCOPE_RULE}`;
 }
 
-function reviewPromptBase(run: CrewRun, task: CrewTask, builderReply: string, checkNote?: string): string {
+function reviewPromptBase(run: CrewRun, task: CrewTask, builderReply: string, checkNote?: string, settings?: AppSettings): string {
   return [
     'You are the Lead. Check this finished task against its acceptance criteria by reading the changed code and, where it helps, running a command. Do not change any files.',
     '',
     `Project goal: ${run.goal}`,
+    ...personContextLines(run),
+    PROJECT_CHOICES_RULE,
     `Task: ${task.title}`,
     task.description,
     '',
@@ -156,6 +176,7 @@ function reviewPromptBase(run: CrewRun, task: CrewTask, builderReply: string, ch
     'A criterion that asks for the person\'s approval or sign-off cannot be met by the crew: judge the work itself, and say in "notes" what needs their approval. Do not stop the task for it.',
     ...lateRoundLines(task),
     ...awayReviewLines(run),
+    ...localCardRule(run.config, settings),
     '',
     'Reply with one JSON object and nothing else:',
     '{"verdict":"accept"} when every criterion is met,',
@@ -172,30 +193,33 @@ const REVIEW_SHAPE = [
   '{"verdict":"needsYou","feedback":"why this must stop and ask"} for a problem that is serious or needs a decision.',
 ];
 
-function reviewPreamble(run: CrewRun, task: CrewTask): string[] {
+function reviewPreamble(run: CrewRun, task: CrewTask, settings?: AppSettings): string[] {
   return [
     `Project goal: ${run.goal}`,
+    ...personContextLines(run),
+    PROJECT_CHOICES_RULE,
     `Task: ${task.title}`,
     ...(task.files.length > 0 ? [`Files changed: ${task.files.slice(0, 40).join(', ')}`] : []),
     '',
     BROWSER_CHECK_LINE,
     ...lateRoundLines(task),
     ...awayReviewLines(run),
+    ...localCardRule(run.config, settings),
     '',
     ...REVIEW_SHAPE,
   ];
 }
 
-export function securityPrompt(run: CrewRun, task: CrewTask): string {
+export function securityPrompt(run: CrewRun, task: CrewTask, settings?: AppSettings): string {
   return [
     'You are the security reviewer. Review the code this task changed for secrets in code, missing authentication or authorisation, unsafe input handling, data exposure and risky defaults. Do not change any files.',
     '',
-    ...reviewPreamble(run, task),
+    ...reviewPreamble(run, task, settings),
   ].join('\n');
 }
 
 /** The tester runs the real checks; it does not fix them. */
-export function testerPrompt(run: CrewRun, task: CrewTask): string {
+export function testerPrompt(run: CrewRun, task: CrewTask, settings?: AppSettings): string {
   return [
     'You are the tester. Run the project\'s real check command against this finished task and judge it against the task\'s acceptance criteria. Do not change any files.',
     'If the check cannot run because of a missing dependency, environment or service, say that and use "needsYou" rather than pretending it passed.',
@@ -203,49 +227,49 @@ export function testerPrompt(run: CrewRun, task: CrewTask): string {
     'Acceptance criteria:',
     ...task.acceptance.map((criterion, index) => `${index + 1}. ${criterion}`),
     '',
-    ...reviewPreamble(run, task),
+    ...reviewPreamble(run, task, settings),
   ].join('\n');
 }
 
 /** The auditor reviews one named risk area; the role's own guidance says which. */
-export function auditorPrompt(run: CrewRun, task: CrewTask): string {
+export function auditorPrompt(run: CrewRun, task: CrewTask, settings?: AppSettings): string {
   return [
     'You are the auditor. Review this finished task for the risk area named in your role guidance: accessibility, performance, privacy, reliability or dependencies. Report evidence from the code or a local run, not opinions. Do not change any files.',
     'If your guidance names no area, review for the risk this task most plausibly introduces and say which.',
     '',
-    ...reviewPreamble(run, task),
+    ...reviewPreamble(run, task, settings),
   ].join('\n');
 }
 
 /** Unlicensed use and missing attribution: the finished task's new dependencies, assets, models and pasted code. */
-export function licensePrompt(run: CrewRun, task: CrewTask): string {
+export function licensePrompt(run: CrewRun, task: CrewTask, settings?: AppSettings): string {
   return [
     'You are the licence checker. Review this finished task for anything it added or changed that is used without a licence that allows it, or without the attribution a licence requires: new dependencies, fonts, images, audio, models, datasets and code copied from elsewhere. Read the licence each one carries and compare it with how this project ships. Report evidence, not opinions. Do not change any files and do not give a legal verdict.',
     'If the task added nothing that carries a licence, accept it.',
     '',
-    ...reviewPreamble(run, task),
+    ...reviewPreamble(run, task, settings),
   ].join('\n');
 }
 
 /** Law and data rules: what the finished task does that a country the app is distributed in regulates. */
-export function compliancePrompt(run: CrewRun, task: CrewTask): string {
+export function compliancePrompt(run: CrewRun, task: CrewTask, settings?: AppSettings): string {
   return [
     'You are the compliance checker. Review this finished task for behaviour that the laws or data rules of the countries named in your role guidance regulate: personal data, children, payments, consent, retention, transfers, accessibility, encryption and platform policy. Look each rule up in a current source rather than relying on memory. Report evidence, not opinions. Do not change any files and do not give legal advice.',
     'If your guidance names no country, say so and use "needsYou" only when the task touches regulated behaviour; otherwise accept it.',
     '',
-    ...reviewPreamble(run, task),
+    ...reviewPreamble(run, task, settings),
   ].join('\n');
 }
 
 /** A plain reviewer: correctness and the acceptance criteria, with no speciality. */
-export function reviewerPrompt(run: CrewRun, task: CrewTask): string {
+export function reviewerPrompt(run: CrewRun, task: CrewTask, settings?: AppSettings): string {
   return [
     'You are the reviewer. Check this finished task against its acceptance criteria by reading the changed code and, where it helps, running a read-only command. Do not change any files.',
     '',
     'Acceptance criteria:',
     ...task.acceptance.map((criterion, index) => `${index + 1}. ${criterion}`),
     '',
-    ...reviewPreamble(run, task),
+    ...reviewPreamble(run, task, settings),
   ].join('\n');
 }
 
@@ -256,24 +280,24 @@ export function reviewerPrompt(run: CrewRun, task: CrewTask): string {
  */
 export const REVIEW_SCOPE_RULE = 'Scope: send the task back, or block it, only for something that breaks one of its acceptance criteria or is unsafe to ship. Anything else you notice (an upgrade, style, a risk outside this task, something for a later phase) goes in an optional "notes" list of short plain sentences, and does not stop the task being accepted. For example {"verdict":"accept","notes":["The Electron version is past end of support; worth upgrading in a later phase."]}.';
 
-export function reviewRolePrompt(kind: 'security' | 'tester' | 'auditor' | 'license' | 'compliance' | 'reviewer', run: CrewRun, task: CrewTask): string {
-  return `${reviewRoleBase(kind, run, task)}\n\n${REVIEW_SCOPE_RULE}`;
+export function reviewRolePrompt(kind: 'security' | 'tester' | 'auditor' | 'license' | 'compliance' | 'reviewer', run: CrewRun, task: CrewTask, settings?: AppSettings): string {
+  return `${reviewRoleBase(kind, run, task, settings)}\n\n${REVIEW_SCOPE_RULE}`;
 }
 
-function reviewRoleBase(kind: 'security' | 'tester' | 'auditor' | 'license' | 'compliance' | 'reviewer', run: CrewRun, task: CrewTask): string {
+function reviewRoleBase(kind: 'security' | 'tester' | 'auditor' | 'license' | 'compliance' | 'reviewer', run: CrewRun, task: CrewTask, settings?: AppSettings): string {
   switch (kind) {
     case 'security':
-      return securityPrompt(run, task);
+      return securityPrompt(run, task, settings);
     case 'tester':
-      return testerPrompt(run, task);
+      return testerPrompt(run, task, settings);
     case 'auditor':
-      return auditorPrompt(run, task);
+      return auditorPrompt(run, task, settings);
     case 'license':
-      return licensePrompt(run, task);
+      return licensePrompt(run, task, settings);
     case 'compliance':
-      return compliancePrompt(run, task);
+      return compliancePrompt(run, task, settings);
     case 'reviewer':
-      return reviewerPrompt(run, task);
+      return reviewerPrompt(run, task, settings);
   }
 }
 
@@ -289,12 +313,13 @@ export function retryPrompt(kind: 'plan' | 'review' | 'stuck' | 'coverage' | 'aw
  * The Lead's call on a task that has run out of retries. The crew is meant to keep going on its own, so the Lead is
  * asked to decide first and to hand the question to the user only for something that is genuinely theirs to choose.
  */
-export function stuckPrompt(run: CrewRun, task: CrewTask): string {
+export function stuckPrompt(run: CrewRun, task: CrewTask, settings?: AppSettings): string {
   const history = task.reviews.slice(-4).map((review) => `- ${review.reviewer}, round ${review.round}, ${review.verdict}${review.feedback ? `: ${review.feedback.slice(0, 400)}` : ''}`);
   return [
     'You are the Lead. A task has failed or been sent back too many times and the crew has stopped on it. Decide what happens next so the crew can keep working without the user.',
     '',
     `Project goal: ${run.goal}`,
+    ...personContextLines(run),
     `Task: ${task.title}`,
     task.description,
     '',
@@ -304,6 +329,7 @@ export function stuckPrompt(run: CrewRun, task: CrewTask): string {
     `Why it stopped: ${run.ask?.message ?? task.note}`,
     ...(task.note ? [`Last note: ${task.note}`] : []),
     ...(history.length > 0 ? ['', 'Recent verdicts:', ...history] : []),
+    ...localCardRule(run.config, settings),
     '',
     'Reply with only one JSON object:',
     '- {"decision":"retry","guidance":"...","lesson":"..."} when a specific, different instruction would change the outcome. The guidance must say what to do differently; repeating the same request will fail the same way. Add "lesson" only when the cause is the environment (a hook, a missing tool, a rule of the repository) and not this task: one sentence every other agent should follow too.',
@@ -318,13 +344,15 @@ export function stuckPrompt(run: CrewRun, task: CrewTask): string {
  * the plan is. A goal that names a multi-phase plan is often planned one phase at a time, so "done" has to be
  * measured against the goal and not against the tasks written so far.
  */
-export function coveragePrompt(run: CrewRun): string {
+export function coveragePrompt(run: CrewRun, settings?: AppSettings): string {
   const board = run.tasks.filter((task) => !task.proposed);
   return [
     'You are the Lead. Every task on the board is now accepted. Check whether the goal itself is finished.',
     'Read the project, and read any plan or specification file the goal names. Do not change any files.',
     '',
     `Goal: ${run.goal}`,
+    ...personContextLines(run),
+    ...localCardRule(run.config, settings),
     '',
     'Accepted so far:',
     ...board.filter((task) => task.status === 'accepted').slice(0, 40).map((task) => `- ${task.title}`),
@@ -370,6 +398,7 @@ export function askPrompt(run: CrewRun, question: string): string {
     ...plainLanguageLines(run),
     '',
     `Goal: ${run.goal}`,
+    ...personContextLines(run),
     `Crew status: ${run.status}${run.ask ? `; waiting on the person: ${run.ask.message}` : ''}`,
     boardSummary(run),
     ...(board.length > 0 ? ['', 'Tasks:', ...board.slice(0, 30).map((task) => `- ${task.title} [${task.status}${task.note ? `; ${task.note.slice(0, 120)}` : ''}]`)] : []),
@@ -385,13 +414,16 @@ export function askPrompt(run: CrewRun, question: string): string {
  * Away mode: the person is not at the computer, so the Lead is asked whether one of the options it offered is safe to
  * take without them. "none" is the right answer whenever the choice is theirs: it keeps the question waiting.
  */
-export function awayPrompt(run: CrewRun, task: CrewTask): string {
+export function awayPrompt(run: CrewRun, task: CrewTask, settings?: AppSettings): string {
   const options = run.ask?.options ?? [];
   const history = task.reviews.slice(-3).map((review) => `- ${review.reviewer}, round ${review.round}, ${review.verdict}${review.feedback ? `: ${review.feedback.slice(0, 900)}` : ''}`);
   return [
     'You are the Lead. The person is away from the computer and a task is waiting on a question. They asked the crew to keep going and to leave them a list of what to check when they are back.',
     '',
     `Project goal: ${run.goal}`,
+    ...personContextLines(run),
+    PROJECT_CHOICES_RULE,
+    ...localCardRule(run.config, settings),
     `Task: ${task.title}`,
     task.description,
     '',

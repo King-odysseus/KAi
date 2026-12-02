@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildReport, createDefaultCrewConfig, createDefaultSettings, crewConfigSchema } from '@kai/contracts';
+import { DEFAULT_AWAY_POLICY, buildReport, createDefaultCrewConfig, createDefaultSettings, crewConfigSchema } from '@kai/contracts';
 import type { AgentRunRequest, AgentRunResult, CrewConfig, CrewRun } from '@kai/contracts';
 import { crewBatchForLocalResidency, DesktopCrewRunner } from '../apps/desktop/src/main/crew-runner';
 import type { CrewRunnerPorts } from '../apps/desktop/src/main/crew-runner';
@@ -109,6 +109,19 @@ async function runToIdle(runner: DesktopCrewRunner, runId: string): Promise<Crew
 }
 
 describe('crew runner', () => {
+  it('starts Run on its own before planning while leaving plan approvals with the person', async () => {
+    const f = fixture({ plan: [JSON.stringify({
+      tasks: [{ id: 'work', title: 'Build it', role: 'builder', description: 'Work', acceptance: ['Done'], dependsOn: [] }],
+      approvals: [{ what: 'Add a package', why: 'Needed for the feature.' }],
+    })] });
+    const started = await f.runner.start({ projectId: 'p1', goal: 'Build sample log', config: f.config, runOnItsOwn: true }, 1);
+    const run = await runToIdle(f.runner, started.id);
+    expect(run.away).toMatchObject({ enabled: true, minutes: 0, policy: DEFAULT_AWAY_POLICY });
+    expect(run.keepGoing).toBe(true);
+    expect(run.status).toBe('needsYou');
+    expect(run.approvals).toMatchObject([{ what: 'Add a package', status: 'pending' }]);
+  });
+
   it('splits local builder work into atomic reviewed task cards without a hard turn cap', async () => {
     const f = fixture();
     const localConfig = crewConfigSchema.parse({
@@ -284,7 +297,7 @@ describe('crew runner', () => {
     const run = await f.runner.start({ projectId: 'project', goal: 'Build a booking app.', config: f.config }, 1);
     expect(run.briefSnapshot).toContain('Payments: offline');
     const updated = guideCrewRun(run, 'Brief changed since this run began:\n- Payments: offline\n+ Payments: card', '2026-11-01T10:01:00.000Z');
-    expect(updated.goal).toContain('Payments: card');
+    expect(updated.guidanceNotes.join(' ')).toContain('Payments: card');
     expect(updated.feed.at(-1)?.text).toContain('Told the Lead');
   });
 
@@ -554,7 +567,7 @@ describe('crew runner', () => {
     const done = await runToIdle(f.runner, started.id);
     expect(done.status).toBe('completed');
     expect(done.approvals[0]?.status).toBe('approved');
-    expect(done.goal).toContain('The person approved: zod.');
+    expect(done.guidanceNotes.join(' ')).toContain('The person approved: zod.');
     expect(done.chat.at(-1)).toMatchObject({ from: 'you', kind: 'note', text: 'Approved: zod' });
   });
 
@@ -572,7 +585,7 @@ describe('crew runner', () => {
     const held = await runToIdle(f.runner, started.id);
     await f.runner.decide(started.id, held.approvals[0]!.id, false, 1);
     const done = await runToIdle(f.runner, started.id);
-    expect(done.goal).toContain('The person did not approve: zod. Do not add it; find another way.');
+    expect(done.guidanceNotes.join(' ')).toContain('The person did not approve: zod.');
     // A later phase that lists the same thing is not put to them again; they already said no.
     await f.runner.message(started.id, 'work', 'Start the next phase.', 1);
     const next = await runToIdle(f.runner, started.id);
@@ -678,7 +691,7 @@ describe('crew runner', () => {
     const waiting = await runToIdle(f.runner, started.id);
     expect(waiting.status).toBe('needsYou');
     const steered = await f.runner.message(started.id, 'steer', 'Use middleware for the limit.', 1);
-    expect(steered.goal).toContain('Use middleware for the limit.');
+    expect(steered.guidanceNotes.join(' ')).toContain('Use middleware for the limit.');
     expect(steered.chat.map((entry) => entry.kind)).toEqual(['steer', 'note']);
     await expect(f.runner.message(started.id, 'work', 'Build more.', 1)).rejects.toThrow(/finished or been stopped/);
   });

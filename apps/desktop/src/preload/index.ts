@@ -290,6 +290,7 @@ const bridge: KaiDesktopBridge = {
   messageCrew: (runId, kind, text) => ipcRenderer.invoke('crew:message', { runId, kind, text }),
   setCrewAway: (runId, enabled, minutes, policy) => ipcRenderer.invoke('crew:away', { runId, enabled, minutes, ...(policy ? { policy } : {}) }),
   setCrewKeepGoing: (runId, keepGoing) => ipcRenderer.invoke('crew:keep-going', { runId, keepGoing }),
+  setCrewRunOnItsOwn: (runId, enabled) => ipcRenderer.invoke('crew:run-on-its-own', { runId, enabled }),
   updateCrewConfig: (runId, config) => ipcRenderer.invoke('crew:update-config', { runId, config }),
   decideCrewApproval: (runId, approvalId, approve) => ipcRenderer.invoke('crew:decide', { runId, approvalId, approve }),
   acceptCrewPhase: (runId, phase) => ipcRenderer.invoke('crew:accept-phase', { runId, phase }),

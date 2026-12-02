@@ -1141,6 +1141,14 @@ async function startApplication(): Promise<void> {
       if (!project) return null;
       return readFile(path.join(project.path, '.kai', 'spec', 'brief.md'), 'utf8').catch(() => null);
     },
+    projectChoices: async (projectId) => {
+      const root = await projectRootFor(projectId);
+      const [packageText, specText] = await Promise.all([
+        readFile(path.join(root, 'package.json'), 'utf8').catch(() => ''),
+        readFile(path.join(root, '.kai', 'spec', 'brief.md'), 'utf8').catch(() => ''),
+      ]);
+      return `${packageText.slice(0, 40_000)}\n${specText.slice(0, 40_000)}`;
+    },
     notifyChanged: (ownerWindowId, run) => {
       desktopWindows.send(ownerWindowId, 'crew:changed', run);
       // A crew that stops on a question, or finishes, tells the person once. A missed question used to leave it

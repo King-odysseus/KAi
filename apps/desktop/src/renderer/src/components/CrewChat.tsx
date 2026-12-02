@@ -36,7 +36,7 @@ const TAG: Record<CrewChatEntry['kind'], string> = { ask: 'Question', steer: 'St
  * Underneath is the same message box as the Workspace. The person never has to say whether a message is a question, a
  * change of direction or more work: the box works it out and says which it chose, and a small picker overrides it.
  */
-export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoing, onAway, onExplainSimply, onFindPhases, onDecide, onPause, onResume, onStop, onOpenConversation }: {
+export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoing, onAway, onRunOnItsOwn, onExplainSimply, onFindPhases, onDecide, onPause, onResume, onStop, onOpenConversation }: {
   run: CrewRun;
   /** The live "what is each role doing now" strip, shown while the crew works. */
   activity: ReactNode;
@@ -47,6 +47,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
   onStopAsk: () => Promise<void>;
   onKeepGoing: (on: boolean) => Promise<void>;
   onAway: (on: boolean, minutes: number, policy?: CrewAwayPolicy) => Promise<void>;
+  onRunOnItsOwn: (on: boolean) => Promise<void>;
   onExplainSimply: (on: boolean) => Promise<void>;
   onFindPhases: () => Promise<void>;
   onDecide: (approvalId: string, approve: boolean) => void;
@@ -165,6 +166,10 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
   return (
     <section className="ops-panel crew-chat" aria-label="Crew chat">
       <div className="crew-chat-head">
+        <label className="toggle-row">
+          <span><strong>Run on its own</strong><small>{run.away.enabled && run.keepGoing && run.away.minutes === 0 ? 'On: after you answer the plan questions, the Lead decides the rest and the crew carries on through every phase.' : 'Off: the crew follows the away, wait and phase settings below.'}</small></span>
+          <Switch checked={run.away.enabled && run.keepGoing && run.away.minutes === 0} onChange={(event) => void saveSetting(() => onRunOnItsOwn(event.target.checked))} />
+        </label>
         <label className="toggle-row">
           <span>
             <strong>Keep going through every phase</strong>

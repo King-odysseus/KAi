@@ -764,7 +764,8 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'workflows:save-template', async (template) => context.workflowTemplates.save(template));
   handle(context, 'workflows:delete-template', async ({ id }) => context.workflowTemplates.delete(id));
   handle(context, 'crew:list', async ({ projectId }) => context.crew.list(projectId));
-  handle(context, 'crew:start', async ({ projectId, goal, config, keepGoing, explainSimply }, request) => context.crew.start({ projectId, goal, config: config ?? createDefaultCrewConfig((await context.settings.load()).defaultAgent), ...(keepGoing !== undefined ? { keepGoing } : {}), ...(explainSimply !== undefined ? { explainSimply } : {}) }, request.ownerWindowId));
+  handle(context, 'crew:start', async ({ projectId, goal, config, keepGoing, explainSimply, runOnItsOwn }, request) => context.crew.start({ projectId, goal, config: config ?? createDefaultCrewConfig((await context.settings.load()).defaultAgent), ...(keepGoing !== undefined ? { keepGoing } : {}), ...(explainSimply !== undefined ? { explainSimply } : {}), ...(runOnItsOwn ? { runOnItsOwn: true } : {}) }, request.ownerWindowId));
+  handle(context, 'crew:run-on-its-own', async ({ runId, enabled }, request) => context.crew.setRunOnItsOwn(runId, enabled, request.ownerWindowId));
   handle(context, 'crew:interview', async ({ projectId, goal }) => context.crewInterview.run({ projectId, goal }));
   handle(context, 'crew:approve', async ({ runId }, request) => context.crew.approve(runId, request.ownerWindowId));
   handle(context, 'crew:answer', async ({ runId, answer, guidance }, request) => context.crew.answer(runId, answer, guidance, request.ownerWindowId));
@@ -2148,7 +2149,7 @@ export async function runConversationAgent(
   ownerWindowId: number | null = null,
   // Main-process only, never from the renderer: run in a separate copy of the project (a part running side by side).
   // `unattended` answers every question for a run nobody is watching: no approval, and finish instead of carrying on.
-  options: { cwd?: string; unattended?: boolean } = {},
+  options: { cwd?: string; unattended?: boolean; crewApproval?: (approval: DirectApiApprovalRequest) => Promise<boolean | 'ask' | null>; crewApprovalResult?: (approval: DirectApiApprovalRequest, approved: boolean) => Promise<void>; crewChoice?: (approval: DirectApiApprovalRequest) => Promise<string | null | 'ask'> } = {},
 ): Promise<AgentRunResult> {
   const conversation = await context.conversations.get(request.conversationId);
   if (!conversation) throw new NotFoundError('Conversation not found.');
@@ -2474,24 +2475,49 @@ export async function runConversationAgent(
     // Carried through for `ask_user`: the approval card renders these as answer choices, never as allow/deny.
     ...(approval.options ? { options: [...approval.options], ...(approval.allowFreeText ? { allowFreeText: true } : {}) } : {}),
   });
-  const approvals: DirectApiApprovalPort = {
-    // In a build's try, a question about the run going in circles ends the try: help or the report comes next.
-    request: (approval) => approval.runQuestion && buildGuard.trying(conversation.id) ? (buildGuard.stick(conversation.id, approval.title), Promise.resolve(false)) : options.unattended ? Promise.resolve(false) : fullAccessGrants.answers(conversation.id, approval) ? Promise.resolve(true) : new Promise<boolean>((resolve) => {
+  const requestPersonApproval = async (approval: DirectApiApprovalRequest): Promise<boolean> => {
+    const approved = await new Promise<boolean>((resolve) => {
       context.pendingApprovals.set(approval.requestId, {
         conversationId: conversation.id,
         ownerWindowId,
         event: approvalEvent(approval),
         resolve: (result) => resolve(result.approved),
       });
-    }),
-    requestChoice: (approval) => options.unattended ? Promise.resolve(null) : new Promise<string | null>((resolve) => {
-      context.pendingApprovals.set(approval.requestId, {
-        conversationId: conversation.id,
-        ownerWindowId,
-        event: approvalEvent(approval),
-        resolve: (result) => resolve(result.approved ? result.answer ?? null : null),
+    });
+    await options.crewApprovalResult?.(approval, approved).catch(() => undefined);
+    return approved;
+  };
+  const approvals: DirectApiApprovalPort = {
+    // In a build's try, a question about the run going in circles ends the try: help or the report comes next.
+    request: async (approval) => {
+      if (approval.runQuestion && options.crewApproval) {
+        const answer = await options.crewApproval(approval);
+        if (answer === true || answer === false) return answer;
+        return requestPersonApproval(approval);
+      }
+      if (approval.runQuestion && buildGuard.trying(conversation.id)) { buildGuard.stick(conversation.id, approval.title); return false; }
+      if (options.crewApproval) {
+        const answer = await options.crewApproval(approval);
+        if (answer === true || answer === false) return answer;
+        if (answer === 'ask') return requestPersonApproval(approval);
+      }
+      if (options.unattended) return false;
+      if (fullAccessGrants.answers(conversation.id, approval)) return true;
+      return requestPersonApproval(approval);
+    },
+    requestChoice: async (approval) => {
+      const crewAnswer = await options.crewChoice?.(approval);
+      if (crewAnswer !== undefined && crewAnswer !== 'ask') return crewAnswer;
+      if (options.unattended) return null;
+      return new Promise<string | null>((resolve) => {
+        context.pendingApprovals.set(approval.requestId, {
+          conversationId: conversation.id,
+          ownerWindowId,
+          event: approvalEvent(approval),
+          resolve: (result) => resolve(result.approved ? result.answer ?? null : null),
+        });
       });
-    }),
+    },
   };
   // Coach and Architect runs use the selected high-context reviewer/planner; local Builders keep the standard map.
   const coachRepoMapMaxCharacters = request.splitRole === 'architect' || request.displayText?.startsWith('Coach:')

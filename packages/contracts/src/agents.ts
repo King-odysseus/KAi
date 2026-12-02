@@ -156,6 +156,8 @@ export const agentRunRequestSchema = z
     cleanContext: z.boolean().optional(),
     /** Files and check agreed for this individual task; the change guard and Auto's finish check hold the run to them. */
     taskScope: taskScopeSchema.optional(),
+    /** Marks a request as a Crew worker so Crew-only approval rules never affect other scoped builds. */
+    crewRunId: z.string().min(1).max(100).optional(),
     // Which side of the split this run is. The Architect only plans and reviews, changes nothing, and files no lesson.
     splitRole: z.enum(['architect', 'implementer']).optional(),
     /**

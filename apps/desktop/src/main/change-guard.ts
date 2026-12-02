@@ -44,6 +44,13 @@ export class ChangeGuard {
       && (this.scoped ? !inScope(file, this.scope) : !isTestPath(file)));
   }
 
+  /** True only for a scoped file edit whose every changed path is inside the task's list. */
+  changesAreInScope(name: string, input: unknown): boolean {
+    if (!this.scoped) return false;
+    const files = changedBy(name, input).filter((file) => !file.startsWith('.kai/'));
+    return files.length > 0 && files.every((file) => inScope(file, this.scope));
+  }
+
   allow(files: readonly string[]): void {
     for (const file of files) this.allowed.add(normalize(file));
   }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_AWAY_POLICY, MAX_SUB_AGENTS_TOTAL, buildRoadmap, isOwnNetworkApi, phaseKey, roleAccess } from '@kai/contracts';
-import type { CrewAsk, CrewAwayPolicy, CrewChatEntry, CrewConfig, CrewFeedEntry, CrewReview, CrewRole, CrewRun, CrewTask } from '@kai/contracts';
+import { DEFAULT_AWAY_POLICY, MAX_SUB_AGENTS_TOTAL, buildRoadmap, isOwnNetworkApi, modelHostOf, phaseKey, roleAccess } from '@kai/contracts';
+import type { AppSettings, CrewAsk, CrewAwayPolicy, CrewChatEntry, CrewConfig, CrewFeedEntry, CrewReview, CrewRole, CrewRun, CrewTask } from '@kai/contracts';
 import { readReplyObjects } from './reply-json';
 
 /**
@@ -301,8 +301,12 @@ export function continueToNextPhase(run: CrewRun, remaining: readonly string[], 
 export function requestApprovals(run: CrewRun, items: ReadonlyArray<{ what: string; why: string }>, at: string): CrewRun {
   const fresh = items.filter((item) => !run.approvals.some((existing) => existing.what.toLowerCase() === item.what.toLowerCase()));
   if (fresh.length === 0) return run;
-  const added = fresh.map((item, index) => ({ id: `approval-${run.approvals.length + index + 1}`, what: item.what, why: item.why, status: 'pending' as const }));
-  const approvals = [...run.approvals, ...added].slice(-30);
+  const added = fresh.map((item) => ({ id: `approval-${randomUUID()}`, what: item.what, why: item.why, status: 'pending' as const }));
+  const allApprovals = [...run.approvals, ...added];
+  const declinedIds = new Set(allApprovals.filter((item) => item.status === 'declined').map((item) => item.id));
+  const keepCount = Math.max(0, 40 - declinedIds.size);
+  const newestIds = new Set((keepCount > 0 ? allApprovals.filter((item) => item.status !== 'declined').slice(-keepCount) : []).map((item) => item.id));
+  const approvals = allApprovals.filter((item) => declinedIds.has(item.id) || newestIds.has(item.id));
   const count = added.length;
   const message = `Before it builds, the crew needs your OK on ${count} ${count === 1 ? 'thing' : 'things'}: ${added.map((item) => item.what).join(', ')}.`;
   return feed({ ...run, approvals, status: 'needsYou', ask: { reason: 'approval', message } }, { who: 'crew', kind: 'needsYou', text: message }, at);
@@ -319,7 +323,7 @@ export function decideApproval(run: CrewRun, approvalId: string, approve: boolea
   const approvals = run.approvals.map((item) => (item.id === approvalId ? { ...item, status: approve ? ('approved' as const) : ('declined' as const) } : item));
   const note = approve
     ? `The person approved: ${approval.what}.`
-    : `The person did not approve: ${approval.what}. Do not add it; find another way.`;
+    : `The person did not approve: ${approval.what}. Do not add or do this, even if a task description says to; find another way.`;
   let next = addChat(guideCrewRun({ ...run, approvals }, note, at), { from: 'you', kind: 'note', text: approve ? `Approved: ${approval.what}` : `Did not approve: ${approval.what}` }, at);
   const waiting = approvals.some((item) => item.status === 'pending');
   if (!waiting && next.ask?.reason === 'approval') {
@@ -751,9 +755,37 @@ export function repeatsFailure(previousNote: string, error: string): boolean {
 export function guideCrewRun(run: CrewRun, guidance: string, at: string): CrewRun {
   const note = guidance.trim().slice(0, 2_000);
   if (!note) return run;
-  const heading = '\n\nNew guidance from you:\n';
-  const goal = `${run.goal.slice(0, Math.max(0, 4_000 - heading.length - note.length))}${heading}${note}`;
-  return feed({ ...run, goal, updatedAt: at }, { who: 'you', kind: 'info', text: `Told the Lead: ${shorten(note)}` }, at);
+  const notes = [...(run.guidanceNotes ?? []), note].slice(-40);
+  while (notes.reduce((sum, item) => sum + item.length, 0) > 20_000) notes.shift();
+  return feed({ ...run, guidanceNotes: notes, updatedAt: at }, { who: 'you', kind: 'info', text: `Told the Lead: ${shorten(note)}` }, at);
+}
+
+/** The decisions and accumulated guidance that must accompany every agent's view of the work. */
+export function personContextLines(run: Partial<Pick<CrewRun, 'approvals' | 'guidanceNotes'>>): string[] {
+  const decided = (run.approvals ?? []).filter((item) => item.status === 'approved' || item.status === 'declined');
+  return [
+    ...(decided.length ? ['', 'What the person decided:', ...decided.map((item) => item.status === 'approved'
+      ? `- Approved: ${item.what}${item.why ? ` (${item.why})` : ''}`
+      : `- Do not add or do this, even if a task description says to: ${item.what}${item.why ? ` (${item.why})` : ''}`)] : []),
+    ...(run.guidanceNotes?.length ? ['', 'Guidance from the person (all notes still apply):', ...run.guidanceNotes.map((note) => `- ${note}`)] : []),
+  ];
+}
+
+/** Omits a remembered UI-kit convention when the run's brief clearly names a different kit. */
+export function projectConventions(conventions: string, projectText?: string | null): string {
+  if (!conventions.trim() || !projectText) return conventions.trim();
+  const names = ['shadcn/ui', 'flowbite', 'material ui', 'mui', 'chakra ui', 'bootstrap', 'ant design', 'mantine', 'semantic ui', 'radix ui'];
+  const text = projectText.toLowerCase();
+  const selected = names.filter((name) => text.includes(name));
+  if (text.includes('flowbite-react')) selected.push('flowbite');
+  if (text.includes('@mui/material')) selected.push('mui');
+  if (text.includes('@chakra-ui/react')) selected.push('chakra ui');
+  if (text.includes('react-bootstrap')) selected.push('bootstrap');
+  if (text.includes('"antd"')) selected.push('ant design');
+  if (text.includes('@mantine/core')) selected.push('mantine');
+  const uniqueSelected = [...new Set(selected)];
+  if (uniqueSelected.length !== 1) return conventions.trim();
+  return conventions.split(/\r?\n/).filter((line) => !names.some((name) => name !== uniqueSelected[0] && line.toLowerCase().includes(name))).join('\n').trim();
 }
 
 /** A limit that has been reached, as a question for the user, or null while the run is inside all of them. */
@@ -814,13 +846,14 @@ export function boardSummary(run: Pick<CrewRun, 'tasks'>): string {
  * The brief a worker gets: its task, the criteria, the Lead's latest feedback and the state of the board. It is the
  * same whether or not a model wrote any of it, which is why it costs a few hundred tokens instead of a history.
  */
-export function taskBrief(run: CrewRun, taskId: string, conventions = ''): string {
+export function taskBrief(run: CrewRun, taskId: string, conventions = '', settings?: AppSettings): string {
   const task = taskOf(run, taskId);
   const role = roleOf(run.config, task.role);
   const feedback = [...task.reviews].reverse().find((item) => item.verdict === 'sendBack');
   const writes = role && roleAccess(role) === 'edit';
   return [
     `Project goal: ${run.goal}`,
+    ...personContextLines(run),
     '',
     `Your task: ${task.title}`,
     task.description,
@@ -830,11 +863,14 @@ export function taskBrief(run: CrewRun, taskId: string, conventions = ''): strin
     ...task.acceptance.map((criterion, index) => `${index + 1}. ${criterion}`),
     ...(feedback ? ['', `The Lead sent this back (round ${feedback.round}). Fix exactly this:`, feedback.feedback] : []),
     ...(task.designRef ? ['', `This task builds the design page ${task.designRef}. Match it.`] : []),
-    ...(conventions.trim() ? ['', 'How this developer usually builds things:', conventions.trim()] : []),
+    ...(projectConventions(conventions, run.briefSnapshot) ? ['', 'Developer conventions (follow only when the project has not chosen otherwise):', projectConventions(conventions, run.briefSnapshot)] : []),
+    'Project choices have priority: the UI library, styling approach and stack already used by this project or named in its spec always win over habits, remembered preferences or instructions from other projects. Never propose replacing them or ask approval to replace them. Only suggest a usual preference if the project has chosen nothing.',
     '',
     boardSummary(run),
     '',
     writes ? 'You may change files. Keep the change to this task, run the relevant checks, and report the files you changed.' : 'Do not change any files. Report what you found.',
+    ...(task.description.match(/^\s*Change only:/i) ? ['The Change only file list is the task scope. Changes inside that list are allowed; ask only for files outside it.'] : []),
+    ...(role && isLocalRole(role, settings) ? ['This builder runs on the person\'s own hardware. One card is one small change, preferably one file and at most two files including a test; one behavior; about 100 to 150 new lines at most; and 1 to 3 acceptance checks. Never combine install with configure, schema with logic, logic with UI, or UI with wiring. The card description must start "Change only: ...", name what to read, and state exactly what to produce.'] : []),
     ...(writes ? ['', 'Builder checklist for this task:', '- Check ownership and authorization before changing or exposing data.', '- Check input size limits before reading or parsing user-controlled input.', '- Keep secrets and personal data out of logs and reports.', '- After any wait, recheck that this task and project session are still active.', '- Add or update tests for every new behavior.', '- For every acceptance criterion, report the concrete file, command, or observed result that proves it. If you cannot verify one, say so clearly.', ...(run.config.checkCommand ? [`- Run the project check command: ${run.config.checkCommand}`] : ['- No project check command is available; report the work as unverified.'])] : []),
     'For anything that shows on screen, check it yourself in the running app with the browser tools (the playwright tools) rather than asking the person to look.',
     ...(writes && !run.config.commitWork ? ['Do not run git commit or git push, and do not stage files. Leave your changes uncommitted: the person reviews them and commits when the phase is done.'] : []),
@@ -858,16 +894,16 @@ export function helperChoiceFor(subAgents: number): 'off' | '2' | '3' | '4' | '5
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** A role that runs on this computer or the home network: a small model that needs small cards and a round limit. */
-export function isLocalRole(role: Pick<CrewRole, 'execution' | 'api'>): boolean {
-  return role.execution === 'api' && Boolean(role.api && isOwnNetworkApi(role.api));
+export function isLocalRole(role: Pick<CrewRole, 'execution' | 'api'>, settings?: AppSettings): boolean {
+  return role.execution === 'api' && Boolean(role.api && (settings ? modelHostOf(role.api, settings) !== 'cloud' : isOwnNetworkApi(role.api)));
 }
 
 /**
  * Whether this attempt at a card goes to the stronger model. `attempt` counts builds of the card including this one.
  * Only a local builder escalates, only when the crew is set to local first, and only after it has had its attempts.
  */
-export function shouldEscalate(config: CrewConfig, role: Pick<CrewRole, 'execution' | 'api'>, attempt: number): boolean {
-  return config.savings.localFirst && isLocalRole(role) && attempt > config.savings.escalateAfter;
+export function shouldEscalate(config: CrewConfig, role: Pick<CrewRole, 'execution' | 'api'>, attempt: number, settings?: AppSettings): boolean {
+  return config.savings.localFirst && isLocalRole(role, settings) && attempt > config.savings.escalateAfter;
 }
 
 /**
@@ -875,7 +911,7 @@ export function shouldEscalate(config: CrewConfig, role: Pick<CrewRole, 'executi
  * are the stronger target's: the crew's chosen one, else the Lead's. Null when there is nothing stronger to use (no Lead
  * target, or the chosen target is itself local), so a card is never "escalated" to the same kind of model.
  */
-export function escalatedRole(config: CrewConfig, role: CrewRole): CrewRole | null {
+export function escalatedRole(config: CrewConfig, role: CrewRole, settings?: AppSettings): CrewRole | null {
   const lead = config.roles.find((item) => item.kind === 'lead');
   const target = config.escalation
     ?? (lead ? { execution: lead.execution, agent: lead.agent, ...(lead.model ? { model: lead.model } : {}), ...(lead.api ? { api: lead.api } : {}) } : null);
@@ -884,7 +920,7 @@ export function escalatedRole(config: CrewConfig, role: CrewRole): CrewRole | nu
   const stronger: CrewRole = target.execution === 'api' && target.api
     ? { ...rest, execution: 'api', route: 'direct', agent: target.agent ?? lead?.agent ?? role.agent, api: target.api, ...(target.api.model ? { model: target.api.model } : {}) }
     : { ...rest, execution: 'cli', route: lead?.route ?? 'direct', agent: target.agent ?? lead?.agent ?? role.agent, ...(target.model ? { model: target.model } : {}) };
-  return isLocalRole(stronger) ? null : stronger;
+  return isLocalRole(stronger, settings) ? null : stronger;
 }
 
 /** Records who built a card and counts it, so the screen can say how much of the building stayed on the person's models. */

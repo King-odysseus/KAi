@@ -329,6 +329,8 @@ export const crewRunSchema = z
     id: z.string().min(1),
     projectId: z.string().min(1),
     goal: z.string().trim().min(1).max(4_000),
+    // Free-text guidance is separate from the goal and approvals, so later notes cannot erase earlier decisions.
+    guidanceNotes: z.array(z.string().trim().min(1).max(2_000)).max(40).default([]),
     // The brief as the user handed it to this run, used to detect later Studio edits.
     briefSnapshot: z.string().max(200_000).nullable().default(null),
     status: crewRunStatusSchema,
@@ -361,7 +363,7 @@ export const crewRunSchema = z
     // Each time a task was stopped for costing far more than a usual task, so the next stop for it comes later.
     spendAsked: z.array(z.string().max(60)).max(200).default([]),
     // Things waiting for, or already given, the person's yes or no.
-    approvals: z.array(crewApprovalSchema).max(30).default([]),
+    approvals: z.array(crewApprovalSchema).max(200).default([]),
     // What the Lead found still undone when the board finished, so "done" says what is and is not.
     remaining: z.array(z.string().max(300)).max(20).default([]),
     // The conversation the crew works in, so the person can open the full transcript of what it did.
@@ -438,6 +440,7 @@ export const crewStartInputSchema = z
     // What the start interview settled, when it was used: carry on through every phase, and write simply.
     keepGoing: z.boolean().optional(),
     explainSimply: z.boolean().optional(),
+    runOnItsOwn: z.boolean().optional(),
   })
   .strict();
 export type CrewStartInput = z.infer<typeof crewStartInputSchema>;
@@ -472,6 +475,7 @@ export const crewExplainSimplyInputSchema = z.object({ runId: z.string().min(1),
 
 export const crewAwayInputSchema = z.object({ runId: z.string().min(1), enabled: z.boolean(), minutes: z.number().int().min(0).max(240), policy: crewAwayPolicySchema.optional() }).strict();
 export const crewKeepGoingInputSchema = z.object({ runId: z.string().min(1), keepGoing: z.boolean() }).strict();
+export const crewRunOnItsOwnInputSchema = z.object({ runId: z.string().min(1), enabled: z.boolean() }).strict();
 
 /**
  * The short interview before a crew plans: what the Lead understood, and the few things it could not tell from the

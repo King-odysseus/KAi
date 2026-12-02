@@ -112,6 +112,7 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [draft, setDraft] = useState<CrewConfig>(() => createDefaultCrewConfig(settings.defaultAgent));
   const [goal, setGoal] = useState('');
+  const [runOnItsOwn, setRunOnItsOwn] = useState(false);
   const [tab, setTab] = usePersistentChoice<Tab>('kai.tab.crew', 'board', TABS.map((item) => item.id));
   const [guidance, setGuidance] = useState('');
   /** The start interview: null when not in use, 'loading' while the Lead reads the goal, then its questions. */
@@ -231,6 +232,11 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
   async function away(on: boolean, minutes: number, policy?: CrewAwayPolicy): Promise<void> {
     if (!activeRun) return;
     reconcile(unwrap(await window.kaiDesktop.setCrewAway(activeRun.id, on, minutes, policy)));
+  }
+
+  async function setRunOnItsOwnForActive(on: boolean): Promise<void> {
+    if (!activeRun) return;
+    reconcile(unwrap(await window.kaiDesktop.setCrewRunOnItsOwn(activeRun.id, on)));
   }
 
   async function explainSimply(on: boolean): Promise<void> {
@@ -377,6 +383,7 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
     await run(async () => unwrap(await window.kaiDesktop.startCrew({
       projectId: activeProject.id, goal: finalGoal, config: parsed.data,
       ...(keepGoingChoice !== undefined ? { keepGoing: keepGoingChoice } : {}),
+      ...(runOnItsOwn ? { runOnItsOwn: true } : {}),
     })));
     setInterview(null);
     setTab('board');
@@ -509,6 +516,7 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
                 <label className="workflow-field" htmlFor="crew-goal"><span>What should the crew build?</span></label>
                 <Textarea id="crew-goal" rows={4} value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="For example: build the Zeta log viewer with search, saved filters and sign-in." />
                 <div className="crew-start-row">
+                  <label className="toggle-row"><span><strong>Run on its own</strong><small>{runOnItsOwn ? 'On: after you answer the plan questions, the Lead decides the rest and the crew carries on through every phase.' : 'Off: you can change the away and phase settings separately.'}</small></span><Switch checked={runOnItsOwn} onChange={(event) => setRunOnItsOwn(event.target.checked)} /></label>
                   <label className="workflow-field" htmlFor="crew-autonomy"><span>Autonomy</span>
                     <Select id="crew-autonomy" value={draft.autonomy} onChange={(event) => updateDraft((current) => ({ ...current, autonomy: event.target.value as AutonomyMode }))}>
                       {AUTONOMY.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
@@ -569,7 +577,7 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
               onSavings={(patch) => updateDraft((current) => ({ ...current, savings: { ...current.savings, ...patch } }))} />
           )}
           {tab === 'chat' && (activeRun
-            ? <CrewChat run={activeRun} activity={<LiveActivity run={activeRun} />} working={working} onSend={sendMessage} onStopAsk={stopAsk} onKeepGoing={keepGoing} onAway={away} onExplainSimply={explainSimply} onFindPhases={findPhases} onDecide={decideApproval}
+            ? <CrewChat run={activeRun} activity={<LiveActivity run={activeRun} />} working={working} onSend={sendMessage} onStopAsk={stopAsk} onKeepGoing={keepGoing} onAway={away} onRunOnItsOwn={setRunOnItsOwnForActive} onExplainSimply={explainSimply} onFindPhases={findPhases} onDecide={decideApproval}
                 onPause={() => void run(async () => unwrap(await window.kaiDesktop.pauseCrew(activeRun.id)))}
                 onResume={() => void run(async () => unwrap(await window.kaiDesktop.resumeCrew(activeRun.id)))}
                 onStop={() => void run(async () => unwrap(await window.kaiDesktop.stopCrew(activeRun.id)))}
