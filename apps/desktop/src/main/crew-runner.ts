@@ -1552,6 +1552,14 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
     return { value: second.status === 'completed' ? parse(second.output) : null, costUsd, raw: [first.output, second.output].filter(Boolean).join('\n--- retry ---\n'), callFailed: first.status === 'failed' || second.status === 'failed' };
   }
 
+  /** With the person away, a command-line Claude cannot ask anyone, so it is given its list of commands up front. */
+  private awayCommands(active: ActiveRun, role: CrewRole, noTools: boolean): Pick<AgentRunRequest, 'crewCommands'> {
+    const { away } = active.run;
+    if (noTools || !away.enabled || role.execution !== 'cli' || role.agent !== 'claude') return {};
+    if (roleAccess(role) !== 'edit') return { crewCommands: 'check' };
+    return { crewCommands: (away.policy ?? DEFAULT_AWAY_POLICY).dependencies ? 'build-with-installs' : 'build' };
+  }
+
   private async call(active: ActiveRun, role: CrewRole, prompt: string, options: { fresh: boolean; effortFrom?: string; cwd?: string; conversationId?: string; label?: string; escalate?: boolean; taskScope?: TaskScope; crewApproval?: boolean; taskId?: string; unattended?: boolean }): Promise<CallResult> {
     // A stop that lands while an agent is between attempts must not be followed by a new agent that nothing cancels.
     if (active.cancelled) return { status: 'failed', output: '', error: 'Stopped before this started.' };
@@ -1572,6 +1580,7 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
       ...(options.fresh ? { freshSession: true } : {}),
       ...(options.taskScope ? { taskScope: options.taskScope } : {}),
       crewRunId: active.run.id,
+      ...this.awayCommands(active, role, options.crewApproval === false),
       // The log shows a short line, not the whole brief.
       ...(options.label ? { displayText: options.label.replace(/\s+/g, ' ').trim().slice(0, 500) } : {}),
     };

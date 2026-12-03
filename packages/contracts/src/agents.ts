@@ -158,6 +158,8 @@ export const agentRunRequestSchema = z
     taskScope: taskScopeSchema.optional(),
     /** Marks a request as a Crew worker so Crew-only approval rules never affect other scoped builds. */
     crewRunId: z.string().min(1).max(100).optional(),
+    /** Set by a crew whose person is away: which development commands a command-line Claude may run without asking. */
+    crewCommands: z.enum(['build', 'build-with-installs', 'check']).optional(),
     // Which side of the split this run is. The Architect only plans and reviews, changes nothing, and files no lesson.
     splitRole: z.enum(['architect', 'implementer']).optional(),
     /**

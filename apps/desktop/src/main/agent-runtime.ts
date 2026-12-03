@@ -16,6 +16,7 @@ import type {
 import { CLI_API_KEY_ENV, effortFitsAgent } from '@kai/contracts';
 import { buildGuard } from './build-guard';
 import { pushBlockEnv } from './build-safety';
+import { claudeCrewPermissions } from './crew-cli-commands';
 import { withRepeatNotice } from './repeat-watch';
 
 /** How long to keep reading a finished process's output before giving up on pipes a background process still holds. */
@@ -567,7 +568,7 @@ export class DesktopAgentRuntime {
 
     // A command-line agent cannot be stopped command by command, so pushing is switched off for all it starts: in a
     // build, and in a run that must ask first, which a command-line agent has no way to do.
-    if (buildGuard.rules(request.conversationId) || request.askBeforePublish) environment = { ...environment, ...pushBlockEnv(environment) };
+    if (buildGuard.rules(request.conversationId) || request.askBeforePublish || request.crewCommands) environment = { ...environment, ...pushBlockEnv(environment) };
 
     const proxyBaseUrl = request.route === 'proxy' && (request.agent === 'qwen' || request.agent === 'codex')
       ? environment.OPENAI_BASE_URL
@@ -961,7 +962,7 @@ export function claudeDisallowedTools(rules: readonly PermissionRule[] | undefin
 }
 
 export function buildAgentArgs(
-  request: Pick<AgentRunRequest, 'agent' | 'prompt' | 'autonomy' | 'reasoning' | 'permissionRules'>,
+  request: Pick<AgentRunRequest, 'agent' | 'prompt' | 'autonomy' | 'reasoning' | 'permissionRules' | 'crewCommands'>,
   cwd: string,
   resumeSessionId?: string,
   customPermissions?: Partial<Record<PermissionKey, boolean>>,
@@ -999,7 +1000,9 @@ export function buildAgentArgs(
   }
 
   if (request.agent === 'claude') {
-    const permissionMode = claudePermission(request.autonomy, customPermissions);
+    const chosenMode = claudePermission(request.autonomy, customPermissions);
+    const crew = request.crewCommands && chosenMode !== 'bypassPermissions' ? claudeCrewPermissions(request.crewCommands) : null;
+    const permissionMode = crew?.mode ?? chosenMode;
     // stream-json, not one JSON result at the end: it reports each message as it is written and names the tools the
     // run used, which is the difference between a claude run being legible while it works and being a blank hour
     // followed by a paragraph. `--verbose` is what the format requires. The CLI's own notices go to stderr, so they
@@ -1007,7 +1010,8 @@ export function buildAgentArgs(
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permissionMode];
     if (permissionMode === 'bypassPermissions') args.push('--dangerously-skip-permissions');
     // Whole-tool denials the harness can express. Command and path rules stay KAI-side: Claude has no flag for them.
-    const denied = claudeDisallowedTools(request.permissionRules);
+    const denied = [...claudeDisallowedTools(request.permissionRules), ...(crew?.denied ?? [])];
+    if (crew) args.push('--allowedTools', ...crew.allowed);
     if (denied.length > 0 && permissionMode !== 'bypassPermissions') args.push('--disallowedTools', ...denied);
     args.push(...modelArgs);
     if (effort) args.push('--effort', effort);
