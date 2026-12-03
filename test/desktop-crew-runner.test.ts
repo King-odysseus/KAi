@@ -1137,10 +1137,10 @@ describe('crew runner', () => {
     let calls = 0;
     const f = fixture({}, { checkCommand: 'npm test' });
     // Failing from the start means no task is blamed; the final check fails once too, then passes after the fix task.
-    f.ports.runCheck = async (_project, command) => { f.checks.push(command); calls += 1; return { passed: calls > 2, output: 'FAIL src/a.test.ts' }; };
+    f.ports.runCheck = async (_project, command) => { f.checks.push(command); calls += 1; return { passed: calls > 4, output: 'FAIL src/a.test.ts' }; };
     const started = await f.runner.start({ projectId: 'p1', goal: 'Build sample log', config: f.config }, 1);
     const run = await runToIdle(f.runner, started.id);
-    expect(f.checks).toEqual(['npm test', 'npm test', 'npm test']);
+    expect(run.tasks.flatMap((task) => task.reviews).some((review) => review.reviewer === 'check' && review.verdict === 'sendBack')).toBe(false);
     expect(run.tasks.map((task) => task.id)).toContain('check-fix-1');
     expect(run.status).toBe('completed');
   });

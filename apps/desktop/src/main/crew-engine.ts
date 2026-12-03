@@ -967,6 +967,15 @@ export function failBuild(run: CrewRun, taskId: string, error: string, at: strin
     };
     return feed({ ...patchTask(run, taskId, (item) => ({ ...item, status: 'needsYou', note }), at), status: 'needsYou', ask }, { who: 'crew', kind: 'needsYou', text: ask.message, taskId }, at);
   }
+  // The model process died under the builder. That says nothing about whether it can do the card, so the attempt is
+  // given back (it would otherwise bring the hand-over to the stronger model closer), a limited number of times.
+  if (isModelCrash(error)) {
+    const crashes = task.note.startsWith('Model crashed') ? Number(task.note.match(/\((\d+)\)/)?.[1] ?? 1) + 1 : 1;
+    if (crashes <= MAX_MODEL_CRASH_RETRIES) {
+      const note = `Model crashed (${crashes}): ${shorten(error, 200)}`;
+      return feed(patchTask(run, taskId, (item) => ({ ...item, status: 'backlog', note, round: Math.max(0, item.round - 1) }), at), { who: task.assignedTo ?? 'builder', kind: 'info', text: `The model crashed while it built "${task.title}". That is not the work's fault, so it is tried again without using up an attempt (${crashes} of ${MAX_MODEL_CRASH_RETRIES}).`, taskId }, at);
+    }
+  }
   // The connection to the agent's provider was cut ("terminated"): nothing about the work went wrong, so it is retried
   // without counting as a failed attempt, up to three times in a row.
   if (isConnectionDrop(error)) {
@@ -990,6 +999,12 @@ export function failBuild(run: CrewRun, taskId: string, error: string, at: strin
 export const MAX_CONNECTION_DROPS = 3;
 
 /** Whether an agent's failure is its connection being cut (a stream ended early), rather than the work going wrong. */
+export const MAX_MODEL_CRASH_RETRIES = 2;
+/** The model server saying its own process died, as opposed to the agent failing at the work. */
+export function isModelCrash(error: string): boolean {
+  return /model has crashed|model (?:process )?crashed/i.test(error);
+}
+
 export function isConnectionDrop(error: string): boolean {
   return /^\s*(?:TypeError:\s*)?terminated\s*$|ECONNRESET|socket hang up|other side closed|UND_ERR_SOCKET|fetch failed|network connection was lost|stream (?:was )?(?:closed|ended) (?:unexpectedly|early)/i.test(cleanError(error));
 }

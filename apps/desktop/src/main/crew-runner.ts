@@ -4,7 +4,7 @@ import type { AgentRunRequest, AgentRunResult, AppSettings, ConversationOrigin, 
 import type { DirectApiApprovalRequest } from './direct-provider-runtime';
 import {
   acceptPhase, addNotes, clearNotes, phaseToPauseAfter, setPauseAfter, openTasks, reopenOpenTasks, addChat, addCheckFix, addSpend, addTasks, continueToNextPhase, decideApproval, isBareContinue, mergeChat, phaseFromFollowUp, requestApprovals, resetForRevert, ruleBlock, isUsageLimit, setTaskCheckpoint, tasksToRebuild, teachBlockers, answerAsk, enforceLimits, failBuild, failBuildSmart, helperChoiceFor, isFinished, parseReview, pickTasks, reviewTask,
-  clearSettledAsk, escalatedRole, noteBuild, noteEscalation, shouldEscalate, reassignReadOnlyTasks, resolveStuck, roleAccess, settle, startFollowUp, stuckTask, startTask, uniqueTaskIds, submitTask, subAgentsFor, taskBrief, unfinishedReason, guideCrewRun, offerOptions, awayEligible, applyAwayPick, applyTriage, repeatsFailure, setAway, parkAsk, parkableAsk, queueAsks, askTaskSpend, isConnectionDrop, recordAwayDecision, personContextLines, projectConventions,
+  clearSettledAsk, escalatedRole, noteBuild, noteEscalation, shouldEscalate, reassignReadOnlyTasks, resolveStuck, roleAccess, settle, startFollowUp, stuckTask, startTask, uniqueTaskIds, submitTask, subAgentsFor, taskBrief, unfinishedReason, guideCrewRun, offerOptions, awayEligible, applyAwayPick, applyTriage, repeatsFailure, setAway, parkAsk, parkableAsk, queueAsks, askTaskSpend, isConnectionDrop, recordAwayDecision, isModelCrash, personContextLines, projectConventions,
 } from './crew-engine';
 import { askPrompt, awayPrompt, parseAwayChoice, coveragePrompt, parseCoverage, parsePlanFull, parseStuckDecision, planPrompt, retryPrompt, reviewPrompt, reviewRolePrompt, splitLocalTasksPrompt, stuckPrompt, type PlannedTask } from './crew-prompts';
 import { excerptSection, pathsMentioned, type Excerpt } from './crew-excerpts';
@@ -905,6 +905,25 @@ export class DesktopCrewRunner {
     await this.commit(active, { ...run, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: 'crew', kind: 'info' as const, text: `"${command}" already fails before any task, so it is only checked once everything is accepted.` }] });
   }
 
+  /**
+   * A new project has no working check when the crew starts: there is nothing to run, or it fails before any code
+   * exists. It is tried again as cards are built, and once it passes every later card is held to it. Without this a
+   * whole run stays unverified because of how the project looked in its first minute.
+   */
+  private async retryCheck(active: ActiveRun): Promise<boolean> {
+    let command = active.run.config.checkCommand;
+    if (!command) {
+      command = (await this.ports.suggestCheck?.(active.run.projectId).catch(() => null))?.trim() ?? '';
+      if (!command) return false;
+    }
+    const check = await this.ports.runCheck(active.run.projectId, command, active.controller.signal).catch(() => null);
+    if (active.cancelled || !check?.passed) return false;
+    active.baselineFailing = false;
+    const run: CrewRun = { ...active.run, config: { ...active.run.config, checkCommand: command as string } };
+    await this.commit(active, this.info(run, `"${command}" passes now, so every card from here is checked with it.`));
+    return true;
+  }
+
   private async loop(active: ActiveRun): Promise<void> {
     await this.measureBaseline(active);
     await this.preflightTasks(active);
@@ -1144,6 +1163,11 @@ export class DesktopCrewRunner {
       const block = ruleBlock(error);
       if (block) await this.ports.blockers?.save(base.projectId, { key: block.key, note: block.note }).catch(() => undefined);
     }
+    // A crash that was given back its attempt waits a moment for the model to come back, and is not put to the Lead.
+    if (isModelCrash(error) && next.tasks.find((item) => item.id === taskId)?.note.startsWith('Model crashed')) {
+      await this.wait(active, this.dropRetryMs);
+      return;
+    }
     if (isConnectionDrop(error)) {
       // The provider cut the stream: a short wait before the free retry, so it is not cut again straight away.
       await this.wait(active, this.dropRetryMs);
@@ -1290,9 +1314,12 @@ export class DesktopCrewRunner {
 
     // The project's own check comes before any opinion: a task that breaks it is sent back with the output, so a break
     // is found one task after it happens, not after every task has been accepted. Runs once per round.
+    const passedNow = mayChangeFiles && (!active.run.config.checkCommand || active.baselineFailing) ? await this.retryCheck(active) : false;
+    if (active.cancelled) return;
     const checkCommand = active.run.config.checkCommand;
     if (checkCommand && mayChangeFiles && !active.baselineFailing && !task().reviews.some((review) => review.reviewer === CHECK_REVIEWER && review.round === task().round)) {
-      const check = await this.ports.runCheck(active.run.projectId, checkCommand, active.controller.signal);
+      // A check that has just passed for this card is not run a second time.
+      const check = passedNow ? { passed: true, output: '' } : await this.ports.runCheck(active.run.projectId, checkCommand, active.controller.signal);
       if (active.cancelled) return;
       if (!check.passed) {
         const tail = check.output.trim().slice(-1_500);
