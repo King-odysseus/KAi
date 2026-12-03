@@ -110,7 +110,6 @@ export async function checkPackageStarts(buildDirectory, {
       cwd: path.dirname(path.resolve(buildDirectory)),
       env: cleanEnvironment,
       stdio: 'ignore',
-      windowsHide: true,
     });
     const exit = await waitForExit(child, timeoutMs);
     if (exit) throw new Error(`The package exited before the startup check completed (code ${exit.code ?? 'none'}, signal ${exit.signal ?? 'none'}).`);
@@ -120,7 +119,8 @@ export async function checkPackageStarts(buildDirectory, {
     try {
       if (child && child.exitCode === null && child.signalCode === null && child.pid) await killTree(child.pid);
     } finally {
-      await rm(userDataDirectory, { recursive: true, force: true });
+      // Windows holds the app's files for a moment after it ends; a leftover temp folder is not a reason to refuse.
+      await rm(userDataDirectory, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }).catch(() => undefined);
     }
   }
   if (!aliveAfterTimeout) throw new Error('The package did not remain running for the startup check.');
