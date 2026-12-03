@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_AWAY_POLICY, buildReport, createDefaultCrewConfig, createDefaultSettings, crewConfigSchema } from '@kai/contracts';
+import { DEFAULT_AWAY_POLICY, buildReport, createDefaultCrewConfig, createDefaultSettings, crewConfigSchema, crewRunSchema } from '@kai/contracts';
 import type { AgentRunRequest, AgentRunResult, CrewConfig, CrewRun } from '@kai/contracts';
-import { crewBatchForLocalResidency, DesktopCrewRunner } from '../apps/desktop/src/main/crew-runner';
+import { applyLoopTaskSplit, crewBatchForLocalResidency, DesktopCrewRunner } from '../apps/desktop/src/main/crew-runner';
 import type { CrewRunnerPorts } from '../apps/desktop/src/main/crew-runner';
 import type { ParallelSession } from '../apps/desktop/src/main/parallel-session';
 import { parsePlan, planPrompt, reviewPrompt } from '../apps/desktop/src/main/crew-prompts';
@@ -58,13 +58,17 @@ interface Script {
   /** What a failed build says went wrong. */
   buildError?: string;
   costPerCall?: number;
+  buildCutoffs?: number;
+  buildCutoffsFor?: Record<string, number>;
+  buildCutoffsSequence?: number[];
+  split?: string[];
 }
 
 function fixture(script: Script = {}, patch: Partial<CrewConfig> = {}) {
   const requests: AgentRunRequest[] = [];
   const saved = new Map<string, CrewRun>();
   const notifications: CrewRun[] = [];
-  let plans = 0, leads = 0, securities = 0, builds = 0, stucks = 0, coverages = 0, aways = 0;
+  let plans = 0, leads = 0, securities = 0, builds = 0, stucks = 0, coverages = 0, aways = 0, splits = 0, cutoffBuilds = 0;
   const checks: string[] = [];
   const pick = (list: string[] | undefined, index: number, fallback: string): string => (list && list.length > 0 ? list[Math.min(index, list.length - 1)]! : fallback);
 
@@ -75,6 +79,7 @@ function fixture(script: Script = {}, patch: Partial<CrewConfig> = {}) {
       const cost = script.costPerCall ?? 0;
       const reply = (output: string, status: 'completed' | 'failed' = 'completed', error?: string): AgentRunResult =>
         ({ conversation: {} as never, status, output, ...(error ? { error } : {}), costUsd: cost });
+      if (request.prompt.includes('Split only the oversized local-builder cards')) return reply(pick(script.split, splits++, '{"tasks":[]}'));
       if (request.prompt.includes('You are the Lead of a small crew')) return reply(pick(script.plan, plans++, PLAN));
       if (request.prompt.includes('You are the security reviewer')) return reply(pick(script.security, securities++, '{"verdict":"accept"}'));
       if (request.prompt.includes('You are the reviewer.')) return reply('{"verdict":"accept"}');
@@ -87,7 +92,8 @@ function fixture(script: Script = {}, patch: Partial<CrewConfig> = {}) {
       if (request.prompt.includes('is asking you a question')) return reply(script.answer ?? 'Phase 0 is finished.');
       builds += 1;
       if (builds <= (script.buildFails ?? 0)) return reply('', 'failed', script.buildError ?? 'The agent crashed.');
-      return reply(script.buildOutput ?? 'Built it.');
+      const cutoffs = script.buildCutoffsFor?.[request.displayText ?? ''] ?? script.buildCutoffsSequence?.[cutoffBuilds++] ?? script.buildCutoffs;
+      return { ...reply(script.buildOutput ?? 'Built it.'), ...(cutoffs === undefined ? {} : { replyCutoffs: cutoffs }) };
     },
     cancelAgent: () => true,
     runCheck: async (_project, command) => { checks.push(command); return { passed: true, output: 'ok' }; },
@@ -139,6 +145,98 @@ describe('crew runner', () => {
     expect(builder?.toolRoundLimit).toBeUndefined();
     expect(builder?.prompt).toContain('This is a deliberately small Crew task for a local model');
     expect(run.tasks.map((task) => task.status)).toEqual(['accepted', 'accepted']);
+  });
+
+  it('replaces a local card after four provider cut-offs and leaves the replacements in its board position', async () => {
+    const split = JSON.stringify({ tasks: [
+      { id: 'work-part-1', title: 'Update parser', role: 'builder', description: 'Change only: src/parser.ts; read the parser and update its behavior.', acceptance: ['The parser handles the new case.'], dependsOn: ['prep'] },
+      { id: 'work-part-2', title: 'Test parser', role: 'builder', description: 'Change only: test/parser.test.ts; read the parser and add its focused test.', acceptance: ['The new case has a test.'], dependsOn: ['prep'] },
+    ] });
+    const f = fixture({ buildCutoffsFor: { 'Build: Large task': 4 }, split: [split], plan: [JSON.stringify({ tasks: [
+      { id: 'prep', title: 'Prepare', role: 'builder', description: 'Change only: src/prep.ts; prepare.', acceptance: ['Ready.'], dependsOn: [] },
+      { id: 'work', title: 'Large task', role: 'builder', description: 'Change only: src/parser.ts; test/parser.test.ts. Implement the feature.', acceptance: ['Works.'], dependsOn: ['prep'] },
+      { id: 'after', title: 'Follow-up', role: 'builder', description: 'Change only: src/follow.ts; finish the follow-up.', acceptance: ['Done.'], dependsOn: ['work'] },
+    ] })] });
+    const localConfig = crewConfigSchema.parse({ ...f.config, roles: f.config.roles.map((role) => role.id === 'builder' ? { ...role, execution: 'api', api: { provider: 'ollama', model: 'qwen3-coder' } } : role) });
+    const started = await f.runner.start({ projectId: 'p1', goal: 'Build sample log', config: localConfig }, 1);
+    const run = await runToIdle(f.runner, started.id);
+    expect(run.tasks.map((task) => task.id)).toEqual(['prep', 'work-part-1', 'work-part-2', 'after']);
+    expect(run.tasks.slice(1, 3).every((task) => task.dependsOn.includes('prep') && task.phase === null && task.splitAfterLoop)).toBe(true);
+    expect(run.tasks.find((task) => task.id === 'after')?.dependsOn).toEqual(['work-part-1', 'work-part-2']);
+    expect(run.tasks.find((task) => task.id === 'prep')?.status).toBe('accepted');
+    expect(run.feed.some((entry) => entry.text.includes('not counted as a failed attempt'))).toBe(true);
+    const builder = f.requests.find((request) => request.displayText === 'Build: Large task');
+    expect(builder?.maxReplyCutoffs).toBe(4);
+    const splitRequest = f.requests.find((request) => request.prompt.includes('Split only the oversized local-builder cards'));
+    expect(splitRequest?.prompt).toContain('src/parser.ts');
+    expect(splitRequest?.prompt).toContain('person');
+  });
+
+  it('rewrites dependencies to all replacements, prevents id collisions, and preserves unrelated accepted cards', () => {
+    const now = '2026-11-01T10:00:00.000Z';
+    const task = (id: string, dependsOn: string[], status: CrewRun['tasks'][number]['status'] = 'backlog') => ({
+      id, title: id, description: 'Change only: src/a.ts; implement it.', acceptance: ['Works.'], role: 'builder', dependsOn, status,
+      round: 1, reviews: [], designRef: null, createdBy: 'lead' as const, proposed: false, assignedTo: null, files: [], phase: 'Phase 1',
+      checkpoint: null, costUsd: 0, tier: null, escalated: false, replyCutoffs: 0, splitAfterLoop: false, note: '', updatedAt: now,
+    });
+    const board = [task('done', [], 'accepted'), task('prep', []), task('source', ['prep']), task('after', ['source']), task('source-part-1', [])];
+    const result = applyLoopTaskSplit(board, 'source', [
+      { id: 'source-part-1', title: 'First', role: 'builder', description: 'Change only: src/one.ts; implement.', acceptance: ['First works.'], dependsOn: [], designRef: null, phase: null },
+      { id: 'source-part-2', title: 'Second', role: 'builder', description: 'Change only: src/two.ts; implement.', acceptance: ['Second works.'], dependsOn: [], designRef: null, phase: null },
+    ], now)!;
+    expect(result.map((item) => item.id)).toEqual(['done', 'prep', 'source-part-1-2', 'source-part-2', 'after', 'source-part-1']);
+    expect(result[0]).toMatchObject({ id: 'done', status: 'accepted' });
+    expect(result[2]?.dependsOn).toEqual(['prep']);
+    expect(result[4]?.dependsOn).toEqual(['source-part-1-2', 'source-part-2']);
+  });
+
+  it('persists the cut-off count across attempts and gives the next turn only the remaining allowance', async () => {
+    const f = fixture({ buildCutoffsSequence: [2, 2], lead: ['{"verdict":"sendBack","feedback":"Finish the remaining behavior."}'], split: [JSON.stringify({ tasks: [
+      { id: 'work-part-1', title: 'Implement behavior', role: 'builder', description: 'Change only: src/work.ts; finish the behavior.', acceptance: ['Behavior works.'], dependsOn: [] },
+      { id: 'work-part-2', title: 'Add coverage', role: 'builder', description: 'Change only: test/work.test.ts; cover the new behavior.', acceptance: ['The behavior is tested.'], dependsOn: [] },
+    ] })], plan: [JSON.stringify({ tasks: [{ id: 'work', title: 'Work', role: 'builder', description: 'Change only: src/work.ts; test/work.test.ts. Implement behavior and coverage.', acceptance: ['Done.'], dependsOn: [] }] })] });
+    const localConfig = crewConfigSchema.parse({ ...f.config, roles: f.config.roles.map((role) => role.id === 'builder' ? { ...role, execution: 'api', api: { provider: 'ollama', model: 'qwen3-coder' } } : role) });
+    const started = await f.runner.start({ projectId: 'p1', goal: 'Build sample log', config: localConfig }, 1);
+    const run = await runToIdle(f.runner, started.id);
+    const builds = f.requests.filter((request) => request.displayText === 'Build: Work');
+    expect(builds.map((request) => request.maxReplyCutoffs)).toEqual([4, 2]);
+    expect(run.tasks.some((task) => task.id === 'work')).toBe(false);
+    expect(run.tasks.filter((task) => task.id.startsWith('work-part-'))).toHaveLength(2);
+  });
+
+  it('does not apply the special split a second time to a replacement card', async () => {
+    const f = fixture({ buildCutoffs: 4, split: [JSON.stringify({ tasks: [
+      { id: 'work-part-1', title: 'First', role: 'builder', description: 'Change only: src/one.ts; first.', acceptance: ['First.'], dependsOn: [] },
+      { id: 'work-part-2', title: 'Second', role: 'builder', description: 'Change only: src/two.ts; second.', acceptance: ['Second.'], dependsOn: [] },
+    ] })], plan: [JSON.stringify({ tasks: [{ id: 'work', title: 'Work', role: 'builder', description: 'Change only: src/work.ts; work.', acceptance: ['Done.'], dependsOn: [] }] })] });
+    const localConfig = crewConfigSchema.parse({ ...f.config, roles: f.config.roles.map((role) => role.id === 'builder' ? { ...role, execution: 'api', api: { provider: 'ollama', model: 'qwen3-coder' } } : role) });
+    const started = await f.runner.start({ projectId: 'p1', goal: 'Build sample log', config: localConfig }, 1);
+    const run = await runToIdle(f.runner, started.id);
+    expect(run.tasks.every((task) => task.splitAfterLoop)).toBe(true);
+    expect(f.requests.filter((request) => request.prompt.includes('Split only the oversized local-builder cards'))).toHaveLength(1);
+  });
+
+  it('keeps the card and uses normal failure handling when the Lead cannot make two replacements', async () => {
+    const f = fixture({ buildCutoffs: 4, split: ['{"tasks":[{"id":"work-part-1","title":"Only one","role":"builder","description":"Change only: src/a.ts; finish it.","acceptance":["Done."],"dependsOn":[]}]}'], plan: [JSON.stringify({ tasks: [{ id: 'work', title: 'Work', role: 'builder', description: 'Change only: src/work.ts; work.', acceptance: ['Done.'], dependsOn: [] }] })] });
+    const localConfig = crewConfigSchema.parse({ ...f.config, roles: f.config.roles.map((role) => role.id === 'builder' ? { ...role, execution: 'api', api: { provider: 'ollama', model: 'qwen3-coder' } } : role) });
+    const started = await f.runner.start({ projectId: 'p1', goal: 'Build sample log', config: localConfig }, 1);
+    const run = await runToIdle(f.runner, started.id);
+    expect(run.tasks.some((task) => task.id === 'work')).toBe(true);
+    expect(run.tasks.find((task) => task.id === 'work')?.splitAfterLoop).toBe(true);
+    expect(f.requests.filter((request) => request.prompt.includes('Split only the oversized local-builder cards'))).toHaveLength(1);
+    expect(f.requests.filter((request) => request.displayText === 'Build: Work').length).toBeGreaterThan(1);
+  });
+
+  it('does not apply local cut-off accounting to a non-local builder', async () => {
+    const f = fixture({ buildCutoffs: 4 });
+    const started = await f.runner.start({ projectId: 'p1', goal: 'Build sample log', config: f.config }, 1);
+    const run = await runToIdle(f.runner, started.id);
+    const builder = f.requests.find((request) => request.displayText === 'Build: Log schema');
+    expect(builder?.maxReplyCutoffs).toBeUndefined();
+    expect(run.tasks[0]).toMatchObject({ replyCutoffs: 0, splitAfterLoop: false });
+    expect(f.requests.some((request) => request.prompt.includes('Split only the oversized local-builder cards'))).toBe(false);
+    const legacy = crewRunSchema.parse({ ...run, tasks: run.tasks.map(({ replyCutoffs: _count, splitAfterLoop: _split, ...task }) => task) });
+    expect(legacy.tasks[0]).toMatchObject({ replyCutoffs: 0, splitAfterLoop: false });
   });
 
   it('sends an explicitly stuck local builder to the Lead immediately, and the stronger model rescues the card', async () => {

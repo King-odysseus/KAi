@@ -1778,6 +1778,8 @@ export class DesktopDirectProviderRuntime {
     let reasoningOnly = false;
     /** Replies KAI has had to cut off for repeating themselves, since the person last chose to carry on. */
     let loopedReplies = 0;
+    /** Reply loops and thinking-limit cut-offs share a run-wide cadence for supervisor looks. */
+    let replyCutoffs = 0;
     // The size the person chose in Settings: a long run folds its older tool activity into a summary at this point,
     // so one run does not keep growing past it. Zero (or no setting) leaves the history alone.
     const loadedSettings = await this.settings.load().catch(() => undefined);
@@ -1908,15 +1910,32 @@ export class DesktopDirectProviderRuntime {
           // One copy is kept. The rest would be saved with the conversation and sent back to the model every turn.
           outputParts.splice(partsBefore, outputParts.length - partsBefore, ...(kept ? [`${partsBefore && !/^\s/.test(kept) ? '\n\n' : ''}${kept}`] : []));
           loopedReplies += 1;
+          replyCutoffs += 1;
           const evidence = loopKind === 'hidden reasoning' ? thought?.evidence : spoken?.evidence;
           if (evidence && loopKind) emit(loopNotice(request, loopKind, evidence));
           if (forceFinalAnswer) break;
-          if (loopedReplies >= LOOPED_REPLIES_BEFORE_ASKING) {
+          if (request.maxReplyCutoffs !== undefined && replyCutoffs >= request.maxReplyCutoffs) break;
+          if (request.maxReplyCutoffs === undefined && loopedReplies >= LOOPED_REPLIES_BEFORE_ASKING) {
             if ((await askToContinue(approvals, LOOP_QUESTION(loopedReplies))) === 'wrap-up') break;
             loopedReplies = 0;
           }
+          let cutoffRedirect: string | undefined;
+          if (supervision && replyCutoffs % 2 === 0) {
+            const decision = await supervision.afterReplyCutoff(
+              `KAI stopped a reply that was repeating ${loopKind ?? 'text'} (${evidence?.repeats ?? 0} repetitions)`,
+              evidence?.block ?? '',
+              controller.signal,
+            );
+            if (decision?.action === 'stop') {
+              outputParts.push(supervisorStopText(request, decision.instruction));
+              errors.push(`Cloud supervision stopped this turn: ${decision.instruction}`);
+              break;
+            }
+            if (decision?.action === 'redirect') cutoffRedirect = supervisorInstruction(decision.instruction);
+          }
           messages.push({ role: 'assistant', content: kept.slice(-1_500) || '(a reply that repeated itself)' });
           messages.push({ role: 'user', content: LOOPED_REPLY_NUDGE });
+          if (cutoffRedirect) messages.push({ role: 'user', content: cutoffRedirect });
           continue;
         }
 
@@ -1936,13 +1955,30 @@ export class DesktopDirectProviderRuntime {
           // Cut off mid-thought: the model spent the whole output budget working and never reached a word or a tool
           // call. That is an unfinished turn, so it is resumed rather than ended — ending it is what made a long,
           // productive run look like the agent had stopped for no reason.
-          if (truncated && !forceFinalAnswer && continuations < MAX_TRUNCATED_CONTINUATIONS) {
+          if (truncated && !forceFinalAnswer && continuations < (request.maxReplyCutoffs ?? MAX_TRUNCATED_CONTINUATIONS)) {
             continuations += 1;
+            replyCutoffs += 1;
+            let cutoffRedirect: string | undefined;
+            if (supervision && replyCutoffs % 2 === 0) {
+              const decision = await supervision.afterReplyCutoff(
+                `The provider hit its thinking/output limit${roundThinking && !roundText ? ' while producing hidden reasoning' : ''}`,
+                roundText || (roundThinking ? '[hidden reasoning omitted]' : ''),
+                controller.signal,
+              );
+              if (decision?.action === 'stop') {
+                outputParts.push(supervisorStopText(request, decision.instruction));
+                errors.push(`Cloud supervision stopped this turn: ${decision.instruction}`);
+                break;
+              }
+              if (decision?.action === 'redirect') cutoffRedirect = supervisorInstruction(decision.instruction);
+            }
             if (roundThinking && !roundText) reasoningOnly = true;
             messages.push({ role: 'assistant', content: roundText || '(reasoning only)' });
             messages.push({ role: 'user', content: isLeadRun(request) ? 'Finish the read-only Lead reply concisely. Do not execute the Builder task or retry blocked tools.' : TRUNCATED_TURN_CONTINUATION });
+            if (cutoffRedirect) messages.push({ role: 'user', content: cutoffRedirect });
             continue;
           }
+          if (truncated && request.maxReplyCutoffs !== undefined) break;
           if (truncated && roundThinking && !roundText) reasoningOnly = true;
           if (!isLeadRun(request) && resumeAfterSteer && !forceFinalAnswer) {
             resumeAfterSteer = false;
@@ -2139,6 +2175,7 @@ export class DesktopDirectProviderRuntime {
       status: failed || aborted ? 'failed' : 'completed',
       ...(aborted ? { cancelled: true } : {}),
       output,
+      replyCutoffs,
       outputAgent: request.agent,
       events,
       error,
@@ -2192,6 +2229,7 @@ export class DesktopDirectProviderRuntime {
     let toolRounds = 0;
     let nudges = 0;
     let continuations = 0;
+    let replyCutoffs = 0;
     let reasoningOnly = false;
     let forceFinalAnswer = false;
     let resumeAfterSteer = false;
@@ -2322,16 +2360,33 @@ export class DesktopDirectProviderRuntime {
           // Cut off mid-thought. A reasoning model can spend the entire output budget working and stop before it
           // writes a word or calls a tool; that is an unfinished turn, so it is resumed rather than ended. Ending it
           // here is what made a long, productive run look like the agent had simply stopped for no reason.
-          if (truncated && continuations < MAX_TRUNCATED_CONTINUATIONS) {
+          if (truncated && continuations < (request.maxReplyCutoffs ?? MAX_TRUNCATED_CONTINUATIONS)) {
             continuations += 1;
+            replyCutoffs += 1;
+            let cutoffRedirect: string | undefined;
+            if (supervision && replyCutoffs % 2 === 0) {
+              const decision = await supervision.afterReplyCutoff(
+                `The provider hit its thinking/output limit${roundThinking && !roundText ? ' while producing hidden reasoning' : ''}`,
+                roundText || (roundThinking ? '[hidden reasoning omitted]' : ''),
+                controller.signal,
+              );
+              if (decision?.action === 'stop') {
+                outputParts.push(supervisorStopText(request, decision.instruction));
+                errors.push(`Cloud supervision stopped this turn: ${decision.instruction}`);
+                break;
+              }
+              if (decision?.action === 'redirect') cutoffRedirect = supervisorInstruction(decision.instruction);
+            }
             if (roundThinking && !roundText) reasoningOnly = true;
             const assistant = roundText
               ? [{ type: 'text', text: roundText }]
               : [{ type: 'text', text: '(reasoning only)' }];
             messages.push({ role: 'assistant', content: assistant });
             messages.push({ role: 'user', content: isLeadRun(request) ? 'Finish the read-only Lead reply concisely. Do not execute the Builder task or retry blocked tools.' : TRUNCATED_TURN_CONTINUATION });
+            if (cutoffRedirect) messages.push({ role: 'user', content: [{ type: 'text', text: cutoffRedirect }] });
             continue;
           }
+          if (truncated && request.maxReplyCutoffs !== undefined) break;
           if (truncated && roundThinking && !roundText) reasoningOnly = true;
           if (!isLeadRun(request) && resumeAfterSteer && !forceFinalAnswer) {
             resumeAfterSteer = false;
@@ -2445,6 +2500,7 @@ export class DesktopDirectProviderRuntime {
       outputTokens,
       aborted,
       guard: toolRuntime.guard,
+      replyCutoffs,
     });
   }
 
@@ -3312,8 +3368,9 @@ function finishProviderRun(input: {
   outputTokens?: number;
   aborted: boolean;
   guard: RunGuard;
+  replyCutoffs?: number;
 }): AgentExecutionResult {
-  const { request, capability, events, emit, outputParts, errors, inputTokens, cachedInputTokens, outputTokens, aborted, guard } = input;
+  const { request, capability, events, emit, outputParts, errors, inputTokens, cachedInputTokens, outputTokens, aborted, guard, replyCutoffs } = input;
   const output = outputParts.join('').trim();
   const { failed, error } = runFailure({
     aborted,
@@ -3362,6 +3419,7 @@ function finishProviderRun(input: {
     status: failed || aborted ? 'failed' : 'completed',
     ...(aborted ? { cancelled: true } : {}),
     output,
+    ...(replyCutoffs === undefined ? {} : { replyCutoffs }),
     outputAgent: request.agent,
     events,
     error,

@@ -179,6 +179,10 @@ export const crewTaskSchema = z
     tier: z.enum(['local', 'cloud']).nullable().default(null),
     // True once the stronger model took this card because the local one could not finish it.
     escalated: z.boolean().default(false),
+    /** Provider reply cut-offs accumulated over every build attempt for this card. */
+    replyCutoffs: z.number().int().min(0).default(0),
+    /** A replacement made after repeated local-model cut-offs follows the normal failure path if it loops too. */
+    splitAfterLoop: z.boolean().default(false),
     note: z.string().max(1_000).default(''),
     updatedAt: timestampSchema,
   })

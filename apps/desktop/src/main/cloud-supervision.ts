@@ -132,13 +132,28 @@ export class CloudSupervisionObserver {
     const reason = supervisionTrigger(activity, this.now());
     const effectiveReason = reason === 'the builder has completed three tool rounds without a step plan' && this.noPlanLookDone ? null : reason;
     if (!effectiveReason || signal.aborted || !this.canLook()) return null;
+    if (warning) this.lastWarningSent = warning;
+    return this.consultLook(effectiveReason, round, signal);
+  }
+
+  /** Loop and thinking cut-offs need a look before the reply is retried, even during tool-look cooldown. */
+  async afterReplyCutoff(reason: string, repeatedBlock: string, signal: AbortSignal): Promise<RuntimeSupervisionDecision> {
+    if (this.mode === 'off' || this.looks >= this.lookLimit || signal.aborted || !this.canLook()) return null;
+    const excerpt = safeSupervisionExcerpt('', repeatedBlock, 400) ?? '[sensitive excerpt omitted]';
+    return this.consultLook(`${reason}; Repeated block: “${excerpt}”`, {
+      round: this.rounds,
+      calls: [],
+      results: `Repeated block: ${excerpt}`,
+    }, signal);
+  }
+
+  private async consultLook(reason: string, round: RuntimeSupervisionRound, signal: AbortSignal): Promise<RuntimeSupervisionDecision> {
     this.looks += 1;
     if (this.planWritten) this.firstPlanLookDone = true;
     if (!this.planWritten && this.rounds >= 3) this.noPlanLookDone = true;
-    if (warning) this.lastWarningSent = warning;
     let lookedDecision: RuntimeSupervisionDecision = null;
     try {
-      const decision = await callWithSupervisionTimeout(this.call, { reason: effectiveReason, round }, signal, this.timeoutMs);
+      const decision = await callWithSupervisionTimeout(this.call, { reason, round }, signal, this.timeoutMs);
       if (!decision || !(['continue', 'redirect', 'stop'] as const).includes(decision.action) || !decision.instruction.trim()) return null;
       if (decision.action === 'redirect') this.redirects += 1;
       if (decision.action === 'stop') this.stops += 1;
@@ -149,7 +164,7 @@ export class CloudSupervisionObserver {
     } finally {
       // Cooldown starts when the look finishes, so its network wait does not consume builder time.
       this.lastLookAt = this.now();
-      try { this.onLook?.({ look: this.looks, reason: effectiveReason, decision: lookedDecision, redirects: this.redirects, stops: this.stops }); } catch { /* Reporting must never interrupt the builder. */ }
+      try { this.onLook?.({ look: this.looks, reason, decision: lookedDecision, redirects: this.redirects, stops: this.stops }); } catch { /* Reporting must never interrupt the builder. */ }
     }
   }
 }

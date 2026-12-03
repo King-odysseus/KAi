@@ -3,7 +3,7 @@ import { ARCHITECT_STUCK_SENTINEL, DEFAULT_AWAY_POLICY, classifyWork, crewConfig
 import type { AgentRunRequest, AgentRunResult, AppSettings, ConversationOrigin, CrewAwayPolicy, CrewRevertPreview, CrewConfig, CrewDesign, CrewRole, CrewRun, CrewTask, CrewTaskDiff, TaskScope } from '@kai/contracts';
 import type { DirectApiApprovalRequest } from './direct-provider-runtime';
 import {
-  acceptPhase, addNotes, clearNotes, phaseToPauseAfter, setPauseAfter, openTasks, reopenOpenTasks, addChat, addCheckFix, addSpend, addTasks, continueToNextPhase, decideApproval, isBareContinue, mergeChat, phaseFromFollowUp, requestApprovals, resetForRevert, ruleBlock, isUsageLimit, setTaskCheckpoint, tasksToRebuild, teachBlockers, answerAsk, enforceLimits, failBuild, failBuildSmart, helperChoiceFor, isFinished, parseReview, pickTasks, reviewTask,
+  acceptPhase, addNotes, clearNotes, phaseToPauseAfter, setPauseAfter, openTasks, reopenOpenTasks, addChat, addCheckFix, addSpend, addReplyCutoffs, addTasks, continueToNextPhase, decideApproval, isBareContinue, mergeChat, phaseFromFollowUp, requestApprovals, resetForRevert, ruleBlock, isUsageLimit, setTaskCheckpoint, tasksToRebuild, teachBlockers, answerAsk, enforceLimits, failBuild, failBuildSmart, helperChoiceFor, isFinished, parseReview, pickTasks, reviewTask,
   clearSettledAsk, escalatedRole, noteBuild, noteEscalation, shouldEscalate, reassignReadOnlyTasks, resolveStuck, roleAccess, settle, startFollowUp, stuckTask, startTask, uniqueTaskIds, submitTask, subAgentsFor, taskBrief, unfinishedReason, guideCrewRun, offerOptions, awayEligible, applyAwayPick, applyTriage, repeatsFailure, setAway, parkAsk, parkableAsk, queueAsks, askTaskSpend, isConnectionDrop, recordAwayDecision, isModelCrash, personContextLines, projectConventions,
 } from './crew-engine';
 import { askPrompt, awayPrompt, parseAwayChoice, coveragePrompt, parseCoverage, parsePlanFull, parseStuckDecision, planPrompt, retryPrompt, reviewPrompt, reviewRolePrompt, splitLocalTasksPrompt, stuckPrompt, type PlannedTask } from './crew-prompts';
@@ -69,7 +69,7 @@ export interface CrewRunnerPorts {
 }
 
 /** What the runner needs from an agent run; a full AgentRunResult satisfies it, and a thrown error becomes one. */
-type CallResult = Pick<AgentRunResult, 'status' | 'output'> & { conversation?: AgentRunResult['conversation']; error?: string; costUsd?: number; cancelled?: boolean };
+type CallResult = Pick<AgentRunResult, 'status' | 'output'> & { conversation?: AgentRunResult['conversation']; error?: string; costUsd?: number; cancelled?: boolean; replyCutoffs?: number };
 
 export interface CrewStartInput {
   projectId: string;
@@ -150,6 +150,33 @@ export function applyLocalTaskSplits(tasks: readonly PlannedTask[], offenders: r
     if (!offenderIds.has(task.id)) return [{ ...task, dependsOn: remap(task.dependsOn) }];
     return (bySource.get(task.id) ?? []).map((replacement) => ({ ...replacement, dependsOn: remap(replacement.dependsOn) }));
   });
+}
+
+/** Replaces a looping card in place, keeping its phase and prerequisites and expanding downstream dependencies. */
+export function applyLoopTaskSplit(tasks: readonly CrewTask[], sourceId: string, drafts: readonly PlannedTask[], at: string): CrewTask[] | null {
+  const source = tasks.find((task) => task.id === sourceId);
+  // This request contains one source card, so every parsed task belongs to it. `parsePlan` caps slugs at 40 chars,
+  // which also lets older saved cards with the full 60-character id be split safely.
+  const replacements = [...drafts];
+  if (!source || replacements.length < 2 || replacements.some((draft) =>
+    !draft.description.trim().startsWith('Change only:') || draft.acceptance.length < 1 || draft.acceptance.length > 3 || draft.role !== source.role || pathsMentioned(draft.description).length > 2
+  ) || tasks.length - 1 + replacements.length > 300 || tasks.some((task) => task.id !== sourceId && task.dependsOn.includes(sourceId) && task.dependsOn.length - 1 + replacements.length > 30)) return null;
+  const unique = uniqueTaskIds(tasks.filter((task) => task.id !== sourceId), replacements);
+  const ids = unique.map((task) => task.id);
+  if (new Set(ids).size !== ids.length) return null;
+  const next = unique.map((draft) => ({
+    id: draft.id, title: draft.title, description: draft.description, acceptance: draft.acceptance,
+    role: source.role, dependsOn: [...new Set([...source.dependsOn, ...draft.dependsOn.filter((id) => id !== sourceId)])].slice(0, 30),
+    status: 'backlog' as const, round: 0, reviews: [], designRef: draft.designRef ?? source.designRef,
+    createdBy: 'lead' as const, proposed: false, assignedTo: null, files: [], phase: source.phase,
+    checkpoint: null, costUsd: 0, tier: null, escalated: false, replyCutoffs: 0, splitAfterLoop: true,
+    note: '', updatedAt: at,
+  }));
+  const replacementIds = new Map([[sourceId, ids]]);
+  const remap = (dependencies: readonly string[]) => dependencies.flatMap((id) => replacementIds.get(id) ?? [id]);
+  return tasks.flatMap((task) => task.id === sourceId
+    ? next
+    : [{ ...task, dependsOn: remap(task.dependsOn) }]);
 }
 
 interface ActiveRun {
@@ -1192,6 +1219,40 @@ export class DesktopCrewRunner {
     });
   }
 
+  /** Lets the Lead turn a repeatedly cut-off local card into small replacements without treating it as a failed attempt. */
+  private async splitLoopingTask(active: ActiveRun, taskId: string, turnReason: string): Promise<void> {
+    const source = active.run.tasks.find((item) => item.id === taskId);
+    const lead = active.run.config.roles.find((item) => item.kind === 'lead');
+    if (!source || !lead || active.cancelled) return;
+    const beforeLead = enforceLimits(active.run, this.now());
+    if (beforeLead.status !== 'running' || beforeLead.ask) { await this.commit(active, beforeLead); return; }
+    const files = [...new Set([...source.files, ...pathsMentioned(`${source.title}\n${source.description}\n${source.acceptance.join('\n')}`)])];
+    const changed = new Set(await this.changed(active.run.projectId));
+    const existing = new Set((await this.ports.excerpts?.(active.run.projectId, files).catch(() => []) ?? []).map((item) => item.path));
+    const evidence: Record<string, string> = {};
+    evidence[source.id] = files.map((file) => `${file}: ${changed.has(file) ? 'exists and is changed; inspect and finish this work' : existing.has(file) ? 'exists and is not currently changed' : 'not found in the readable project files'}`).join('\n') || 'No files have been identified yet.';
+    const original: PlannedTask = {
+      id: source.id, title: source.title, role: source.role, description: source.description,
+      acceptance: source.acceptance, dependsOn: source.dependsOn, designRef: source.designRef, phase: source.phase,
+    };
+    const answer = await this.askJson(active, lead, splitLocalTasksPrompt(active.run, [original], evidence), 'plan', parsePlanFull, taskId);
+    if (active.cancelled || active.run.status !== 'running') return;
+    const at = this.now().toISOString();
+    let paid = addSpend(active.run, taskId, answer.costUsd, at);
+    paid = enforceLimits(paid, this.now());
+    if (paid.status !== 'running' || paid.ask) { await this.commit(active, paid); return; }
+    const replacements = answer.value?.tasks;
+    const nextTasks = replacements ? applyLoopTaskSplit(paid.tasks, taskId, replacements, at) : null;
+    if (!nextTasks) {
+      const retained = { ...paid, tasks: paid.tasks.map((item) => item.id === taskId ? { ...item, splitAfterLoop: true } : item) };
+      await this.recordFailure(active, retained, taskId, `${turnReason} The Lead's split was unusable or did not make at least two smaller cards; the original card remains and follows the normal failure path.`);
+      return;
+    }
+    const replacementCount = replacements!.length;
+    const updated = this.info({ ...paid, tasks: nextTasks }, `The local builder's turn on "${source.title}" ended after repeated reply cut-offs. The Lead split it into ${replacementCount} smaller cards; the original card was not counted as a failed attempt.`);
+    await this.commit(active, updated);
+  }
+
   /**
    * A build that fails the same way twice is put to the Lead straight away, not after every retry is spent: it can see the
    * error and the whole board, and a plain retry would fail the same way. Known rules and a spent subscription are not
@@ -1269,11 +1330,21 @@ export class DesktopCrewRunner {
       : brief;
     const result = role.kind === 'designer' && this.ports.design
       ? await this.draw(active, task, brief)
-      : await this.call(active, builder, buildPrompt, { effortFrom: `${task.title}\n${task.description}`, fresh: true, label: `Build: ${task.title}`, escalate: task.round >= 2, taskScope: scopeFromTask(task), taskId: task.id });
+      : await this.call(active, builder, buildPrompt, { effortFrom: `${task.title}\n${task.description}`, fresh: true, label: `Build: ${task.title}`, escalate: task.round >= 2, taskScope: scopeFromTask(task), taskId: task.id, ...(localBuilder && !task.splitAfterLoop ? { maxReplyCutoffs: Math.max(2, 4 - task.replyCutoffs) } : {}) });
     if (active.cancelled) return;
     let run = addSpend(active.run, taskId, result.costUsd ?? 0, at());
+    if (localBuilder && !task.splitAfterLoop && (result.replyCutoffs ?? 0) > 0) {
+      run = addReplyCutoffs(run, taskId, result.replyCutoffs!, at());
+      await this.commit(active, run);
+      task = run.tasks.find((item) => item.id === taskId)!;
+    }
     // Who built it, for the savings line and the card's badge. A designer draws in Open Pencil, which is not a model choice.
     if (role.kind !== 'designer') run = noteBuild(run, taskId, isLocalCrewRole(builder, active.settings) ? 'local' : 'cloud', escalated, at());
+    if (localBuilder && !task.splitAfterLoop && task.replyCutoffs >= 4) {
+      await this.commit(active, run);
+      await this.splitLoopingTask(active, taskId, result.error ?? 'The local builder turn ended after repeated provider reply cut-offs.');
+      return;
+    }
     if (result.status === 'failed') {
       await this.recordFailure(active, run, taskId, result.error ?? 'The agent stopped without finishing.');
       return;
@@ -1593,7 +1664,7 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
     return { crewCommands: (away.policy ?? DEFAULT_AWAY_POLICY).dependencies ? 'build-with-installs' : 'build' };
   }
 
-  private async call(active: ActiveRun, role: CrewRole, prompt: string, options: { fresh: boolean; effortFrom?: string; cwd?: string; conversationId?: string; label?: string; escalate?: boolean; taskScope?: TaskScope; crewApproval?: boolean; taskId?: string; unattended?: boolean }): Promise<CallResult> {
+  private async call(active: ActiveRun, role: CrewRole, prompt: string, options: { fresh: boolean; effortFrom?: string; cwd?: string; conversationId?: string; label?: string; escalate?: boolean; taskScope?: TaskScope; crewApproval?: boolean; taskId?: string; unattended?: boolean; maxReplyCutoffs?: number }): Promise<CallResult> {
     // A stop that lands while an agent is between attempts must not be followed by a new agent that nothing cancels.
     if (active.cancelled) return { status: 'failed', output: '', error: 'Stopped before this started.' };
     const { config } = active.run;
@@ -1613,6 +1684,7 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
       ...(options.fresh ? { freshSession: true } : {}),
       ...(options.taskScope ? { taskScope: options.taskScope } : {}),
       crewRunId: active.run.id,
+      ...(options.maxReplyCutoffs ? { maxReplyCutoffs: options.maxReplyCutoffs } : {}),
       ...this.awayCommands(active, role, options.crewApproval === false),
       // The log shows a short line, not the whole brief.
       ...(options.label ? { displayText: options.label.replace(/\s+/g, ' ').trim().slice(0, 500) } : {}),

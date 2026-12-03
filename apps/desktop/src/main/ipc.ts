@@ -3270,6 +3270,8 @@ ${BRAIN_TOOLS_GUIDANCE}`
     ...(cancelled ? { cancelled: true } : {}),
     ...('signInRequired' in execution && execution.signInRequired ? { signInRequired: true } : {}),
     ...(runCost !== undefined ? { costUsd: runCost } : {}),
+    // A crew counts these per card and splits a card that keeps looping.
+    ...('replyCutoffs' in execution && execution.replyCutoffs ? { replyCutoffs: Math.min(20, execution.replyCutoffs) } : {}),
   };
 }
 

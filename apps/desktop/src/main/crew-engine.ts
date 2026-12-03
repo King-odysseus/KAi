@@ -93,7 +93,7 @@ export function addTasks(run: CrewRun, drafts: readonly CrewTaskDraft[], at: str
     if (draft.acceptance.length === 0) { refused.push(`${draft.title}: it needs at least one acceptance criterion.`); continue; }
     if (next.tasks.some((task) => task.id === draft.id)) { refused.push(`${draft.title}: a task with id ${draft.id} already exists.`); continue; }
     const task: CrewTask = {
-      description: '', dependsOn: [], status: 'backlog', round: 0, reviews: [], designRef: null, proposed: false,
+      description: '', dependsOn: [], status: 'backlog', round: 0, reviews: [], designRef: null, proposed: false, replyCutoffs: 0, splitAfterLoop: false,
       assignedTo: null, files: [], costUsd: 0, tier: null, escalated: false, note: '', phase: null, checkpoint: null, ...draft, createdBy: by, updatedAt: at,
     };
     // A task for a role that cannot edit could never be built, so it starts with a role that can.
@@ -934,6 +934,12 @@ export function noteBuild(run: CrewRun, taskId: string, tier: 'local' | 'cloud',
       escalations: moved.tiers.escalations + (escalated ? 1 : 0),
     },
   };
+}
+
+/** Stores provider cut-offs across attempts without consuming a build attempt. */
+export function addReplyCutoffs(run: CrewRun, taskId: string, count: number, at: string): CrewRun {
+  if (!(count > 0)) return run;
+  return patchTask(run, taskId, (task) => ({ ...task, replyCutoffs: Math.min(4, task.replyCutoffs + count) }), at);
 }
 
 /** A line for the feed when a card moves up to the stronger model, so the person sees why a paid call happened. */

@@ -126,6 +126,8 @@ export interface AgentExecutionResult {
   cancelled?: boolean;
   /** The run failed because the CLI is signed out; the caller should offer Sign in. */
   signInRequired?: boolean;
+  /** Number of provider output/thinking cut-offs resumed during this run. */
+  replyCutoffs?: number;
 }
 
 interface ProcessChunk {

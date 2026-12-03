@@ -42,6 +42,28 @@ describe('cloud supervision policy', () => {
     expect(requestSignal?.aborted).toBe(true);
   });
 
+  it('allows cutoff looks during cooldown while enforcing the look limit and redacting the excerpt', async () => {
+    let now = 10_000;
+    const calls: Array<{ reason: string; round: { results: string } }> = [];
+    const observer = new CloudSupervisionObserver(async (input) => {
+      calls.push(input);
+      return { action: 'continue', instruction: 'Carry on.' };
+    }, 2, () => now, 100, 'key-moments');
+    const signal = new AbortController().signal;
+
+    await observer.afterToolRound({ round: 1, calls: [{ name: 'update_plan', arguments: '{}' }], results: '' }, signal);
+    now += 1;
+    const firstCutoff = await observer.afterReplyCutoff('The reply was cut off for repeating visible text', `Repeated token sk-abcdefghijklmnop and ${'x'.repeat(600)}`, signal);
+    const secondCutoff = await observer.afterReplyCutoff('The reply was cut off again', 'another block', signal);
+
+    expect(firstCutoff).toMatchObject({ action: 'continue', look: 2 });
+    expect(secondCutoff).toBeNull();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.reason).toContain('Repeated block:');
+    expect(calls[1]!.reason).toContain('[redacted]');
+    expect(calls[1]!.round.results.length).toBeLessThanOrEqual(416);
+  });
+
   it('tolerantly reads valid reply objects and rejects invalid replies', () => {
     expect(parseSupervisionReply('Advice: ```json\n{"action":"redirect","instruction":"Run the focused check."}\n```'))
       .toEqual({ action: 'redirect', instruction: 'Run the focused check.' });

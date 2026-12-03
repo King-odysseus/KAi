@@ -84,14 +84,16 @@ export function planPrompt(goal: string, config: CrewConfig, conventions: string
   ].join('\n');
 }
 
-export function splitLocalTasksPrompt(run: CrewRun, tasks: readonly PlannedTask[]): string {
+export function splitLocalTasksPrompt(run: CrewRun, tasks: readonly PlannedTask[], evidence: Readonly<Record<string, string>> = {}): string {
   return [
     'You are the Lead. Split only the oversized local-builder cards below into small independent cards. Do not change project files. Reply with one JSON object: {"tasks":[...]}.',
     `Project goal: ${run.goal}`,
     ...personContextLines(run),
+    'The person’s decisions and guidance above are binding. Finish only unfinished work; do not repeat work already present in the project.',
     'Each card changes one behavior in preferably one file and at most two files including a test, about 100 to 150 new lines, with 1 to 3 acceptance checks. Never combine install + configure, schema + logic, logic + UI, or UI + wiring. Each description starts "Change only: ...", names what to read, and says exactly what to produce.',
     'Keep tasks unrelated to these cards out of your reply. Preserve the purpose and dependencies, and make the new cards independently checkable. For each source card with id "source-id", name its replacements "source-id-part-1", "source-id-part-2", and so on, in order. Every replacement must depend on all dependencies of its source card.',
-    JSON.stringify({ tasks }),
+    'For each source card, use its existing file list and current project status below to target only unfinished work. A file marked changed already contains work from the failed card; inspect it and complete or extend that work rather than repeating it.',
+    JSON.stringify({ tasks, files: evidence }),
   ].join('\n');
 }
 

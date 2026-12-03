@@ -180,6 +180,76 @@ describe('desktop direct provider runtime', () => {
     expect(JSON.stringify(requests[1]!.messages)).not.toContain('Repeated block:');
   });
 
+  it('asks the supervisor on every second loop cutoff and adds a redirect beside the retry nudge', async () => {
+    const requests: Array<{ messages: Array<Record<string, unknown>> }> = [];
+    const repeated = 'The reply repeats this complete diagnostic sentence while drafting the next step. ';
+    const lookInputs: Array<{ reason: string; round: { results: string } }> = [];
+    const server = http.createServer((request, response) => {
+      if (request.method === 'GET') { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }] })); return; }
+      let raw = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk) => { raw += chunk; });
+      request.on('end', () => {
+        requests.push(JSON.parse(raw));
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const content = requests.length <= 4 ? repeated.repeat(12) : 'Finished.';
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    const baseUrl = await listen(server);
+    const settings = enabledSettings(baseUrl, 'deepseek-chat');
+    settings.directApi.provider = 'ollama';
+    const runtime = new DesktopDirectProviderRuntime(settingsPort(settings), credentialPort());
+
+    const result = await runtime.run(
+      runRequest(), isolatedProjectRoot, undefined, undefined, { request: async () => true }, undefined, undefined, undefined,
+      { consult: async (input) => { lookInputs.push(input); return { action: 'redirect', instruction: 'Use one concrete next step.' }; } },
+    );
+
+    expect(requests).toHaveLength(5);
+    expect(lookInputs).toHaveLength(2);
+    expect(lookInputs[0]!.reason).toContain('repeating visible text');
+    expect(lookInputs[0]!.reason).toContain('Repeated block:');
+    expect(lookInputs[0]!.round.results).toContain(repeated.trim());
+    expect(lookInputs[0]!.round.results.length).toBeLessThanOrEqual(416);
+    for (const index of [2, 4]) {
+      const messages = requests[index]!.messages;
+      const nudgeIndex = messages.findIndex((message) => message.role === 'user' && String(message.content).includes('Your last reply repeated'));
+      const redirectIndex = messages.findIndex((message) => message.role === 'user' && String(message.content).includes('[Cloud supervisor redirect]'));
+      expect(nudgeIndex).toBeGreaterThan(-1);
+      expect(redirectIndex).toBeGreaterThan(nudgeIndex);
+    }
+    expect(result.events.some((event) => event.type === 'notice' && event.message.includes('Cloud supervision look 2'))).toBe(true);
+  });
+
+  it('ends a looping reply when the cutoff supervisor says stop', async () => {
+    const repeated = 'The reply repeats this complete diagnostic sentence while drafting the next step. ';
+    let requests = 0;
+    const server = http.createServer((request, response) => {
+      if (request.method === 'GET') { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }] })); return; }
+      request.resume();
+      request.on('end', () => {
+        requests += 1;
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const content = repeated.repeat(12);
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    const settings = enabledSettings(await listen(server), 'deepseek-chat');
+    settings.directApi.provider = 'ollama';
+    const runtime = new DesktopDirectProviderRuntime(settingsPort(settings), credentialPort());
+    let looks = 0;
+
+    const result = await runtime.run(
+      runRequest(), isolatedProjectRoot, undefined, undefined, undefined, undefined, undefined, undefined,
+      { consult: async () => { looks += 1; return { action: 'stop', instruction: 'Stop retrying this reply.' }; } },
+    );
+
+    expect(looks).toBe(1);
+    expect(requests).toBe(2);
+    expect(result.output).toContain('Cloud supervision stopped this turn');
+  });
+
   it('reports missing model and credential setup without making a request', async () => {
     const settings = createDefaultSettings();
     settings.directApi.model = '';

@@ -169,6 +169,8 @@ export const agentRunRequestSchema = z
      * in the Architect split, so a stuck small model hands back to the Architect in minutes instead of working for hours.
      */
     toolRoundLimit: z.number().int().min(1).max(1_000).optional(),
+    /** Maximum provider reply cut-offs to resume on this turn. Crew local builders use this to end a looping card. */
+    maxReplyCutoffs: z.number().int().min(1).max(10).optional(),
   })
   .strict();
 
@@ -268,6 +270,8 @@ export const agentRunResultSchema = z
     // The CLI reported that it is signed out; the UI offers Sign in.
     signInRequired: z.boolean().optional(),
     costUsd: z.number().nonnegative().optional(),
+    /** Number of provider output/thinking cut-offs resumed during this run. */
+    replyCutoffs: z.number().int().min(0).max(20).optional(),
   })
   .strict();
 
