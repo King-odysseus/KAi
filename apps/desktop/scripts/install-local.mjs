@@ -49,7 +49,8 @@ export async function verifyPackageEntry(buildDirectory, {
   try {
     let contents;
     try {
-      contents = await extract(archive, 'out/main/index.cjs');
+      // The archive library splits on this platform's separator: a forward slash finds nothing on Windows.
+      contents = await extract(archive, path.join('out', 'main', 'index.cjs'));
     } catch (error) {
       throw new Error(`The packaged main entry could not be read: ${error instanceof Error ? error.message : String(error)}.`);
     }

@@ -190,7 +190,7 @@ describe('checking the package before installing', () => {
       temporaryRoot: root,
     });
     expect(extractedArchive).toBe(path.join(build, 'resources', 'app.asar'));
-    expect(extractedName).toBe('out/main/index.cjs');
+    expect(extractedName).toBe(path.join('out', 'main', 'index.cjs'));
     expect(checkedFile).toContain(root);
     expect(fs.existsSync(checkedFile)).toBe(false);
   });
