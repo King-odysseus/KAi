@@ -676,6 +676,12 @@ export interface DirectApiApprovalRequest {
 export interface DirectApiApprovalPort {
   request(approval: DirectApiApprovalRequest): Promise<boolean>;
   /**
+   * An answer given without the person (a crew deciding for them), or null when the person must be asked. Asked before
+   * the request is announced: an announced request puts a box on screen, and one already answered would sit there.
+   */
+  settle?(approval: DirectApiApprovalRequest): Promise<{ approved: boolean; reason?: string } | null>;
+  settleChoice?(approval: DirectApiApprovalRequest): Promise<{ answer: string | null } | null>;
+  /**
    * Puts a question with options to the person and returns the one they chose (or typed, when the question allows
    * free text), or null if they declined to answer or no one was there to ask. Optional because most callers of
    * this port never ask a question with options — only `ask_user` does — and a caller without this method is
@@ -3012,7 +3018,11 @@ function announceRunQuestions(
   if (!approvals || !onEvent) return approvals;
   return {
     ...(approvals.requestChoice ? { requestChoice: approvals.requestChoice.bind(approvals) } : {}),
-    request: (approval) => {
+    ...(approvals.settle ? { settle: approvals.settle.bind(approvals) } : {}),
+    ...(approvals.settleChoice ? { settleChoice: approvals.settleChoice.bind(approvals) } : {}),
+    request: async (approval) => {
+      const settled = approval.runQuestion ? await approvals.settle?.(approval) : null;
+      if (settled) return settled.approved;
       // Registered first, so an answer given at once has something to answer.
       const answer = approvals.request(approval);
       if (approval.runQuestion) {
@@ -3687,7 +3697,8 @@ async function executeToolCalls(
         options: parsed.data.options,
         allowFreeText: parsed.data.allow_free_text,
       };
-      emit({
+      const chosen = await approvals?.settleChoice?.(approvalRequest) ?? null;
+      if (!chosen) emit({
         schemaVersion: 1,
         id: eventId(),
         taskId: request.conversationId,
@@ -3702,8 +3713,8 @@ async function executeToolCalls(
         options: approvalRequest.options ? [...approvalRequest.options] : undefined,
         allowFreeText: approvalRequest.allowFreeText,
       });
-      const answer = approvals?.requestChoice ? await approvals.requestChoice(approvalRequest) : null;
-      const output = answer ? { answer } : { error: 'Nobody answered the question; no approval channel was available for this run.' };
+      const answer = chosen ? chosen.answer : approvals?.requestChoice ? await approvals.requestChoice(approvalRequest) : null;
+      const output = answer ? { answer } : { error: chosen ? 'The person is away. Choose the safest option yourself, say what you chose, and carry on.' : 'Nobody answered the question; no approval channel was available for this run.' };
       // Asking a question is not a change, so whether it was answered says nothing about whether the run was walled
       // off. It is not counted as a policy blockage — an unanswered question is its own outcome.
       toolRuntime.guard.noteToolOutcome(Boolean(answer));
@@ -3837,7 +3848,8 @@ async function executeToolCalls(
         detail: `Allow changes to ${unagreed.join(', ')}? Allowing lets this run keep changing ${unagreed.length > 1 ? 'them' : 'it'} without asking again.\n\n${truncate(JSON.stringify(argumentsValue, null, 2), MAX_APPROVAL_DETAIL)}`,
         risk: 'medium',
       };
-      emit({
+      const settled = await approvals?.settle?.(question) ?? null;
+      if (!settled) emit({
         schemaVersion: 1,
         id: eventId(),
         taskId: request.conversationId,
@@ -3850,9 +3862,11 @@ async function executeToolCalls(
         detail: question.detail,
         risk: question.risk,
       });
-      const approved = approvals ? await approvals.request(question) : false;
+      const approved = settled ? settled.approved : approvals ? await approvals.request(question) : false;
       if (!approved) {
-        const reason = guard.scoped
+        const reason = settled?.reason
+          ? `Not allowed: ${settled.reason} Do not try it again; work another way.`
+          : guard.scoped
           ? `The person did not allow changing ${unagreed.join(', ')}. This task may change only: ${taskFiles.join(', ')}. Work inside those, or say why another file is needed and stop.`
           : `The person did not allow changing ${unagreed.join(', ')} in this task. Change the test instead. If the app code is really wrong, say what is wrong and stop.`;
         toolRuntime.guard.noteToolOutcome(false);
@@ -3877,7 +3891,8 @@ async function executeToolCalls(
         // Asked about every time, so access given to the rest of the run does not answer it.
         ...(build?.decision === 'ask' || askFirst ? { always: true } : {}),
       };
-      emit({
+      const settled = await approvals?.settle?.(approvalRequest) ?? null;
+      if (!settled) emit({
         schemaVersion: 1,
         id: eventId(),
         taskId: request.conversationId,
@@ -3890,9 +3905,9 @@ async function executeToolCalls(
         detail: approvalRequest.detail,
         risk: approvalRequest.risk,
       });
-      const approved = approvals ? await approvals.request(approvalRequest) : false;
+      const approved = settled ? settled.approved : approvals ? await approvals.request(approvalRequest) : false;
       if (!approved) {
-        const reason = 'The user denied this project change.';
+        const reason = settled?.reason ? `Not allowed: ${settled.reason} Do not try it again; work another way.` : 'The user denied this project change.';
         // A no from the person is an answer, not a wall: counted as an attempt that did not succeed, but never as a
         // policy blockage, so a run that asked and was told no is not then called a failure.
         toolRuntime.guard.noteToolOutcome(false);

@@ -2149,7 +2149,7 @@ export async function runConversationAgent(
   ownerWindowId: number | null = null,
   // Main-process only, never from the renderer: run in a separate copy of the project (a part running side by side).
   // `unattended` answers every question for a run nobody is watching: no approval, and finish instead of carrying on.
-  options: { cwd?: string; unattended?: boolean; crewApproval?: (approval: DirectApiApprovalRequest) => Promise<boolean | 'ask' | null>; crewApprovalResult?: (approval: DirectApiApprovalRequest, approved: boolean) => Promise<void>; crewChoice?: (approval: DirectApiApprovalRequest) => Promise<string | null | 'ask'> } = {},
+  options: { cwd?: string; unattended?: boolean; crewApproval?: (approval: DirectApiApprovalRequest) => Promise<boolean | 'ask' | null | { approved: false; reason: string }>; crewApprovalResult?: (approval: DirectApiApprovalRequest, approved: boolean) => Promise<void>; crewChoice?: (approval: DirectApiApprovalRequest) => Promise<string | null | 'ask'> } = {},
 ): Promise<AgentRunResult> {
   const conversation = await context.conversations.get(request.conversationId);
   if (!conversation) throw new NotFoundError('Conversation not found.');
@@ -2493,17 +2493,28 @@ export async function runConversationAgent(
       if (approval.runQuestion && options.crewApproval) {
         const answer = await options.crewApproval(approval);
         if (answer === true || answer === false) return answer;
+        if (answer && typeof answer === 'object') return false;
         return requestPersonApproval(approval);
       }
       if (approval.runQuestion && buildGuard.trying(conversation.id)) { buildGuard.stick(conversation.id, approval.title); return false; }
       if (options.crewApproval) {
         const answer = await options.crewApproval(approval);
         if (answer === true || answer === false) return answer;
+        if (answer && typeof answer === 'object') return false;
         if (answer === 'ask') return requestPersonApproval(approval);
       }
       if (options.unattended) return false;
       if (fullAccessGrants.answers(conversation.id, approval)) return true;
       return requestPersonApproval(approval);
+    },
+    settle: async (approval) => {
+      const answer = await options.crewApproval?.(approval);
+      if (answer === true || answer === false) return { approved: answer };
+      return answer && typeof answer === 'object' ? answer : null;
+    },
+    settleChoice: async (approval) => {
+      const answer = await options.crewChoice?.(approval);
+      return answer === undefined || answer === 'ask' ? null : { answer };
     },
     requestChoice: async (approval) => {
       const crewAnswer = await options.crewChoice?.(approval);

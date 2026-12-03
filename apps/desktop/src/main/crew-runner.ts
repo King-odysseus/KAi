@@ -11,12 +11,13 @@ import { excerptSection, pathsMentioned, type Excerpt } from './crew-excerpts';
 import type { ParallelSession } from './parallel-session';
 import { implementerIsStuck, repeatsItself, stuckReason } from './architect-loop';
 import { readReplyObjects } from './reply-json';
+import { buildCommandRisk } from './build-safety';
 
 export interface CrewRunnerPorts {
   settings?(): Promise<AppSettings>;
   /** Opens a conversation for the crew's agents. `origin` marks it as the crew's, so the Workspace keeps it out of its tabs. */
   createConversation(projectId: string, title: string, origin?: ConversationOrigin): Promise<{ id: string }>;
-  runAgent(request: AgentRunRequest, ownerWindowId: number, options?: { cwd?: string; unattended?: boolean; crewApproval?: (approval: DirectApiApprovalRequest) => Promise<boolean | 'ask' | null>; crewApprovalResult?: (approval: DirectApiApprovalRequest, approved: boolean) => Promise<void>; crewChoice?: (approval: DirectApiApprovalRequest) => Promise<string | null | 'ask'> }): Promise<AgentRunResult>;
+  runAgent(request: AgentRunRequest, ownerWindowId: number, options?: { cwd?: string; unattended?: boolean; crewApproval?: (approval: DirectApiApprovalRequest) => Promise<boolean | 'ask' | null | { approved: false; reason: string }>; crewApprovalResult?: (approval: DirectApiApprovalRequest, approved: boolean) => Promise<void>; crewChoice?: (approval: DirectApiApprovalRequest) => Promise<string | null | 'ask'> }): Promise<AgentRunResult>;
   cancelAgent(conversationId: string): boolean;
   runCheck(projectId: string, command: string, signal: AbortSignal, options?: { cwd?: string }): Promise<{ passed: boolean; output: string }>;
   suggestCheck?(projectId: string): Promise<string | null>;
@@ -1407,7 +1408,7 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
   }
 
   /** Asks a role for a reply that must parse; if it does not, asks once more with a stricter request. */
-  private async decideToolApproval(active: ActiveRun, approval: DirectApiApprovalRequest, taskId?: string, canAskLead = true): Promise<boolean | 'ask' | null> {
+  private async decideToolApproval(active: ActiveRun, approval: DirectApiApprovalRequest, taskId?: string, canAskLead = true): Promise<boolean | 'ask' | null | { approved: false; reason: string }> {
     const live = (await this.get(active.run.id)) ?? active.run;
     if (active.cancelled) return false;
     if (approval.runQuestion) {
@@ -1429,27 +1430,36 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
     }
     const tool = approval.tool ?? '';
     const isFileTool = /file/i.test(tool) || /workspace[_-](?:read|write)/i.test(tool);
-    const commandTool = /command|shell|terminal|exec|run/i.test(tool);
-    const command = commandTool ? String(args.command ?? args.cmd ?? '') : '';
+    const commandTool = /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(tool);
+    const command = commandTool ? String(args.command ?? args.input ?? '') : '';
     const actionText = `${approval.title} ${tool}${command ? ` ${command}` : ''}`.slice(0, 1_400);
     const shownDetail = isFileTool
       ? `${approval.title}. Path: ${String(args.path ?? args.filePath ?? '(not provided)').slice(0, 300)}. Excerpt: ${String(args.content ?? args.text ?? args.newText ?? args.patch ?? '').slice(0, 600) || '(no content excerpt)'}`
       : commandTool ? `${approval.title}. Command: ${command.slice(0, 600)}` : `${approval.title}. ${approval.detail.slice(0, 500)}`;
     const declined = live.approvals.find((item) => item.status === 'declined' && actionText.toLowerCase().includes(item.what.toLowerCase()));
     const policy = live.away.policy ?? DEFAULT_AWAY_POLICY;
-    const forbidden =
+    // A command is judged by what it does, not by words in it: a test file called "permission" is not a permission change.
+    const risk = command ? buildCommandRisk(command) : null;
+    const forbidden = command ? Boolean(
+      risk
+      || /publish|destroy/i.test(approval.title)
+      || (!policy.dependencies && /\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add)\b|\bpip\s+install\b/i.test(command))
+      || (!policy.deleteWork && /(?:^|[\s;&|])(?:rm|del|rmdir|remove-item)\s/i.test(command)),
+    ) :
       (!policy.dependencies && /dependenc|package|install|npm|pnpm|yarn/i.test(actionText))
       || (!policy.paid && /paid|billing|subscription|upgrade|purchase|costs money/i.test(actionText))
       || (!policy.security && /security|permission|authori[sz]ation|authenticat|access control|firewall|credential/i.test(actionText))
-      || (!policy.deleteWork && /delete|remove|overwrite|destroy|drop table|rm\s/i.test(actionText))
-      || (commandTool && /\bgit\s+push\b|\bnpm\s+publish\b|\bdeploy(?:ment)?\b/i.test(command));
+      || (!policy.deleteWork && /delete|remove|overwrite|destroy|drop table|rm\s/i.test(actionText));
+    // As in an unattended build: with nobody there, an ordinary command (tests, typecheck, mkdir) simply runs. Publishing
+    // and anything destructive is refused below. Without this every command is "high risk" and nothing can be checked.
+    if (live.away.enabled && command && !forbidden && !declined) return true;
     let allow = false;
     let reason = '';
     let who = 'crew';
     if (declined) {
       reason = `Refused because the person previously declined ${declined.what}.`;
-    } else if (live.away.enabled && (approval.risk === 'high' || forbidden)) {
-      reason = approval.risk === 'high' ? 'Refused because high-risk requests always need the person.' : 'Refused because the person\'s away policy does not allow this kind of change.';
+    } else if (live.away.enabled && (forbidden || (approval.risk === 'high' && !commandTool))) {
+      reason = risk ? `Refused while the person is away: ${risk.reason}` : forbidden ? 'Refused because the person\'s away policy does not allow this kind of change.' : 'Refused because high-risk requests need the person.';
     } else if (!live.away.enabled && live.config.autonomy === 'full' && approval.risk !== 'high') {
       allow = true;
       reason = 'Allowed under the person\'s Full access setting.';
@@ -1512,7 +1522,7 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
     const actor = who === 'crew' ? 'KAI automatically' : 'The Lead';
     const sentence = `${actor} ${allow ? 'allowed' : 'refused'} tool approval for ${approval.tool ?? 'a project change'} on ${live.tasks.find((item) => item.id === taskId)?.title ?? 'a crew card'}: ${reason}`.replace(/\s+/g, ' ').slice(0, 500);
     await this.commit(active, this.info(active.run, sentence));
-    return allow;
+    return allow ? true : { approved: false, reason };
   }
 
   private async recordToolApproval(active: ActiveRun, approval: DirectApiApprovalRequest, approved: boolean, taskId?: string): Promise<void> {

@@ -1041,6 +1041,8 @@ export class DesktopProjectToolRuntime {
   private async createFile(input: z.infer<typeof createFileInputSchema>): Promise<ProjectToolExecution> {
     const target = await this.resolveInsideProject(input.path, false);
     try {
+      // A new file often belongs in a new folder; without this a model needs a shell command just to make one.
+      await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.writeFile(target, input.content, { encoding: 'utf8', flag: 'wx' });
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST') {
