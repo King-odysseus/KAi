@@ -705,6 +705,14 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
             <NumberField label="Log entries" value={draft.logRetentionEntries} min={100} max={100000} onChange={(value) => setDraft({ ...draft, logRetentionEntries: value })} />
           </div>
           <p className="settings-note">{experienceProfile(draft.experienceLevel).summary} Changing the level also resets the default access to match; you can still pick any access level per chat. {ACCESS_LEVELS.find((level) => level.value === draft.defaultAutonomy)?.description}</p>
+          <div className="settings-subsection">
+            <div className="settings-subsection-title"><span>Cloud supervision</span></div>
+            <p className="settings-note">A cloud model checks builders running on your own hardware at key moments and can point them toward the next step. It sends short excerpts of the work to the cloud model and may cost money. It will not send project content unless cloud use is allowed for the run.</p>
+            <div className="field-grid">
+              <SelectField label="When to look" value={draft.cloudSupervision.mode} onChange={(value) => setDraft({ ...draft, cloudSupervision: { ...draft.cloudSupervision, mode: value as AppSettings['cloudSupervision']['mode'] } })} options={[{ value: 'off', label: 'Off' }, { value: 'key-moments', label: 'Key moments' }, { value: 'close', label: 'Close' }]} />
+              <NumberField label="Most looks per task" value={draft.cloudSupervision.mostLooksPerTask} min={1} max={30} onChange={(value) => setDraft({ ...draft, cloudSupervision: { ...draft.cloudSupervision, mostLooksPerTask: value } })} />
+            </div>
+          </div>
           <label className="toggle-row"><span><strong>Diagnostics</strong><small>Store redacted local diagnostics</small></span><Switch checked={draft.diagnosticsEnabled} onChange={(event) => setDraft({ ...draft, diagnosticsEnabled: event.target.checked })} /></label>
           <div className="settings-subsection">
             <div className="settings-subsection-title"><span>Colours</span></div>

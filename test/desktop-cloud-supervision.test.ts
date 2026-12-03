@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest';
+import { CloudSupervisionObserver, parseSupervisionReply, safeSupervisionExcerpt, supervisionEligibility, supervisionPrompt, supervisionTrigger, type SupervisionActivity } from '../apps/desktop/src/main/cloud-supervision';
+
+const state = (patch: Partial<SupervisionActivity> = {}): SupervisionActivity => ({
+  rounds: 0, sinceLookMs: 0, changedFiles: [], previousFiles: [], planWritten: false, firstPlanLookDone: false,
+  lastLookAt: 0, mode: 'key-moments', looks: 0, lookLimit: 6, warning: null, activitySinceLook: false, ...patch,
+});
+
+describe('cloud supervision policy', () => {
+  it('only enables an editable own-hardware run when cloud help and a cloud reviewer are available', () => {
+    const allowed = { builderOnOwnHardware: true, canEdit: true, mode: 'key-moments' as const, cloudReviewerAvailable: true, cloudAllowed: true };
+    expect(supervisionEligibility(allowed)).toEqual({ eligible: true });
+    expect(supervisionEligibility({ ...allowed, builderOnOwnHardware: false }).eligible).toBe(false);
+    expect(supervisionEligibility({ ...allowed, cloudAllowed: false }).reason).toContain('cloud help is off');
+    expect(supervisionEligibility({ ...allowed, cloudReviewerAvailable: false }).reason).toContain('no cloud reviewer');
+    expect(supervisionEligibility({ ...allowed, canEdit: false }).reason).toContain('read-only');
+    expect(supervisionEligibility({ ...allowed, mode: 'off' }).reason).toContain('off');
+  });
+
+  it('looks at the first plan and falls back after three rounds without one', () => {
+    expect(supervisionTrigger(state({ planWritten: true }), 10)).toContain('first step plan');
+    expect(supervisionTrigger(state({ rounds: 3 }), 10)).toContain('three tool rounds');
+  });
+
+  it('honours mode, cooldown and per-task limit', () => {
+    const warning = { warning: 'repeated check failure' };
+    expect(supervisionTrigger(state({ ...warning, lastLookAt: 100_000 }), 200_000)).toBeNull();
+    expect(supervisionTrigger(state({ ...warning, lastLookAt: 100_000 }), 280_000)).toBe('repeated check failure');
+    expect(supervisionTrigger(state({ ...warning, mode: 'off' }), 400_000)).toBeNull();
+    expect(supervisionTrigger(state({ ...warning, looks: 6 }), 400_000)).toBeNull();
+    expect(supervisionTrigger(state({ mode: 'close', activitySinceLook: true, lastLookAt: 1 }), 180_002)).toContain('three minutes');
+  });
+
+  it('carries on after a timed out cloud look and cancels the request signal', async () => {
+    let requestSignal: AbortSignal | undefined;
+    const observer = new CloudSupervisionObserver(async (_input, signal) => {
+      requestSignal = signal;
+      return new Promise(() => undefined);
+    }, 6, Date.now, 1);
+    const decision = await observer.afterToolRound({ round: 3, calls: [], results: '' }, new AbortController().signal);
+    expect(decision).toBeNull();
+    expect(requestSignal?.aborted).toBe(true);
+  });
+
+  it('tolerantly reads valid reply objects and rejects invalid replies', () => {
+    expect(parseSupervisionReply('Advice: ```json\n{"action":"redirect","instruction":"Run the focused check."}\n```'))
+      .toEqual({ action: 'redirect', instruction: 'Run the focused check.' });
+    expect(parseSupervisionReply('{"action":"approve","instruction":"ok"}')).toBeNull();
+  });
+
+  it('skips credential files, redacts key-like text, and caps the snapshot', () => {
+    expect(safeSupervisionExcerpt('.env.production', 'secret')).toBeNull();
+    expect(safeSupervisionExcerpt('src/config.ts', 'key sk-abcdefghijklmnop1234')).toContain('[redacted]');
+    const prompt = supervisionPrompt({ task: 't'.repeat(8_000), acceptance: [], files: [], declined: [], plan: '', calls: [], changed: [], reason: 'test' });
+    expect(prompt.length).toBeLessThanOrEqual(6_000);
+  });
+});

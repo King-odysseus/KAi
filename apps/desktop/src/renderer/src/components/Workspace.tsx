@@ -535,6 +535,7 @@ export function WorkspaceView({
   const [compareResult, setCompareResult] = useState<CompareRun | null>(null);
   const [comparing, setComparing] = useState(false);
   const [advancedComposerOpen, setAdvancedComposerOpen] = useState(false);
+  const [runOnItsOwn, setRunOnItsOwn] = useState(false);
   const [dismissedBigJob, setDismissedBigJob] = useState<string | null>(null);
   const [dismissedGuidedNotice, setDismissedGuidedNotice] = useState<string | null>(null);
   const [composerStatusOpen, setComposerStatusOpen] = useState(false);
@@ -678,6 +679,17 @@ export function WorkspaceView({
   // visual blink and occasionally replacing the new draft.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConversation?.id]);
+
+  useEffect(() => { setRunOnItsOwn(activeConversation?.runOnItsOwn === true); }, [activeConversation?.id, activeConversation?.runOnItsOwn]);
+  const changeRunOnItsOwn = async (enabled: boolean): Promise<void> => {
+    if (!activeConversation) return;
+    setRunOnItsOwn(enabled);
+    try {
+      unwrap(await window.kaiDesktop.setConversationRunOnItsOwn({ conversationId: activeConversation.id, enabled }));
+    } catch {
+      setRunOnItsOwn(activeConversation.runOnItsOwn === true);
+    }
+  };
 
   useEffect(() => {
     onComposerDraftChange(prompt);
@@ -2459,6 +2471,7 @@ export function WorkspaceView({
         <Composer
           className={crewLog ? '!hidden' : ''}
           tone={composerRun?.line.state ?? 'idle'}
+          onItsOwn={runOnItsOwn && selectedAutonomy !== 'plan'}
           status={composerRun ? (
             <ComposerRunLine
               state={composerRun.line.who === 'auto' && (running || paused || awaitingApproval) ? { ...composerRun.line, canStop: false } : composerRun.line}
@@ -2522,6 +2535,7 @@ export function WorkspaceView({
               <IconButton aria-label="Add context" title="Add files or context, use a saved prompt or command, or ask a side question" active={contextPickerOpen || presetsOpen || sideOpen} onClick={() => setContextPickerOpen((current) => !current)} icon={<Plus size={15} />} />
               {activeConversation && <ContextRing tokens={liveTokenEstimate} fixed={fixedContext} limit={compactLimit} busy={busy} running={running} onCompact={onCompactConversation} />}
               <OptionMenu ariaLabel="Access level" disabled={busy} icon={<ShieldCheck size={13} />} onChange={onSelectAutonomy} options={ACCESS_OPTIONS} title="Choose how much access KAI has" value={selectedAutonomy} />
+              <label className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-xs text-[var(--text-muted)]" title="Other command-line agents keep asking."><span>On its own</span><Switch checked={runOnItsOwn} disabled={!activeConversation || busy || selectedAutonomy === 'plan'} onChange={(event) => void changeRunOnItsOwn(event.target.checked)} /></label>
               <ArchitectChip state={architect} onOpen={() => setAdvancedComposerOpen(true)} />
               {apiRun && apiProviders.length > 1 && <OptionMenu ariaLabel="API provider" disabled={busy} icon={<Cloud size={14} />} onChange={onSelectApiProvider} options={[...apiProviders].sort((left, right) => {
                 const isOwnedGateway = (item: LeadApiProviderChoice): boolean => item.provider === 'openai-compatible' && Boolean(item.baseUrl) && [settings.gatewayAwayUrl, settings.gatewayHomeUrl].includes(item.baseUrl ?? null);
@@ -2550,6 +2564,7 @@ export function WorkspaceView({
               )}
             </>}
           />
+          {runOnItsOwn && selectedAutonomy !== 'plan' && <p className="px-1 pt-1 text-[11px] text-[var(--text-dim)]">Runs without asking you. Publishing, deploying and destructive commands are refused.{!apiRun && selectedAgent !== 'claude' && selectedAgent !== 'codex' ? ' This command-line agent cannot be limited safely, so it keeps asking.' : ''}{!apiRun && selectedAgent === 'claude' && autoTaskFiles.trim() ? ' This file-scoped CLI task keeps asking because its file list cannot be enforced safely.' : ''}</p>}
           {!leadBuilderEnabled && <p role="status" className="text-xs text-[var(--text-dim)]">Builder off · Discuss your project with the Lead, or enable Lead &amp; Builder in More run options.</p>}
           <ArchitectStatusLine status={architectStatus} />
           {advancedComposerOpen && <div className="mt-2.5 flex flex-col gap-4 border-t border-[color:var(--border)] pt-3" aria-label="More run options">

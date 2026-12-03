@@ -15,6 +15,7 @@ import { peekProjectHandoff } from './project-handoff';
 import { PromptWandButton, usePromptWand } from './PromptWand';
 import { UiButton } from './UiButton';
 import { takeBuildLearning } from './build-learn';
+import { Switch } from './ui/Switch';
 
 const STEP_NAMES = { describe: 'Describe', brief: 'Brief', tasks: 'Tasks', build: 'Build', report: 'Report' } as const;
 const REFRESH_MS = 1_500;
@@ -46,6 +47,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   const [access, setAccess] = useState<BuildAccess>('ask');
   const [commit, setCommit] = useState<BuildCommit>(rememberedCommit);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [runOnItsOwn, setRunOnItsOwn] = useState(false);
   /** One change at a time, or the project's whole feature list. */
   const [scope, setScope] = useState<'feature' | 'project'>('feature');
   // Studio and Crew open this screen on the whole project.
@@ -121,6 +123,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   useEffect(() => { setTasks(JSON.parse(proposed) as BuildTask[]); }, [proposed]);
   useEffect(() => { if (session && !teaching.current) setPace(session.pace); }, [session?.id, session?.pace]);
   useEffect(() => { setAccess(session?.access ?? 'ask'); }, [session?.id, session?.access]);
+  useEffect(() => { setRunOnItsOwn(session?.runOnItsOwn === true); }, [session?.id, session?.runOnItsOwn]);
   // The choice made last carries to the next build, so it is picked once.
   useEffect(() => { setCommit(session?.queueId ? session.commit : rememberedCommit()); }, [session?.id, session?.commit, session?.queueId]);
   useEffect(() => { setMaxHelp(session?.maxHelpUsd === null ? NO_LIMIT : String(session?.maxHelpUsd ?? 1)); }, [session?.id, session?.maxHelpUsd]);
@@ -201,6 +204,10 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
     setAccess(value);
     if (session) void act(() => window.kaiDesktop.setBuildPace(project.id, pace, value));
   };
+  const changeRunOnItsOwn = (enabled: boolean): void => {
+    setRunOnItsOwn(enabled);
+    void act(() => window.kaiDesktop.setBuildPace(project.id, pace, undefined, undefined, enabled));
+  };
   const startOver = async (): Promise<void> => {
     if (!await confirmDialog({ title: 'Start something new?', detail: 'This puts away the conversation and task list here, and stops anything running. Changes already made and .kai/brief.md stay in the project.', confirmLabel: 'Start new' })) return;
     setMode(null);
@@ -254,7 +261,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
     </div>
 
     <form className="bwm-compose" onSubmit={(event) => { event.preventDefault(); void send(message); }}>
-      <Composer tone={paused ? 'waiting' : 'idle'} status={doing ? <>{!paused && <LoaderCircle size={13} className="spin" />}<span className="bwm-doing">{doing}</span><span className="bwm-time">{activity.steps ? `${activity.steps} ${activity.steps === 1 ? 'step' : 'steps'} · ` : ''}{activity.time}</span></> : undefined}>
+      <Composer onItsOwn={runOnItsOwn} tone={paused ? 'waiting' : 'idle'} status={doing ? <>{!paused && <LoaderCircle size={13} className="spin" />}<span className="bwm-doing">{doing}</span><span className="bwm-time">{activity.steps ? `${activity.steps} ${activity.steps === 1 ? 'step' : 'steps'} · ` : ''}{activity.time}</span></> : undefined}>
         <ComposerInput rows={1} aria-label="Message the Planner" placeholder={building ? 'Stop the build to change the plan' : planning ? 'The Planner is working…' : step === 'report' ? 'Ask for the next change…' : step === 'describe' && !session ? 'What do you want to build?' : 'Answer, or say what to change…'} value={message} disabled={planning || building || wand.enhancing} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(message); } }} />
         <ComposerToolbar
           leading={<>
@@ -275,6 +282,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
               { value: 'ask' as BuildAccess, label: 'Ask before commands', description: 'KAI asks before it runs anything on this computer.' },
               { value: 'full' as BuildAccess, label: 'Full access', description: 'Runs commands without asking. A build still never commits or publishes, and asks before destroying.' },
             ]} /></div>
+          <label className="flex items-center justify-between gap-3"><span className="min-w-0"><strong className="block text-xs">On its own</strong><small className="text-[var(--text-dim)]">Runs without asking you. Publishing, deploying and destructive commands are refused.</small>{runOnItsOwn && <small className="block text-[var(--text-dim)]">Claude gets a limited command list; Codex keeps its sandbox. Other command-line agents keep asking. File-scoped CLI tasks also keep asking.</small>}</span><Switch checked={runOnItsOwn} disabled={planning} onChange={(event) => changeRunOnItsOwn(event.target.checked)} /></label>
           <div><span>Commits</span><OptionMenu ariaLabel="Commits" icon={<GitCommitHorizontal size={14} />} disabled={planning} value={commit} onChange={changeCommit} options={[
               { value: 'ask' as BuildCommit, label: 'I commit', description: 'Nothing is committed until you press Commit.' },
               { value: 'auto' as BuildCommit, label: 'Auto commit', description: 'KAI commits each task that passes, on the build’s own branch. It never pushes.' },

@@ -216,17 +216,17 @@ export class DesktopBuildWithMe {
     return { ...session, mode, cloud, maxHelpUsd };
   }
 
-  async setPace(projectId: string, pace: BuildPace, access?: BuildAccess, commit?: BuildCommit): Promise<BuildView> {
+  async setPace(projectId: string, pace: BuildPace, access?: BuildAccess, commit?: BuildCommit, runOnItsOwn?: boolean): Promise<BuildView> {
     const { session, queue } = await this.read(projectId);
-    if (!session) return { session: null, queue: null };
-    const allowed = access ?? session.access;
-    const commits = commit ?? session.commit;
-    if (session.queueId) await this.ports.queue.setPace(session.queueId, paceSettings(pace, allowed, commits));
+    const current = session ?? this.fresh(projectId);
+    const allowed = access ?? current.access;
+    const commits = commit ?? current.commit;
+    if (current.queueId) await this.ports.queue.setPace(current.queueId, paceSettings(pace, allowed, commits));
     // The task running now started with the old access, so it is told as well.
     const running = queue?.tasks.find((task) => task.state === 'running')?.conversationId;
     if (access && running) this.ports.setFullAccess?.(running, access === 'full');
     // Not while planning: the Planner's reply is written over the session it started with.
-    if (!session.planning) await this.write({ ...session, pace, access: allowed, commit: commits });
+    if (!current.planning) await this.write({ ...current, pace, access: allowed, commit: commits, ...(runOnItsOwn !== undefined ? { runOnItsOwn } : {}) });
     return this.read(projectId);
   }
 
@@ -417,7 +417,7 @@ export class DesktopBuildWithMe {
   }
 
   private fresh(projectId: string): BuildSession {
-    return { schemaVersion: 1, id: `buildsession_${randomUUID()}`, projectId, step: 'describe', mode: 'own', cloud: null, pace: 'between', access: 'ask', commit: 'ask', messages: [], questions: [], brief: null, tasks: [], queueId: null, planning: null, error: null, updatedAt: this.now() };
+    return { schemaVersion: 1, id: `buildsession_${randomUUID()}`, projectId, step: 'describe', mode: 'own', cloud: null, pace: 'between', access: 'ask', runOnItsOwn: false, commit: 'ask', messages: [], questions: [], brief: null, tasks: [], queueId: null, planning: null, error: null, updatedAt: this.now() };
   }
 
   private now(): string { return this.ports.now?.() ?? new Date().toISOString(); }

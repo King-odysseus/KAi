@@ -98,6 +98,9 @@ import { buildProjectContext, namedPaths } from './context-builder';
 import { resolveApiConnection, withGatewayProfile } from './api-connection';
 import type { DesktopDirectProviderRuntime, DirectApiApprovalPort, DirectApiApprovalRequest } from './direct-provider-runtime';
 import { awaitsTheUser } from './direct-provider-runtime';
+import { parseSupervisionReply, supervisionEligibility, supervisionPrompt, type RuntimeSupervisionCall } from './cloud-supervision';
+import { decideItsOwnApproval, decideRunHealthQuestion, itsOwnCliCommands, safestChoicePrompt } from './run-on-its-own-policy';
+import { lastReplyObject } from './reply-json';
 import { applyExecutionRulesToRequest, buildExecutionRulesBriefing, compactRules, injectRulesIntoProjects, plainDashes, RULES_MARKER, instructionsForTask, shouldCarryRules, withAutopilotException, withBuildException, withCrewException, withCrewReadOnlyException } from './execution-rules';
 import type { DesktopExecutionRules } from './execution-rules';
 import type { DesktopMcpRuntime } from './mcp-runtime';
@@ -764,8 +767,14 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'workflows:save-template', async (template) => context.workflowTemplates.save(template));
   handle(context, 'workflows:delete-template', async ({ id }) => context.workflowTemplates.delete(id));
   handle(context, 'crew:list', async ({ projectId }) => context.crew.list(projectId));
-  handle(context, 'crew:start', async ({ projectId, goal, config, keepGoing, explainSimply, runOnItsOwn }, request) => context.crew.start({ projectId, goal, config: config ?? createDefaultCrewConfig((await context.settings.load()).defaultAgent), ...(keepGoing !== undefined ? { keepGoing } : {}), ...(explainSimply !== undefined ? { explainSimply } : {}), ...(runOnItsOwn ? { runOnItsOwn: true } : {}) }, request.ownerWindowId));
-  handle(context, 'crew:run-on-its-own', async ({ runId, enabled }, request) => context.crew.setRunOnItsOwn(runId, enabled, request.ownerWindowId));
+  handle(context, 'crew:start', async ({ projectId, goal, config, keepGoing, explainSimply, runOnItsOwn }, request) => {
+    if (runOnItsOwn && request.ownerWindowId === null) throw new Error('Only the desktop can enable Run on its own.');
+    return context.crew.start({ projectId, goal, config: config ?? createDefaultCrewConfig((await context.settings.load()).defaultAgent), ...(keepGoing !== undefined ? { keepGoing } : {}), ...(explainSimply !== undefined ? { explainSimply } : {}), ...(runOnItsOwn ? { runOnItsOwn: true } : {}) }, request.ownerWindowId);
+  });
+  handle(context, 'crew:run-on-its-own', async ({ runId, enabled }, request) => {
+    if (enabled && request.ownerWindowId === null) throw new Error('Only the desktop can enable Run on its own.');
+    return context.crew.setRunOnItsOwn(runId, enabled, request.ownerWindowId);
+  });
   handle(context, 'crew:interview', async ({ projectId, goal }) => context.crewInterview.run({ projectId, goal }));
   handle(context, 'crew:approve', async ({ runId }, request) => context.crew.approve(runId, request.ownerWindowId));
   handle(context, 'crew:answer', async ({ runId, answer, guidance }, request) => context.crew.answer(runId, answer, guidance, request.ownerWindowId));
@@ -974,7 +983,10 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'build:approve-brief', async (input, request) => context.buildWithMe!.approveBrief(input, request.ownerWindowId));
   handle(context, 'build:approve-tasks', async (input, request) => context.buildWithMe!.approveTasks(input, request.ownerWindowId));
   handle(context, 'build:continue', async ({ projectId, pace, help }, request) => context.buildWithMe!.continue(projectId, request.ownerWindowId, pace, help));
-  handle(context, 'build:pace', async ({ projectId, pace, access, commit }) => context.buildWithMe!.setPace(projectId, pace, access, commit));
+  handle(context, 'build:pace', async ({ projectId, pace, access, commit, runOnItsOwn }, request) => {
+    if (runOnItsOwn && request.ownerWindowId === null) throw new Error('Only the desktop composer can change this setting.');
+    return context.buildWithMe!.setPace(projectId, pace, access, commit, runOnItsOwn);
+  });
   handle(context, 'build:task', async ({ projectId, taskId, action, change, help }, request) => context.buildWithMe!.taskAction(projectId, taskId, action, request.ownerWindowId, change, help));
   handle(context, 'build:stop', async ({ projectId }) => context.buildWithMe!.stop(projectId));
   handle(context, 'build:reset', async ({ projectId }) => context.buildWithMe!.reset(projectId));
@@ -1154,6 +1166,16 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'prompt-presets:save', async ({ slot, label, text }) => context.promptPresets.save({ slot, label, text }));
   handle(context, 'prompt-presets:delete', async ({ slot }) => context.promptPresets.delete(slot));
   handle(context, 'conversations:get', async ({ id }) => context.conversations.get(id));
+  handle(context, 'conversations:set-run-on-its-own', async ({ conversationId, enabled }, request) => {
+    if (request.ownerWindowId === null) throw new Error('Only the desktop composer can change this setting.');
+    const conversation = await context.conversations.get(conversationId);
+    if (!conversation) throw new NotFoundError('Conversation not found.');
+    const owner = context.windows.get(request.ownerWindowId);
+    if (owner && owner.projectId !== conversation.projectId) throw new Error('Open this conversation’s project before changing its run mode.');
+    const saved = { ...conversation, runOnItsOwn: enabled, updatedAt: new Date().toISOString() };
+    await context.conversations.save(saved);
+    return saved;
+  });
   handle(context, 'conversations:create', async ({ projectId, firstPrompt, origin }, request) => {
     if (request.session && request.session.projectId !== projectId) {
       throw new Error('This window can create conversations only for its open project. Open the project in this window first.');
@@ -1197,9 +1219,13 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     if (request.session && request.session.projectId !== conversation.projectId) {
       throw new Error('This window can save conversations only for its open project. Open the project in this window first.');
     }
-    await context.conversations.save(conversation);
-    if (request.session && isWorkspaceConversation(conversation)) request.session.conversationId = conversation.id;
-    return conversation;
+    const existing = await context.conversations.get(conversation.id);
+    // Only the dedicated local-only mode channel may change this bit. In particular, a phone's full-record save
+    // cannot smuggle an unattended setting into a conversation.
+    const saved = { ...conversation, ...(existing?.runOnItsOwn ? { runOnItsOwn: true } : { runOnItsOwn: false }) };
+    await context.conversations.save(saved);
+    if (request.session && isWorkspaceConversation(saved)) request.session.conversationId = saved.id;
+    return saved;
   });
   handle(context, 'conversations:fork', async (input) => {
     const result = await forkConversation(context, input);
@@ -1822,6 +1848,10 @@ export async function runInteractiveAgent(
   const conversation = await context.conversations.get(request.conversationId);
   if (!conversation) throw new NotFoundError('Conversation not found.');
   request = scopeConversationRequest(conversation, request);
+  const buildModeEnabled = conversation.origin?.kind === 'build'
+    ? (await context.buildWithMe?.read(conversation.projectId ?? '').catch(() => null))?.session?.runOnItsOwn === true
+    : false;
+  request = { ...request, runOnItsOwn: (conversation.runOnItsOwn === true || buildModeEnabled) && ownerWindowId !== null && request.autonomy !== 'plan' };
   const ownerSession = ownerWindowId === null ? null : context.windows.get(ownerWindowId);
   if (ownerSession && ownerSession.projectId !== conversation.projectId) {
     throw new Error('This conversation belongs to a different project. Open that project in this window before running it.');
@@ -1831,6 +1861,10 @@ export async function runInteractiveAgent(
   const settings = await context.settings.load();
   const projectId = conversation.projectId ?? (ownerSession ? null : settings.activeProjectId);
   const project = projectId ? (await context.projects.list()).find((item) => item.id === projectId) : undefined;
+  const buildRunOnItsOwn = conversation.origin?.kind === 'build'
+    ? (await context.buildWithMe?.read(project?.id ?? '').catch(() => null))?.session?.runOnItsOwn === true
+    : false;
+  request = { ...request, runOnItsOwn: (conversation.runOnItsOwn === true || buildRunOnItsOwn) && ownerWindowId !== null && request.autonomy !== 'plan' };
   if (!project) return runConversationAgent(context, request, ownerWindowId);
 
   const startedAt = Date.now();
@@ -2154,6 +2188,10 @@ export async function runConversationAgent(
   const conversation = await context.conversations.get(request.conversationId);
   if (!conversation) throw new NotFoundError('Conversation not found.');
   request = scopeConversationRequest(conversation, request);
+  const buildModeEnabled = conversation.origin?.kind === 'build'
+    ? (await context.buildWithMe?.read(conversation.projectId ?? '').catch(() => null))?.session?.runOnItsOwn === true
+    : false;
+  request = { ...request, runOnItsOwn: (conversation.runOnItsOwn === true || buildModeEnabled) && ownerWindowId !== null && request.autonomy !== 'plan' };
 
   // Stop has to reach a run before the agent starts, so the signal is taken here, at the top, and every slow step
   // below checks it. `ownsStop` is what keeps this run from clearing a controller that an enclosing automation
@@ -2184,6 +2222,7 @@ export async function runConversationAgent(
   const projectId = conversation.projectId ?? (ownerWindowId === null ? settings.activeProjectId : null);
   const project = projectId ? (await context.projects.list()).find((item) => item.id === projectId) : undefined;
   if (!project) throw new NotFoundError('Open a project before sending a message.');
+  const runOnItsOwn = request.runOnItsOwn === true;
   // One place for every agent run (composer, Crew, Studio, workflows): a history past the chosen size is summarised
   // first. A failure never blocks the run; it simply goes ahead with the full history.
   // The connection this run actually uses: a role's own, or the one in Settings.
@@ -2195,6 +2234,18 @@ export async function runConversationAgent(
     : settings.directApi;
   const ownModelRun = request.execution === 'api' && request.route !== 'proxy'
     && (isLocalProvider(runConnection.provider) || modelHostOf(runConnection, settings) === 'own-hardware');
+  if (ownModelRun && request.maxCostUsd === undefined) {
+    let remainingRunBudget: number | null = null;
+    if (conversation.origin?.kind === 'crew') {
+      const crewRun = await context.crew.get(conversation.origin.runId).catch(() => null);
+      if (crewRun && crewRun.config.limits.maxUsd > 0) remainingRunBudget = crewRun.config.limits.maxUsd - crewRun.spentUsd;
+    } else if (conversation.origin?.kind === 'build') {
+      const build = await context.buildWithMe?.read(project.id).catch(() => null);
+      const limit = build?.queue?.settings.maxHelpUsd;
+      if (typeof limit === 'number') remainingRunBudget = limit - (build?.queue?.helpUsd ?? 0);
+    }
+    if (remainingRunBudget !== null && remainingRunBudget > 0) request = { ...request, maxCostUsd: Math.min(100, remainingRunBudget) };
+  }
   const compactAt = compactThresholdFor(settings.usageBudget, runProvider, modelContextFor(settings, runModel));
   const askedToCompact = compactBeforeNextRun.delete(conversation.id);
   const leadConversationRun = conversation.origin?.kind === 'lead';
@@ -2377,6 +2428,9 @@ export async function runConversationAgent(
 
   // Where in the reply each event happened, so the transcript can keep prose and activity in the order they occurred.
   let streamedChars = 0;
+  let supervisionCostUsd = 0;
+  let builderMeasuredCostUsd = 0;
+  const supervisionCostEvents: PersistedEvent[] = [];
   const eventOffsets = new Map<string, number>();
   const liveDiffEvents: PersistedEvent[] = [];
   const liveDiffTasks = new Map<string, Promise<void>>();
@@ -2386,6 +2440,7 @@ export async function runConversationAgent(
   const generatedDiffIds = new Set<string>();
   const emit = (original: AgentRunEvent['event']): void => {
     let event = original;
+    if (event.type === 'cost.update' && typeof event.amountUsd === 'number') builderMeasuredCostUsd += event.amountUsd;
     if (event.type === 'text.delta') {
       // Rule 47: no long dashes in output. Held here as well as asked for, because a model forgets it mid-run.
       if (event.channel === 'assistant') {
@@ -2487,6 +2542,53 @@ export async function runConversationAgent(
     await options.crewApprovalResult?.(approval, approved).catch(() => undefined);
     return approved;
   };
+  const runQuestionContinues = new Map<string, number>();
+  const recordItsOwnDecision = (message: string): void => emit({
+    schemaVersion: 1, id: `evt_${crypto.randomUUID()}`, taskId: conversation.id,
+    timestamp: new Date().toISOString(), agent: request.agent, type: 'notice', message: `KAI decided: ${message}`,
+  });
+  const cloudApprovalDecision = async (approval: DirectApiApprovalRequest, asChoice: boolean): Promise<{ approved: boolean; reason: string; answer?: string } | null> => {
+    const choice = await cloudSupervisorForRun(context, conversation, request, settings, project.id).catch(() => null);
+    if (!choice?.allowed || !choice.target) return null;
+    const reviewer = choice.target;
+    const prompt = asChoice ? safestChoicePrompt(approval) : [
+      'You are deciding one tool request for a person who is away. Do not use tools or ask anyone else.',
+      'Return exactly one JSON object: {"allow":true|false,"reason":"short reason"}. Refuse if unclear or unsafe.',
+      `Project request: ${request.taskText ?? request.prompt}`,
+      choice.personContext ? `Person guidance:\n${choice.personContext}` : '',
+      `Tool: ${approval.tool ?? 'project tool'}`,
+      `Title: ${approval.title}`,
+      `Request detail:\n${approval.detail.slice(0, 2_000)}`,
+    ].filter(Boolean).join('\n\n');
+    const reviewRequest: AgentRunRequest & { supervisorOnly?: boolean } = {
+      conversationId: `${asChoice ? 'choice' : 'approval'}_${crypto.randomUUID()}`, prompt,
+      agent: reviewer.execution === 'cli' ? reviewer.agent! : request.agent,
+      execution: reviewer.execution, route: 'direct', autonomy: 'plan', freshSession: true,
+      ...(reviewer.execution === 'api' ? { supervisorOnly: true, ...(reviewer.api ? { apiConnection: reviewer.api, model: reviewer.api.model } : {}) } : {}),
+      ...(reviewer.execution === 'cli' && reviewer.model ? { model: reviewer.model } : {}),
+    };
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const reviewed = await Promise.race([
+        reviewer.execution === 'api'
+          ? context.directApi.run(reviewRequest, workRoot, undefined, undefined, undefined, undefined, undefined, undefined)
+          : context.agents.run(reviewRequest, workRoot, undefined, undefined, undefined, reviewer.model),
+        new Promise<null>((resolve) => { timeoutId = setTimeout(() => resolve(null), 120_000); }),
+      ]);
+      if (asChoice) {
+        const text = reviewed?.status === 'completed' ? reviewed.output.trim() : '';
+        const answer = approval.options?.includes(text) ? text : null;
+        return { approved: answer !== null, answer: answer ?? undefined, reason: answer ? `Chose the safest option: ${answer}.` : 'Refused because the cloud choice was missing, unreadable or not one of the options.' };
+      }
+      const parsed = reviewed?.status === 'completed'
+        ? lastReplyObject(reviewed.output, (value): value is { allow: boolean; reason?: string } => Boolean(value && typeof value === 'object' && typeof (value as { allow?: unknown }).allow === 'boolean'))
+        : null;
+      return parsed ? { approved: parsed.allow, reason: parsed.reason?.trim().slice(0, 300) || (parsed.allow ? 'The cloud model allowed this request.' : 'The cloud model refused this request.') }
+        : { approved: false, reason: 'Refused because the cloud decision was missing or unreadable.' };
+    } catch {
+      return { approved: false, reason: 'Refused because the cloud decision failed.' };
+    } finally { if (timeoutId) clearTimeout(timeoutId); }
+  };
   const approvals: DirectApiApprovalPort = {
     // In a build's try, a question about the run going in circles ends the try: help or the report comes next.
     request: async (approval) => {
@@ -2508,11 +2610,35 @@ export async function runConversationAgent(
       return requestPersonApproval(approval);
     },
     settle: async (approval) => {
+      if (runOnItsOwn) {
+        if (approval.runQuestion) {
+          const count = runQuestionContinues.get(conversation.id) ?? 0;
+          const decision = decideRunHealthQuestion(count);
+          if (decision.continue) runQuestionContinues.set(conversation.id, decision.nextCount);
+          recordItsOwnDecision(decision.reason);
+          return { approved: decision.continue, reason: decision.reason };
+        }
+        const decision = decideItsOwnApproval(approval);
+        if (decision.decision !== 'ask') {
+          recordItsOwnDecision(`${decision.decision === 'allow' ? 'allowed' : 'refused'} ${approval.tool ?? 'a project change'}: ${decision.reason}`);
+          return { approved: decision.decision === 'allow', reason: decision.reason };
+        }
+        const result = await cloudApprovalDecision(approval, false);
+        const reason = result?.reason ?? 'Refused because no eligible cloud decision model is available for this project.';
+        recordItsOwnDecision(`${result?.approved ? 'allowed' : 'refused'} ${approval.tool ?? 'a project change'}: ${reason}`);
+        return { approved: result?.approved ?? false, reason };
+      }
       const answer = await options.crewApproval?.(approval);
       if (answer === true || answer === false) return { approved: answer };
       return answer && typeof answer === 'object' ? answer : null;
     },
     settleChoice: async (approval) => {
+      if (runOnItsOwn) {
+        const result = await cloudApprovalDecision(approval, true);
+        const answer = result?.answer ?? null;
+        recordItsOwnDecision(answer ? `chose “${answer}” for ${approval.title}.` : `refused to choose for ${approval.title}: ${result?.reason ?? 'no eligible cloud decision model is available for this project.'}`);
+        return { answer };
+      }
       const answer = await options.crewChoice?.(approval);
       return answer === undefined || answer === 'ask' ? null : { answer };
     },
@@ -2650,6 +2776,13 @@ ${BRAIN_TOOLS_GUIDANCE}`
   const executionRequest: AgentRunRequest = scopeConversationRequest(conversation, preferences?.automation?.permissionRules?.length
     ? { ...requestWithRules, permissionRules: preferences.automation.permissionRules }
     : requestWithRules);
+  const itsOwnCommands = runOnItsOwn ? itsOwnCliCommands(executionRequest) : undefined;
+  if (runOnItsOwn) {
+    executionRequest.askBeforePublish = true;
+    if (executionMode === 'cli' && (request.agent === 'claude' || request.agent === 'codex') && executionRequest.autonomy === 'full') executionRequest.autonomy = 'autoEdit';
+    else if (executionMode === 'cli' && request.agent !== 'claude' && request.agent !== 'codex') executionRequest.autonomy = 'ask';
+    if (itsOwnCommands) executionRequest.crewCommands = itsOwnCommands;
+  }
   // Visible in the conversation itself, not just true in the code: asked plainly, this answers it without
   // anyone having to trust that `shouldCarryRules` did the right thing.
   const rulesNotice: PersistedEvent = {
@@ -2732,6 +2865,67 @@ ${BRAIN_TOOLS_GUIDANCE}`
   const fileFollow = leadConversationRun ? null : await followRunFiles(workRoot, request, emit);
   try {
     if (executionMode === 'api') setInterjectionActive(conversation.id, true);
+    let directSupervisor: import('./direct-provider-runtime').DirectApiSupervisorPort | undefined;
+    if (executionMode === 'api' && ownModelRun && settings.cloudSupervision.mode !== 'off') {
+      const choice = await cloudSupervisorForRun(context, conversation, request, settings, project.id);
+      const eligibility = supervisionEligibility({
+        builderOnOwnHardware: modelHostOf(runConnection, settings) !== 'cloud',
+        canEdit: request.autonomy !== 'plan',
+        mode: settings.cloudSupervision.mode,
+        cloudReviewerAvailable: Boolean(choice.target),
+        cloudAllowed: choice.allowed,
+      });
+      if (eligibility.eligible && choice.target) {
+        const reviewer = choice.target;
+        const consult: RuntimeSupervisionCall = async ({ reason, round }, signal) => {
+          if (signal.aborted || (request.maxCostUsd !== undefined && builderMeasuredCostUsd + supervisionCostUsd >= request.maxCostUsd)) return null;
+          const snapshot = supervisionPrompt({
+            task: `${request.taskText ?? request.prompt}${choice.personContext ? `\n\nPerson guidance and decisions:\n${choice.personContext}` : ''}`,
+            acceptance: [request.taskScope?.checkCommand ? `Check: ${request.taskScope.checkCommand}` : ''].filter(Boolean),
+            files: request.taskScope?.allowedFiles ?? selectedPaths,
+            declined: choice.declined,
+            plan: round.calls.find((call) => call.name === 'update_plan')?.arguments ?? '',
+            calls: round.calls.map((call) => ({ call: `${call.name} ${call.arguments}`, result: round.results })),
+            changed: round.calls.filter((call) => /(?:write|edit|patch|create|replace|delete|rename)/i.test(call.name)).map((call) => call.arguments.slice(0, 120)),
+            reason,
+          });
+          const reviewRequest: AgentRunRequest & { supervisorOnly?: boolean } = {
+            conversationId: `supervision_${crypto.randomUUID()}`,
+            prompt: snapshot,
+            agent: reviewer.execution === 'cli' ? reviewer.agent! : request.agent,
+            execution: reviewer.execution,
+            route: 'direct',
+            autonomy: 'plan',
+            freshSession: true,
+            ...(reviewer.execution === 'api' ? { supervisorOnly: true } : {}),
+            ...(reviewer.execution === 'api' && reviewer.api ? { apiConnection: reviewer.api, model: reviewer.api.model } : {}),
+            ...(reviewer.execution === 'cli' && reviewer.model ? { model: reviewer.model } : {}),
+            ...(request.maxCostUsd !== undefined ? { maxCostUsd: Math.max(0, request.maxCostUsd - builderMeasuredCostUsd - supervisionCostUsd) } : {}),
+          };
+          try {
+            const reviewed = reviewer.execution === 'api'
+              ? await context.directApi.run(reviewRequest, workRoot, undefined, undefined, undefined, undefined, undefined, undefined)
+              : await context.agents.run(reviewRequest, workRoot, undefined, undefined, undefined, reviewer.model);
+            const costs = reviewed.events.filter((event) => event.type === 'cost.update');
+            const lookCostUsd = costs.reduce((sum, event) => sum + (event.amountUsd ?? 0), 0);
+            supervisionCostUsd += lookCostUsd;
+            supervisionCostEvents.push(...costs.map((event) => ({ ...event, taskId: conversation.id })));
+            const parsed = reviewed.status === 'completed' ? parseSupervisionReply(reviewed.output) : null;
+            return parsed ? { ...parsed, costUsd: lookCostUsd } : null;
+          } catch {
+            return null;
+          }
+        };
+        directSupervisor = {
+          consult,
+          lookLimit: settings.cloudSupervision.mostLooksPerTask,
+          mode: settings.cloudSupervision.mode,
+          canLook: () => request.maxCostUsd === undefined || builderMeasuredCostUsd + supervisionCostUsd < request.maxCostUsd,
+        };
+      } else if (eligibility.reason !== 'Cloud supervision is off') {
+        emit({ schemaVersion: 1, id: `evt_${crypto.randomUUID()}`, taskId: conversation.id, timestamp: new Date().toISOString(), agent: request.agent, type: 'notice', message: `Cloud supervision is unavailable because ${eligibility.reason}.` });
+      }
+    }
     execution = executionMode === 'api'
       ? await context.directApi.run(
           executionRequest,
@@ -2742,6 +2936,7 @@ ${BRAIN_TOOLS_GUIDANCE}`
           contextText,
           apiHistory,
           preferences?.customPermissions,
+          directSupervisor,
         )
       : await context.agents.run(executionRequest, workRoot, resumeSessionId, emit, preferences?.customPermissions, chosenModel ?? autoPick?.model ?? settings.agentModels[request.agent], autoPick?.note, chipContext.imagePaths);
 
@@ -2813,6 +3008,7 @@ ${BRAIN_TOOLS_GUIDANCE}`
     if (fileFollow) execution.events.push(...await fileFollow.stop());
     await Promise.all([...liveDiffRefreshes, ...liveDiffTasks.values()]);
     execution.events.push(...liveDiffEvents);
+    execution.events.push(...supervisionCostEvents);
   } catch (error) {
     // A run that threw never reaches the save at the end, so it is announced here instead: a window left believing
     // the conversation is still running would show a spinner and a Stop button for work that is already over.
@@ -3065,6 +3261,7 @@ ${BRAIN_TOOLS_GUIDANCE}`
     });
   }
 
+  const runCost = costResult(execution.events).costUsd;
   return {
     conversation,
     status: execution.status,
@@ -3072,13 +3269,68 @@ ${BRAIN_TOOLS_GUIDANCE}`
     error: execution.error,
     ...(cancelled ? { cancelled: true } : {}),
     ...('signInRequired' in execution && execution.signInRequired ? { signInRequired: true } : {}),
-    ...costResult(execution.events),
+    ...(runCost !== undefined ? { costUsd: runCost } : {}),
   };
 }
 
 function costResult(events: ReadonlyArray<Record<string, unknown>>): { costUsd?: number } {
   const values = events.flatMap((event) => (typeof event.amountUsd === 'number' ? [event.amountUsd] : []));
   return values.length > 0 ? { costUsd: values.reduce((total, value) => total + value, 0) } : {};
+}
+
+async function cloudSupervisorForRun(
+  context: IpcContext,
+  conversation: ConversationRecord,
+  request: AgentRunRequest,
+  settings: AppSettings,
+  projectId: string,
+): Promise<{ target: RoleTarget | null; allowed: boolean; personContext: string; declined: string[] }> {
+  let target: RoleTarget | null = null;
+  let allowed = true;
+  let personContext = '';
+  let declined: string[] = [];
+  if (conversation.origin?.kind === 'crew') {
+    const run = await context.crew.get(conversation.origin.runId).catch(() => null);
+    const lead = run?.config.roles.find((role) => role.kind === 'lead');
+    if (lead) target = { execution: lead.execution, agent: lead.agent, model: lead.model, api: lead.api };
+    if (run) {
+      const personItems = run.feed.filter((entry) => entry.who === 'you').slice(-8).map((entry) => entry.text);
+      declined = personItems.filter((item) => /\b(?:declin(?:e|ed)|skip|leave it out|do not|don't|avoid)\b/i.test(item)).map((item) => item.slice(0, 300));
+      personContext = [run.goal, lead?.instructions, ...personItems].filter(Boolean).join('\n').slice(0, 1_500);
+    }
+  } else if (conversation.origin?.kind === 'build') {
+    const view = await context.buildWithMe?.read(projectId).catch(() => null);
+    const session = view?.session;
+    allowed = Boolean(session && session.mode !== 'own' && session.cloud);
+    target = session?.cloud ?? null;
+    const personItems = (session?.messages ?? []).filter((message) => message.role === 'you').slice(-8).map((message) => message.text);
+    declined = personItems.filter((item) => /\b(?:declin(?:e|ed)|skip|leave it out|do not|don't|avoid)\b/i.test(item)).map((item) => item.slice(0, 300));
+    personContext = [session?.brief, ...personItems].filter(Boolean).join('\n').slice(0, 1_500);
+  } else if (request.splitRole === 'implementer') {
+    target = conversation.architect?.architect ?? null;
+  } else {
+    target = {
+      execution: 'api',
+      api: {
+        provider: settings.directApi.provider,
+        baseUrl: settings.directApi.baseUrl,
+        credentialId: settings.directApi.credentialId,
+        model: settings.directApi.model,
+      },
+    };
+  }
+  if (target?.execution === 'api' && target.api) {
+    const resolved = resolveApiConnection(settings.directApi, withGatewayProfile(settings, target.api));
+    if (modelHostOf(resolved, settings) !== 'cloud') target = null;
+    else {
+      const capability = await context.directApi.capability(target.api).catch(() => null);
+      target = capability?.available && capability.model.trim() ? { ...target, api: resolved } : null;
+    }
+  } else if (target?.execution === 'cli') {
+    const capability = await context.agents.capability(target.agent!).catch(() => null);
+    if (!capability?.available) target = null;
+  }
+  return { target, allowed, personContext, declined };
 }
 
 /** Send test totals to Cognitive1's regression history when the runner's summary could be read. */

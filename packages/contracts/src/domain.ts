@@ -384,6 +384,7 @@ export const appSettingsV1Schema = z
     defaultAgent: agentIdSchema,
     defaultRoute: routeModeSchema,
     defaultAutonomy: autonomyModeSchema,
+    cloudSupervision: z.object({ mode: z.enum(['off', 'key-moments', 'close']).default('key-moments'), mostLooksPerTask: z.number().int().min(1).max(30).default(6) }).strict().default({ mode: 'key-moments', mostLooksPerTask: 6 }),
     // How much help the person wants. Settings saved before this existed read as intermediate, so nothing changes for them.
     experienceLevel: experienceLevelSchema.default('intermediate'),
     theme: themeModeSchema,
@@ -615,6 +616,8 @@ export const conversationRecordV1Schema = z
     activeAgent: agentIdSchema.nullable(),
     route: routeModeSchema.nullable(),
     autonomy: autonomyModeSchema.nullable(),
+    /** Per-conversation unattended approval setting. A new conversation defaults to off. */
+    runOnItsOwn: z.boolean().optional(),
     execution: executionModeSchema.optional(),
     /** The Architect / Implementer split chosen for this tab, so it comes back when the tab is reopened. */
     architect: architectSplitSchema.optional(),

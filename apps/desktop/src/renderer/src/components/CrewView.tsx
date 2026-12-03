@@ -1,7 +1,7 @@
 import { Textarea } from 'flowbite-react';
 import { Switch } from './ui/Switch';
 import {
-  Activity, AlertTriangle, ClipboardList, Coins, Compass, FileCheck, FileText, FlaskConical, Kanban, Lock, MessageSquare, Minus, Palette, Pause, Pencil, Play, Plus, RefreshCw, Rocket, RotateCcw, Save, Scale, ScanSearch, ShieldCheck, Square, Trash2, Users, Wrench,
+  Activity, AlertTriangle, ClipboardList, Coins, Compass, FileCheck, FileText, FlaskConical, Kanban, Lock, MessageSquare, Minus, Palette, Pause, Pencil, Play, Plus, RefreshCw, Rocket, RotateCcw, Save, Scale, ScanSearch, ShieldAlert, ShieldCheck, Square, Trash2, Users, Wrench,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
@@ -420,6 +420,7 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
     if (activeRun) setDraft(unsaved ?? activeRun.config);
     setEdited(null);
     setActiveRunId(null);
+    setRunOnItsOwn(false);
     setGoal('');
     setTab('board');
   }
@@ -427,7 +428,7 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
   return (
     <div className="page-view crew-view">
       <PageHeader title="Crew" detail={<>A Lead plans the tasks, builders write the code, and every result is checked before it counts{activeProject ? ` · ${activeProject.name}` : ''}</>} actions={<>{runs.length > 0 && (
-            <Select aria-label="Crew run" value={activeRunId ?? ''} onChange={(event) => { setActiveRunId(event.target.value || null); setTab('board'); }}>
+            <Select aria-label="Crew run" value={activeRunId ?? ''} onChange={(event) => { const id = event.target.value || null; setActiveRunId(id); if (!id) setRunOnItsOwn(false); setTab('board'); }}>
               <option value="">New crew</option>
               {runs.map((item) => <option key={item.id} value={item.id}>{`${crewTitle(item.goal)} · ${RUN_STATUS[item.status].label} · ${relativeTime(item.startedAt)}`}</option>)}
             </Select>
@@ -447,7 +448,7 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
               <div className="page-actions"><UiButton type="button" className="secondary-button" onClick={() => { leaveProjectHandoff({ projectId: activeRun.projectId, from: { kind: 'crew', runId: activeRun.id }, supervision: 'lead' }); onBuildProject(activeRun.projectId); }}><Play size={14} /><span>Carry on with the new method</span></UiButton></div>
             </section>
           )}
-          {activeRun && <RunBar run={activeRun} working={working} onPause={() => void run(async () => unwrap(await window.kaiDesktop.pauseCrew(activeRun.id)))} onResume={() => void run(async () => unwrap(await window.kaiDesktop.resumeCrew(activeRun.id)))} onStop={() => void run(async () => unwrap(await window.kaiDesktop.stopCrew(activeRun.id)))} onApprove={() => void run(async () => unwrap(await window.kaiDesktop.approveCrew(activeRun.id)))} />}
+          {activeRun && <RunBar run={activeRun} working={working} onDisableItsOwn={() => void setRunOnItsOwnForActive(false)} onPause={() => void run(async () => unwrap(await window.kaiDesktop.pauseCrew(activeRun.id)))} onResume={() => void run(async () => unwrap(await window.kaiDesktop.resumeCrew(activeRun.id)))} onStop={() => void run(async () => unwrap(await window.kaiDesktop.stopCrew(activeRun.id)))} onApprove={() => void run(async () => unwrap(await window.kaiDesktop.approveCrew(activeRun.id)))} />}
           {activeRun && briefDiff && (
             <div className="workbench-notice" role="status">
               <span><strong>The brief changed since this run began.</strong> Tell the Lead so upcoming work follows the latest scope.</span>
@@ -512,11 +513,11 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
               {typeof interview === 'object' && interview !== null && (
                 <CrewInterviewPanel interview={interview} busy={working} onStart={(answers) => void startWithAnswers(answers)} onSkip={() => void begin(goal.trim())} onBack={() => setInterview(null)} />
               )}
-              <section className="ops-panel crew-start" hidden={typeof interview === 'object' && interview !== null}>
+              <section className={`ops-panel crew-start ${runOnItsOwn ? 'border border-[color:var(--danger)]' : ''}`} hidden={typeof interview === 'object' && interview !== null}>
                 <label className="workflow-field" htmlFor="crew-goal"><span>What should the crew build?</span></label>
                 <Textarea id="crew-goal" rows={4} value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="For example: build the Zeta log viewer with search, saved filters and sign-in." />
                 <div className="crew-start-row">
-                  <label className="toggle-row"><span><strong>Run on its own</strong><small>{runOnItsOwn ? 'On: after you answer the plan questions, the Lead decides the rest and the crew carries on through every phase.' : 'Off: you can change the away and phase settings separately.'}</small></span><Switch checked={runOnItsOwn} onChange={(event) => setRunOnItsOwn(event.target.checked)} /></label>
+                  <label className="toggle-row"><span><strong>Run on its own</strong><small>{runOnItsOwn ? 'Runs without asking you. Publishing, deploying and destructive commands are refused. The Lead decides the rest after plan questions.' : 'Off: you can change the away and phase settings separately.'}</small></span><Switch checked={runOnItsOwn} onChange={(event) => setRunOnItsOwn(event.target.checked)} /></label>
                   <label className="workflow-field" htmlFor="crew-autonomy"><span>Autonomy</span>
                     <Select id="crew-autonomy" value={draft.autonomy} onChange={(event) => updateDraft((current) => ({ ...current, autonomy: event.target.value as AutonomyMode }))}>
                       {AUTONOMY.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
@@ -590,7 +591,7 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
   );
 }
 
-function RunBar({ run, working, onPause, onResume, onStop, onApprove }: { run: CrewRun; working: boolean; onPause: () => void; onResume: () => void; onStop: () => void; onApprove: () => void }): ReactNode {
+function RunBar({ run, working, onPause, onResume, onStop, onApprove, onDisableItsOwn }: { run: CrewRun; working: boolean; onPause: () => void; onResume: () => void; onStop: () => void; onApprove: () => void; onDisableItsOwn: () => void }): ReactNode {
   const board = run.tasks.filter((task) => !task.proposed);
   const accepted = board.filter((task) => task.status === 'accepted').length;
   const status = RUN_STATUS[run.status];
@@ -601,6 +602,7 @@ function RunBar({ run, working, onPause, onResume, onStop, onApprove }: { run: C
     <section className="crew-runbar" aria-label="Run overview">
       <div className="crew-runbar-title">
         <Pill tone={status.tone} role="status">{status.label}</Pill>
+        {run.away.enabled && run.keepGoing && run.away.minutes === 0 && <UiButton type="button" className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[color:var(--danger)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)]" disabled={working} onClick={onDisableItsOwn}><ShieldAlert size={12} /><span>On its own</span></UiButton>}
         <strong title={run.goal}>{run.goal}</strong>
       </div>
       <dl className="crew-stats">
@@ -1045,6 +1047,15 @@ function CostTab({ config, readOnly, run, onLimits, onPhaseBudget, onSavings }: 
     for (const task of run?.tasks ?? []) totals.set(task.role, (totals.get(task.role) ?? 0) + task.costUsd);
     return [...totals.entries()].sort((a, b) => b[1] - a[1]);
   }, [run]);
+  const supervisionStats = useMemo(() => {
+    const lines = (run?.feed ?? []).map((entry) => entry.text).filter((text) => text.startsWith('Cloud supervision look '));
+    return {
+      looks: lines.length,
+      redirects: lines.filter((text) => text.includes('; it said redirect:')).length,
+      stops: lines.filter((text) => text.includes('; it said stop:')).length,
+      costUsd: lines.reduce((total, text) => total + (Number(/look cost \$(\d+(?:\.\d+)?)/.exec(text)?.[1]) || 0), 0),
+    };
+  }, [run]);
   const savings: ReadonlyArray<{ key: Exclude<keyof CrewConfig['savings'], 'escalateAfter'>; title: string; detail: string }> = [
     { key: 'localFirst', title: 'Local models first', detail: 'A card built by a model on your computer that keeps failing is tried once on a stronger model, and only that card. The next card starts local again.' },
     { key: 'workFromBoard', title: 'Work from the board, not the chat history', detail: 'Each agent gets its task, the criteria and a board summary.' },
@@ -1087,6 +1098,7 @@ function CostTab({ config, readOnly, run, onLimits, onPhaseBudget, onSavings }: 
           {spendByRole.length === 0 ? <small className="crew-empty">Nothing spent yet.</small> : (
             <ul className="crew-spend">{spendByRole.map(([role, cost]) => <li key={role}><span>{run.config.roles.find((item) => item.id === role)?.label ?? role}</span><strong>{money(cost)}</strong></li>)}</ul>
           )}
+          {supervisionStats.looks > 0 && <p className="tasks-tab-help">Cloud supervision · {supervisionStats.looks} looks · {supervisionStats.redirects} redirects · {supervisionStats.stops} stops · {money(supervisionStats.costUsd)}. Supervision cost is included in each task’s role total.</p>}
         </>
       )}
     </section>

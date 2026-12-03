@@ -1,0 +1,234 @@
+import { lastReplyObject } from './reply-json';
+
+export type CloudSupervisionMode = 'off' | 'key-moments' | 'close';
+export type SupervisionAction = 'continue' | 'redirect' | 'stop';
+export interface SupervisionReply { action: SupervisionAction; instruction: string }
+export interface SupervisionActivity {
+  rounds: number;
+  sinceLookMs: number;
+  changedFiles: readonly string[];
+  previousFiles: readonly string[];
+  planWritten: boolean;
+  firstPlanLookDone: boolean;
+  lastLookAt: number;
+  mode: CloudSupervisionMode;
+  looks: number;
+  lookLimit: number;
+  warning: string | null;
+  activitySinceLook: boolean;
+}
+
+export type RuntimeSupervisionDecision = { action: SupervisionAction; instruction: string; costUsd?: number; look?: number; redirects?: number; stops?: number } | null;
+export interface SupervisionLookReport {
+  look: number;
+  reason: string;
+  decision: RuntimeSupervisionDecision;
+  redirects: number;
+  stops: number;
+}
+export interface RuntimeSupervisionRound {
+  round: number;
+  calls: ReadonlyArray<{ name: string; arguments: string }>;
+  results: string;
+}
+export type RuntimeSupervisionCall = (input: {
+  reason: string;
+  round: RuntimeSupervisionRound;
+}, signal: AbortSignal) => Promise<RuntimeSupervisionDecision>;
+
+/** The shared gate used by the run coordinator before it creates a reviewer call. */
+export function supervisionEligibility(input: {
+  builderOnOwnHardware: boolean;
+  canEdit: boolean;
+  mode: CloudSupervisionMode;
+  cloudReviewerAvailable: boolean;
+  cloudAllowed: boolean;
+}): { eligible: boolean; reason?: string } {
+  if (!input.builderOnOwnHardware) return { eligible: false, reason: 'the builder is not running on your own hardware' };
+  if (!input.canEdit) return { eligible: false, reason: 'this is a read-only run' };
+  if (input.mode === 'off') return { eligible: false, reason: 'Cloud supervision is off' };
+  if (!input.cloudAllowed) return { eligible: false, reason: 'cloud help is off for this run' };
+  if (!input.cloudReviewerAvailable) return { eligible: false, reason: 'no cloud reviewer is available' };
+  return { eligible: true };
+}
+
+/** Tracks tool-round timing and applies the shared policy before making the injected cloud call. */
+export class CloudSupervisionObserver {
+  private rounds = 0;
+  private planWritten = false;
+  private firstPlanLookDone = false;
+  private looks = 0;
+  private lastLookAt = 0;
+  private firstRoundAt = 0;
+  private lastToolSignature = '';
+  private repeatedToolRounds = 0;
+  private lastResultSignature = '';
+  private repeatedResultRounds = 0;
+  private lastCheckFailure = '';
+  private repeatedCheckFailures = 0;
+  private lastWriteRound = 0;
+  private lastWriteAt = 0;
+  private readonly changedFiles = new Set<string>();
+  private redirects = 0;
+  private stops = 0;
+  private lastWarningSent = '';
+  private noPlanLookDone = false;
+
+  constructor(
+    private readonly call: RuntimeSupervisionCall,
+    private readonly lookLimit = 6,
+    private readonly now: () => number = Date.now,
+    private readonly timeoutMs = 120_000,
+    private readonly mode: CloudSupervisionMode = 'key-moments',
+    private readonly canLook: () => boolean = () => true,
+    private readonly onLook?: (report: SupervisionLookReport) => void,
+  ) {}
+
+  async afterToolRound(round: RuntimeSupervisionRound, signal: AbortSignal): Promise<RuntimeSupervisionDecision> {
+    this.rounds = Math.max(this.rounds, round.round);
+    const now = this.now();
+    if (!this.firstRoundAt) this.firstRoundAt = now;
+    if (round.calls.some((item) => item.name === 'update_plan')) this.planWritten = true;
+    const toolSignature = JSON.stringify(round.calls);
+    this.repeatedToolRounds = toolSignature === this.lastToolSignature ? this.repeatedToolRounds + 1 : 1;
+    this.lastToolSignature = toolSignature;
+    const resultSignature = round.results.trim().slice(0, 1_000);
+    this.repeatedResultRounds = resultSignature && resultSignature === this.lastResultSignature ? this.repeatedResultRounds + 1 : 1;
+    this.lastResultSignature = resultSignature;
+    const checkFailure = /(?:test|check|typecheck|lint|build|verify).*(?:failed|error|exit code [1-9])|(?:failed|error|exit code [1-9]).*(?:test|check|typecheck|lint|build|verify)/i.test(round.results)
+      ? round.results.trim().slice(-600)
+      : '';
+    this.repeatedCheckFailures = checkFailure && checkFailure === this.lastCheckFailure ? this.repeatedCheckFailures + 1 : checkFailure ? 1 : 0;
+    this.lastCheckFailure = checkFailure;
+    const writeCall = round.calls.find((item) => /(?:write|edit|patch|create|replace|delete|rename)/i.test(item.name));
+    if (writeCall) {
+      this.lastWriteRound = round.round;
+      this.lastWriteAt = now;
+      const file = /(?:"path"\s*:\s*"([^"]+)"|"file"\s*:\s*"([^"]+)")/.exec(writeCall.arguments);
+      if (file) this.changedFiles.add(file[1] ?? file[2]!);
+    }
+    const rawWarning = this.repeatedToolRounds >= 3 ? 'the same tool call repeated three times'
+      : this.repeatedResultRounds >= 3 ? 'the same tool result repeated three times'
+      : this.repeatedCheckFailures >= 2 ? 'the same check failed twice'
+      : this.rounds - this.lastWriteRound >= 12 ? 'no file write in twelve tool rounds'
+      : now - (this.lastWriteAt || this.firstRoundAt) >= 10 * 60_000 ? 'no file write for ten minutes'
+      : null;
+    const warning = rawWarning && rawWarning !== this.lastWarningSent ? rawWarning : null;
+    if (!rawWarning) this.lastWarningSent = '';
+    const activity: SupervisionActivity = {
+      rounds: this.rounds,
+      sinceLookMs: this.lastLookAt ? this.now() - this.lastLookAt : 0,
+      changedFiles: [...this.changedFiles],
+      previousFiles: [...this.changedFiles],
+      planWritten: this.planWritten,
+      firstPlanLookDone: this.firstPlanLookDone,
+      lastLookAt: this.lastLookAt,
+      mode: this.mode,
+      looks: this.looks,
+      lookLimit: this.lookLimit,
+      warning,
+      activitySinceLook: round.calls.length > 0,
+    };
+    const reason = supervisionTrigger(activity, this.now());
+    const effectiveReason = reason === 'the builder has completed three tool rounds without a step plan' && this.noPlanLookDone ? null : reason;
+    if (!effectiveReason || signal.aborted || !this.canLook()) return null;
+    this.looks += 1;
+    if (this.planWritten) this.firstPlanLookDone = true;
+    if (!this.planWritten && this.rounds >= 3) this.noPlanLookDone = true;
+    if (warning) this.lastWarningSent = warning;
+    let lookedDecision: RuntimeSupervisionDecision = null;
+    try {
+      const decision = await callWithSupervisionTimeout(this.call, { reason: effectiveReason, round }, signal, this.timeoutMs);
+      if (!decision || !(['continue', 'redirect', 'stop'] as const).includes(decision.action) || !decision.instruction.trim()) return null;
+      if (decision.action === 'redirect') this.redirects += 1;
+      if (decision.action === 'stop') this.stops += 1;
+      lookedDecision = { ...decision, instruction: decision.instruction.trim().slice(0, 600), look: this.looks, redirects: this.redirects, stops: this.stops };
+      return lookedDecision;
+    } catch {
+      return null;
+    } finally {
+      // Cooldown starts when the look finishes, so its network wait does not consume builder time.
+      this.lastLookAt = this.now();
+      try { this.onLook?.({ look: this.looks, reason: effectiveReason, decision: lookedDecision, redirects: this.redirects, stops: this.stops }); } catch { /* Reporting must never interrupt the builder. */ }
+    }
+  }
+}
+
+async function callWithSupervisionTimeout(
+  call: RuntimeSupervisionCall,
+  input: { reason: string; round: RuntimeSupervisionRound },
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<RuntimeSupervisionDecision> {
+  const controller = new AbortController();
+  const abort = (): void => controller.abort(signal.reason);
+  let cancelLook: (() => void) | undefined;
+  if (signal.aborted) abort();
+  else signal.addEventListener('abort', abort, { once: true });
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      call(input, controller.signal),
+      new Promise<null>((resolve) => {
+        timeout = setTimeout(() => { controller.abort(); resolve(null); }, timeoutMs);
+      }),
+      new Promise<null>((resolve) => {
+        cancelLook = () => resolve(null);
+        if (signal.aborted) cancelLook();
+        else signal.addEventListener('abort', cancelLook, { once: true });
+      }),
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+    signal.removeEventListener('abort', abort);
+    if (cancelLook) signal.removeEventListener('abort', cancelLook);
+  }
+}
+
+export function parseSupervisionReply(text: string): SupervisionReply | null {
+  return lastReplyObject(text, (value): value is SupervisionReply => {
+    if (!value || typeof value !== 'object') return false;
+    const reply = value as Record<string, unknown>;
+    return (reply.action === 'continue' || reply.action === 'redirect' || reply.action === 'stop')
+      && typeof reply.instruction === 'string' && reply.instruction.trim().length > 0;
+  });
+}
+
+export function supervisionTrigger(state: SupervisionActivity, now: number): string | null {
+  if (state.mode === 'off' || state.looks >= state.lookLimit) return null;
+  const firstPlan = state.planWritten && !state.firstPlanLookDone;
+  if (firstPlan) return 'the builder wrote its first step plan';
+  if (state.lastLookAt > 0 && now - state.lastLookAt < 180_000) return null;
+  if (!state.planWritten && state.rounds >= 3) return 'the builder has completed three tool rounds without a step plan';
+  if (!state.warning && state.mode === 'close' && state.activitySinceLook && state.lastLookAt > 0 && now - state.lastLookAt >= 180_000) return 'three minutes of new activity';
+  if (!state.warning) return null;
+  return state.warning;
+}
+
+const SECRET = /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|AKIA[A-Z0-9]{16}|Bearer\s+[A-Za-z0-9._-]{12,})\b/g;
+const SECRET_FILE = /(^|\/)(\.env(?:\.|$)|.*(?:credential|secret|token|\.pem$|\.key$).*)/i;
+
+export function safeSupervisionExcerpt(path: string, text: string, limit = 1_000): string | null {
+  const normalized = path.replace(/\\/g, '/');
+  if (SECRET_FILE.test(normalized)) return null;
+  return text.replace(SECRET, '[redacted]').slice(0, limit);
+}
+
+export function supervisionPrompt(input: {
+  task: string; acceptance: string[]; files: string[]; declined: string[]; plan: string;
+  calls: Array<{ call: string; result: string }>; changed: string[]; reason: string;
+}): string {
+  const safe = (value: string, limit: number): string => value.replace(SECRET, '[redacted]').slice(0, limit);
+  const lines = [
+    'You supervise a builder running on the user’s own hardware. You have no tools and must not edit files. Return exactly one JSON object: {"action":"continue"|"redirect"|"stop","instruction":"one short concrete next step or reason"}. A redirect cannot widen the approved file list, permissions, or away policy, and cannot approve anything.',
+    `Task: ${safe(input.task, 900)}`,
+    `Acceptance checks: ${safe(input.acceptance.join('; '), 700)}`,
+    `Allowed files: ${safe(input.files.join(', '), 500)}`,
+    `Person's declined items: ${safe(input.declined.join('; '), 350)}`,
+    `Builder plan: ${safe(input.plan, 700)}`,
+    `Recent calls/results: ${safe(input.calls.map((item) => `${item.call} => ${item.result}`).join('\n'), 1_700)}`,
+    `Files changed: ${safe(input.changed.join(', '), 500)}`,
+    `Why looking: ${safe(input.reason, 250)}`,
+  ];
+  return lines.join('\n').slice(0, 6_000);
+}

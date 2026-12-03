@@ -63,6 +63,11 @@ describe('registerIpc handler registry', () => {
       .rejects.toThrow();
   });
 
+  it('does not let a remote or phone gateway enable the mode', async () => {
+    await expect(registry.dispatch('conversations:set-run-on-its-own', { conversationId: 'c', enabled: true }, { ...stubRequest, ownerWindowId: null }))
+      .rejects.toThrow(/Only the desktop composer/);
+  });
+
   it('refuses an untrusted renderer before validating anything', async () => {
     const handler = wired.get('agents:run') as (event: unknown, rawInput: unknown) => Promise<InvokeResponse>;
     const result = await handler(

@@ -1,5 +1,5 @@
 import { Textarea } from 'flowbite-react';
-import { ArrowUp, Loader2, Pause, Play, Square } from 'lucide-react';
+import { ArrowUp, Loader2, Pause, Play, ShieldAlert, Square } from 'lucide-react';
 import { forwardRef, type ComponentProps, type ReactNode } from 'react';
 import { IconButton } from './IconButton';
 
@@ -24,15 +24,17 @@ const TONE_BORDER: Record<ComposerTone, string> = {
  * an optional single status line on top, the input, and a toolbar underneath holding the pickers on the left and the
  * send, pause and stop controls on the right. What differs between screens is what they put in those slots.
  */
-export function Composer({ tone = 'idle', status, children, className = '' }: {
+export function Composer({ tone = 'idle', status, children, className = '', onItsOwn = false }: {
   tone?: ComposerTone;
   /** The one line about what the run is doing now; shown above the input. */
   status?: ReactNode;
   children: ReactNode;
   className?: string;
+  onItsOwn?: boolean;
 }): ReactNode {
   return (
-    <div data-tour="composer" className={`kai-composer mx-auto w-full max-w-[var(--composer-max)] rounded-[var(--radius-composer)] border bg-[var(--bg-panel)] px-3.5 pb-2.5 pt-2.5 ${TONE_BORDER[tone]} ${className}`.trim()}>
+    <div data-tour="composer" className={`kai-composer mx-auto w-full max-w-[var(--composer-max)] rounded-[var(--radius-composer)] border bg-[var(--bg-panel)] px-3.5 pb-2.5 pt-2.5 ${onItsOwn ? 'border-[color:var(--danger)]' : TONE_BORDER[tone]} ${className}`.trim()}>
+      {onItsOwn && <div className="mb-2 flex min-w-0"><span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[color:var(--danger)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)]"><ShieldAlert size={12} aria-hidden="true" /><span>On its own</span></span></div>}
       {status && <div className="flex items-center gap-2 pb-2 text-xs text-[var(--text-muted)]" role="status">{status}</div>}
       {children}
     </div>

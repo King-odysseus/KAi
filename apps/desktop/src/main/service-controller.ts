@@ -615,6 +615,7 @@ export function mergeSettingsUpdate(settings: AppSettings, update: SettingsUpdat
   return {
     ...settings,
     ...update,
+    cloudSupervision: { ...settings.cloudSupervision, ...update.cloudSupervision },
     directApi: { ...settings.directApi, ...update.directApi },
     webSearch: { ...settings.webSearch, ...update.webSearch },
     learningTutor: { ...settings.learningTutor, ...update.learningTutor },

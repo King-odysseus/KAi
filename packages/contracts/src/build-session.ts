@@ -70,6 +70,8 @@ export const buildSessionSchema = z.object({
   pace: z.enum(BUILD_PACES),
   /** ask: KAI asks before commands. full: the build runs them without asking. */
   access: z.enum(BUILD_ACCESS).default('ask'),
+  /** Per-build unattended approval mode. New builds start off. */
+  runOnItsOwn: z.boolean().default(false),
   commit: z.enum(BUILD_COMMIT).default('ask'),
   messages: z.array(buildMessageSchema).max(200),
   questions: z.array(buildQuestionSchema).max(5),
@@ -97,7 +99,7 @@ export const buildProjectInputSchema = z.object({ projectId }).strict();
 export const buildHelpChoiceSchema = z.object({ mode: z.enum(BUILD_MODES), cloud: roleTargetSchema.nullable(), maxHelpUsd: z.number().min(0).nullable().optional() }).strict();
 export type BuildHelpChoice = z.infer<typeof buildHelpChoiceSchema>;
 export const buildContinueInputSchema = z.object({ projectId, pace: z.enum(BUILD_PACES).optional(), help: buildHelpChoiceSchema.optional() }).strict();
-export const buildPaceInputSchema = z.object({ projectId, pace: z.enum(BUILD_PACES), access: z.enum(BUILD_ACCESS).optional(), commit: z.enum(BUILD_COMMIT).optional() }).strict();
+export const buildPaceInputSchema = z.object({ projectId, pace: z.enum(BUILD_PACES), access: z.enum(BUILD_ACCESS).optional(), commit: z.enum(BUILD_COMMIT).optional(), runOnItsOwn: z.boolean().optional() }).strict();
 export const buildSendInputSchema = z.object({
   projectId,
   text: z.string().trim().min(1).max(8_000),

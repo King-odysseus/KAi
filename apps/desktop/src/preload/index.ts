@@ -204,7 +204,7 @@ const bridge: KaiDesktopBridge = {
   approveBuildBrief: (request) => ipcRenderer.invoke('build:approve-brief', request),
   approveBuildTasks: (request) => ipcRenderer.invoke('build:approve-tasks', request),
   continueBuild: (projectId, pace, help) => ipcRenderer.invoke('build:continue', { projectId, ...(pace ? { pace } : {}), ...(help ? { help } : {}) }),
-  setBuildPace: (projectId, pace, access, commit) => ipcRenderer.invoke('build:pace', { projectId, pace, ...(access ? { access } : {}), ...(commit ? { commit } : {}) }),
+  setBuildPace: (projectId, pace, access, commit, runOnItsOwn) => ipcRenderer.invoke('build:pace', { projectId, pace, ...(access ? { access } : {}), ...(commit ? { commit } : {}), ...(runOnItsOwn !== undefined ? { runOnItsOwn } : {}) }),
   readProjectBuild: (projectId) => ipcRenderer.invoke('project-build:view', { projectId }),
   setProjectFeatures: (input) => ipcRenderer.invoke('project-build:features', input),
   setProjectBudget: (projectId, limitUsd) => ipcRenderer.invoke('project-build:budget', { projectId, limitUsd }),
@@ -368,6 +368,7 @@ const bridge: KaiDesktopBridge = {
   clearCredential: (id) => ipcRenderer.invoke('credentials:clear', { id }),
   listConversations: () => ipcRenderer.invoke('conversations:list', {}),
   getConversation: (id) => ipcRenderer.invoke('conversations:get', { id }),
+  setConversationRunOnItsOwn: (request) => ipcRenderer.invoke('conversations:set-run-on-its-own', request),
   createConversation: (projectId, firstPrompt, origin) =>
     ipcRenderer.invoke('conversations:create', { projectId, firstPrompt, ...(origin ? { origin } : {}) }),
   compactConversation: (conversationId, options) => ipcRenderer.invoke('conversations:compact', { conversationId, ...(options?.beforeNextRun ? { beforeNextRun: true } : {}), ...(options?.apiConnection ? { apiConnection: options.apiConnection } : {}) }),

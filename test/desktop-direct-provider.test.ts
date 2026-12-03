@@ -9,6 +9,7 @@ import {
   appendUserInput,
   outputBudgetRejected,
   type DirectApiApprovalRequest,
+  type DirectApiSupervisorPort,
 } from '../apps/desktop/src/main/direct-provider-runtime';
 
 const servers: http.Server[] = [];
@@ -70,6 +71,41 @@ describe('desktop direct provider runtime', () => {
       toolResult,
       { role: 'user', content: 'also check lint' },
     ]);
+  });
+
+  it('puts a supervisor redirect after completed chat tool results for the next request', async () => {
+    const scenario = await runSupervisionScenario(async () => ({ action: 'redirect', instruction: 'Check the existing test before changing code.' }));
+    expect(scenario.requests).toHaveLength(4);
+    const messages = scenario.requests[3]!.messages;
+    const resultIndex = messages.findIndex((message) => message.role === 'tool');
+    const redirectIndex = messages.findIndex((message) => String(message.content ?? '').includes('[Cloud supervisor redirect]'));
+    expect(resultIndex).toBeGreaterThan(-1);
+    expect(redirectIndex).toBeGreaterThan(resultIndex);
+    expect(messages[redirectIndex]).toMatchObject({ role: 'user' });
+    expect(scenario.result).toMatchObject({ status: 'completed', output: 'Finished.' });
+    expect(scenario.result.events.some((event) => event.type === 'notice' && event.message.includes('Cloud supervision look 1 (redirects 1, stops 0)'))).toBe(true);
+  });
+
+  it('ends the builder turn on a supervisor stop and keeps the reason', async () => {
+    const scenario = await runSupervisionScenario(async () => ({ action: 'stop', instruction: 'The requested change conflicts with the acceptance check.' }));
+    expect(scenario.requests).toHaveLength(3);
+    expect(scenario.result.status).toBe('failed');
+    expect(scenario.result.output).toContain('Cloud supervision stopped this turn');
+    expect(scenario.result.output).toContain('conflicts with the acceptance check');
+  });
+
+  it('carries on unchanged when a supervisor look fails', async () => {
+    const scenario = await runSupervisionScenario(async () => { throw new Error('cloud unavailable'); });
+    expect(scenario.requests).toHaveLength(4);
+    expect(JSON.stringify(scenario.requests[3]!.messages)).not.toContain('Cloud supervisor');
+    expect(scenario.result).toMatchObject({ status: 'completed', output: 'Finished.' });
+  });
+
+  it('keeps the original loop behavior when no supervisor port is provided', async () => {
+    const scenario = await runSupervisionScenario(undefined);
+    expect(scenario.requests).toHaveLength(4);
+    expect(JSON.stringify(scenario.requests[3]!.messages)).not.toContain('Cloud supervisor');
+    expect(scenario.result).toMatchObject({ status: 'completed', output: 'Finished.' });
   });
 
   it('reports missing model and credential setup without making a request', async () => {
@@ -1004,7 +1040,7 @@ data: {"type":"message_stop"}
   });
 
   describe('publishing commands', () => {
-    async function runFullControl(command: string, approve: boolean, autonomy: 'full' | 'custom' = 'full', askBeforePublish = false) {
+    async function runFullControl(command: string, approve: boolean, autonomy: 'full' | 'custom' = 'full', askBeforePublish = false, runOnItsOwn = false) {
       const projectRoot = await mkdtemp(path.join(tmpdir(), 'kai-direct-publish-'));
       temporaryDirectories.push(projectRoot);
       const bodies: Record<string, unknown>[] = [];
@@ -1031,13 +1067,14 @@ data: {"type":"message_stop"}
         credentialPort('provider.openai', 'sk-test-secret'),
       );
       const asked: Array<{ tool: string; title: string; always?: boolean }> = [];
-      await runtime.run({ ...runRequest(), autonomy, ...(askBeforePublish ? { askBeforePublish } : {}) }, projectRoot, undefined, undefined, {
+      const result = await runtime.run({ ...runRequest(), autonomy, ...(askBeforePublish ? { askBeforePublish } : {}), ...(runOnItsOwn ? { runOnItsOwn: true } : {}) }, projectRoot, undefined, undefined, {
+        ...(runOnItsOwn ? { settle: async () => ({ approved: false, reason: 'Refused automatically.' }) } : {}),
         request: async (approval) => {
           asked.push({ tool: approval.tool, title: approval.title, ...(approval.always ? { always: true } : {}) });
           return approve;
         },
       }, undefined, undefined, { shellCommand: true });
-      return { asked, followUp: JSON.stringify(bodies[1]?.input) };
+      return { asked, followUp: JSON.stringify(bodies[1]?.input), events: result.events };
     }
 
     it('runs an ordinary command without asking', async () => {
@@ -1066,6 +1103,13 @@ data: {"type":"message_stop"}
     it('still runs ordinary commands without asking in such a run', async () => {
       const { asked } = await runFullControl(nodeCommand("process.stdout.write('plain-ok')"), false, 'full', true);
       expect(asked).toEqual([]);
+    });
+
+    it('settles an unattended refusal before emitting an approval event outside Crew', async () => {
+      const { asked, events, followUp } = await runFullControl('git push origin main', false, 'full', true, true);
+      expect(asked).toEqual([]);
+      expect(events.some((event) => event.type === 'approval.request')).toBe(false);
+      expect(followUp).toContain('Refused automatically.');
     });
 
     it.each([
@@ -1472,6 +1516,41 @@ function runRequest(): AgentRunRequest {
     route: 'direct',
     autonomy: 'ask',
   };
+}
+
+async function runSupervisionScenario(
+  consult: DirectApiSupervisorPort['consult'] | undefined,
+): Promise<{
+  requests: Array<{ messages: Array<Record<string, unknown>> }>;
+  result: Awaited<ReturnType<DesktopDirectProviderRuntime['run']>>;
+}> {
+  await writeFile(path.join(isolatedProjectRoot, 'notes.txt'), 'hello\n');
+  const requests: Array<{ messages: Array<Record<string, unknown>> }> = [];
+  const server = http.createServer((request, response) => {
+    let raw = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk) => { raw += chunk; });
+    request.on('end', () => {
+      requests.push(JSON.parse(raw) as { messages: Array<Record<string, unknown>> });
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (requests.length <= 3) {
+        const call = { index: 0, id: `supervision-${requests.length}`, type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: 'notes.txt' }) } };
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`);
+        return;
+      }
+      response.end('data: {"choices":[{"delta":{"content":"Finished."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    });
+  });
+  const baseUrl = await listen(server);
+  const runtime = new DesktopDirectProviderRuntime(
+    settingsPort(chatProviderSettings(baseUrl, 'deepseek', 'deepseek-chat')),
+    credentialPort('provider.deepseek', 'test'),
+  );
+  const result = await runtime.run(
+    runRequest(), isolatedProjectRoot, undefined, undefined, undefined, undefined, undefined, undefined,
+    consult ? { consult } : undefined,
+  );
+  return { requests, result };
 }
 
 function enabledSettings(baseUrl: string, model: string): AppSettings {

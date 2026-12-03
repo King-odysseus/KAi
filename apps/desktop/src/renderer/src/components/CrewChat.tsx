@@ -167,7 +167,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
     <section className="ops-panel crew-chat" aria-label="Crew chat">
       <div className="crew-chat-head">
         <label className="toggle-row">
-          <span><strong>Run on its own</strong><small>{run.away.enabled && run.keepGoing && run.away.minutes === 0 ? 'On: after you answer the plan questions, the Lead decides the rest and the crew carries on through every phase.' : 'Off: the crew follows the away, wait and phase settings below.'}</small></span>
+          <span><strong>Run on its own</strong><small>{run.away.enabled && run.keepGoing && run.away.minutes === 0 ? 'Runs without asking you. Publishing, deploying and destructive commands are refused. The Lead decides the rest after plan questions.' : 'Off: the crew follows the away, wait and phase settings below.'}</small></span>
           <Switch checked={run.away.enabled && run.keepGoing && run.away.minutes === 0} onChange={(event) => void saveSetting(() => onRunOnItsOwn(event.target.checked))} />
         </label>
         <label className="toggle-row">
@@ -290,6 +290,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
       </div>
 
       <Composer
+        onItsOwn={run.away.enabled && run.keepGoing && run.away.minutes === 0}
         status={text.trim() ? <span>{sending && route === 'ask' ? 'Queued: the Lead takes this up after its current answer.' : `Sent as ${ROUTE_LABEL[route]}${forced ? '' : '. Change it with the picker if that is not what you meant.'}`}</span> : undefined}
       >
         <ComposerInput

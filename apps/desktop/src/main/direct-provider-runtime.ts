@@ -69,6 +69,9 @@ import { DEFAULT_MAX_RUN_COST_USD, maxRunCostFromEnvironment, type RunGuard } fr
 import { createParallelSession, isParallelCopy } from './parallel-session';
 import { runCheckCommand, suggestTestCommand } from './verification';
 import { describeOutcome, runWritingHelpers, type WritingBatchResult, type WritingTask } from './writing-helpers';
+import { CloudSupervisionObserver, safeSupervisionExcerpt, type RuntimeSupervisionCall, type SupervisionLookReport } from './cloud-supervision';
+import { buildCommandRisk } from './build-safety';
+import { ARCHITECT_STUCK_SENTINEL } from '@kai/contracts';
 
 /** KAI's terminal tools, by the names an MCP tool is given here. */
 const TERMINAL_TOOL = /^mcp_kai[-_]terminal_/;
@@ -690,6 +693,17 @@ export interface DirectApiApprovalPort {
   requestChoice?(approval: DirectApiApprovalRequest): Promise<string | null>;
 }
 
+/** Optional cloud look port. The caller supplies the cloud request; the local runtime only supplies a bounded excerpt. */
+export interface DirectApiSupervisorPort {
+  /** Set by the runtime so each look is kept with the result. */
+  record?(event: PersistedEvent): void;
+  consult: RuntimeSupervisionCall;
+  lookLimit?: number;
+  mode?: 'key-moments' | 'close';
+  canLook?: () => boolean;
+  onLook?: (report: SupervisionLookReport) => void;
+}
+
 export interface DirectApiProxyRoute {
   baseUrl: string;
   apiKey: string;
@@ -1192,7 +1206,17 @@ export class DesktopDirectProviderRuntime {
     return { ...base, available: true };
   }
 
-  async run(
+  async run(...args: Parameters<DesktopDirectProviderRuntime['runLoop']>): Promise<AgentExecutionResult> {
+    const supervisor = args[8];
+    if (!supervisor) return this.runLoop(...args);
+    // A look is saved with the run, not only shown while it happens, so it can be read and compared afterwards.
+    const looks: PersistedEvent[] = [];
+    args[8] = { ...supervisor, record: (event) => looks.push(event) };
+    const result = await this.runLoop(...args);
+    return looks.length ? { ...result, events: [...result.events, ...looks] } : result;
+  }
+
+  private async runLoop(
     request: AgentRunRequest,
     projectRoot: string,
     resumeResponseId?: string,
@@ -1201,10 +1225,30 @@ export class DesktopDirectProviderRuntime {
     contextText?: string,
     history?: readonly DirectApiHistoryTurn[],
     customPermissions?: Partial<Record<PermissionKey, boolean>>,
+    supervisor?: DirectApiSupervisorPort,
   ): Promise<AgentExecutionResult> {
     // Says so, once, if the run starts repeating the same paragraph; never touches the run.
     onEvent = withRepeatNotice(onEvent, request);
     approvals = announceRunQuestions(approvals, request, onEvent);
+    const supervision = supervisor ? new CloudSupervisionObserver(
+      supervisor.consult,
+      supervisor.lookLimit,
+      Date.now,
+      120_000,
+      supervisor.mode ?? 'key-moments',
+      supervisor.canLook,
+      (report) => {
+        const decision = report.decision;
+        const said = decision
+          ? decision.action === 'redirect' ? `it said redirect: ${decision.instruction}`
+            : decision.action === 'stop' ? `it said stop: ${decision.instruction}` : `it said continue: ${decision.instruction}`
+          : 'it had no usable reply, so the builder carried on unchanged';
+        const cost = decision?.costUsd !== undefined ? `; look cost $${decision.costUsd.toFixed(4)}` : '';
+        const event = noticeEvent(request, `Cloud supervision look ${report.look} (redirects ${report.redirects}, stops ${report.stops}) after ${report.reason}${cost}; ${said}`.slice(0, 1_000));
+        supervisor.record?.(event);
+        onEvent?.(event);
+      },
+    ) : undefined;
     // Registered before any `await` below, not after — `cancel(conversationId)` only has something to abort once
     // this exists, and the awaits below (capability, credential, proxy-route lookups) used to run first, so a
     // cancel arriving during any of them found nothing registered and silently did nothing: the run went on to
@@ -1301,6 +1345,8 @@ export class DesktopDirectProviderRuntime {
         contextText,
         history,
         customPermissions,
+        undefined,
+        supervision,
       );
       if (!(attempt.status === 'failed' && !toolsUsed && !attempt.output.trim() && endpointRejected(attempt.error))) return attempt;
       // A ceiling the endpoint will not accept is a much smaller problem than a protocol it does not speak, so ask
@@ -1318,6 +1364,7 @@ export class DesktopDirectProviderRuntime {
           history,
           customPermissions,
           OUTPUT_TOKEN_BUDGET_FALLBACK,
+          supervision,
         );
         if (!(smaller.status === 'failed' && !toolsUsed && !smaller.output.trim() && endpointRejected(smaller.error))) return smaller;
       }
@@ -1337,6 +1384,7 @@ export class DesktopDirectProviderRuntime {
         contextText,
         history,
         customPermissions,
+        supervision,
       );
       return routeNotice ? { ...result, events: [routeNotice, ...result.events] } : result;
     }
@@ -1352,6 +1400,8 @@ export class DesktopDirectProviderRuntime {
         contextText,
         history,
         customPermissions,
+        undefined,
+        supervision,
       );
     }
     if (protocol === 'google-generative-ai') {
@@ -1366,6 +1416,7 @@ export class DesktopDirectProviderRuntime {
         contextText,
         history,
         customPermissions,
+        supervision,
       );
     }
 
@@ -1578,6 +1629,17 @@ export class DesktopDirectProviderRuntime {
           (question) => this.runExploreQuery(question, projectRoot, capability, apiKey, controller.signal, contextText),
           this.taskRunner(request, projectRoot, contextText),
         );
+        const supervisionDecision = await consultAtToolBoundary(
+          supervision, request, toolCalls, providerInput, toolRounds, controller.signal,
+        );
+        if (supervisionDecision?.action === 'stop') {
+          outputParts.push(supervisorStopText(request, supervisionDecision.instruction));
+          errors.push(`Cloud supervision stopped this turn: ${supervisionDecision.instruction}`);
+          break;
+        }
+        if (supervisionDecision?.action === 'redirect') {
+          providerInput = appendUserInput(providerInput, supervisorInstruction(supervisionDecision.instruction));
+        }
         if (isLeadRun(request) && !forceFinalAnswer && (toolRuntime.guard.wrapUpRequested || toolRounds >= toolRoundLimit)) {
           forceFinalAnswer = true;
           providerInput = appendUserInput(providerInput, LEAD_FINAL_ANSWER);
@@ -1662,6 +1724,7 @@ export class DesktopDirectProviderRuntime {
     contextText?: string,
     history?: readonly DirectApiHistoryTurn[],
     customPermissions?: Partial<Record<PermissionKey, boolean>>,
+    supervision?: CloudSupervisionObserver,
   ): Promise<AgentExecutionResult> {
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
@@ -1996,6 +2059,17 @@ export class DesktopDirectProviderRuntime {
           // The size reported for the request before the fold says nothing about the one after it.
           lastContextTokens = 0;
         }
+        const supervisionDecision = await consultAtToolBoundary(
+          supervision, request, toolCalls, toolResults, toolRounds, controller.signal,
+        );
+        if (supervisionDecision?.action === 'stop') {
+          outputParts.push(supervisorStopText(request, supervisionDecision.instruction));
+          errors.push(`Cloud supervision stopped this turn: ${supervisionDecision.instruction}`);
+          break;
+        }
+        if (supervisionDecision?.action === 'redirect') {
+          messages.push({ role: 'user', content: supervisorInstruction(supervisionDecision.instruction) });
+        }
       }
     } catch (error) {
       aborted = controller.signal.aborted;
@@ -2078,6 +2152,7 @@ export class DesktopDirectProviderRuntime {
     history?: readonly DirectApiHistoryTurn[],
     customPermissions?: Partial<Record<PermissionKey, boolean>>,
     maxTokens: number = OUTPUT_TOKEN_BUDGET,
+    supervision?: CloudSupervisionObserver,
   ): Promise<AgentExecutionResult> {
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
@@ -2328,6 +2403,17 @@ export class DesktopDirectProviderRuntime {
           segmentStart = messages.length;
           emit(noticeEvent(request, `Compacted this run: its conversation reached the ${compactAt.toLocaleString()} tokens you set, so its earlier steps became a summary and it carried on.`));
         }
+        const supervisionDecision = await consultAtToolBoundary(
+          supervision, request, toolCalls, toolResults, toolRounds, controller.signal,
+        );
+        if (supervisionDecision?.action === 'stop') {
+          outputParts.push(supervisorStopText(request, supervisionDecision.instruction));
+          errors.push(`Cloud supervision stopped this turn: ${supervisionDecision.instruction}`);
+          break;
+        }
+        if (supervisionDecision?.action === 'redirect') {
+          pushUserText(messages, supervisorInstruction(supervisionDecision.instruction));
+        }
       }
     } catch (error) {
       aborted = controller.signal.aborted;
@@ -2368,6 +2454,7 @@ export class DesktopDirectProviderRuntime {
     contextText?: string,
     history?: readonly DirectApiHistoryTurn[],
     customPermissions?: Partial<Record<PermissionKey, boolean>>,
+    supervision?: CloudSupervisionObserver,
   ): Promise<AgentExecutionResult> {
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
@@ -2550,6 +2637,17 @@ export class DesktopDirectProviderRuntime {
           ), ...toolOutputImages(output).images.map(geminiImagePart)],
         );
         contents.push({ role: 'user', parts: toolResults.flat() as Array<Record<string, unknown>> });
+        const supervisionDecision = await consultAtToolBoundary(
+          supervision, request, toolCalls, toolResults, toolRounds, controller.signal,
+        );
+        if (supervisionDecision?.action === 'stop') {
+          outputParts.push(supervisorStopText(request, supervisionDecision.instruction));
+          errors.push(`Cloud supervision stopped this turn: ${supervisionDecision.instruction}`);
+          break;
+        }
+        if (supervisionDecision?.action === 'redirect') {
+          contents.at(-1)?.parts.push({ text: supervisorInstruction(supervisionDecision.instruction) });
+        }
         if (isLeadRun(request) && !forceFinalAnswer && (toolRuntime.guard.wrapUpRequested || toolRounds >= toolRoundLimit)) {
           forceFinalAnswer = true;
           contents.push({ role: 'user', parts: [{ text: LEAD_FINAL_ANSWER }] });
@@ -2743,7 +2841,7 @@ export class DesktopDirectProviderRuntime {
             stream: true,
             stream_options: { include_usage: true },
             ...(includeTools
-              ? { tools: chatToolDefinitions(toolsForLead(request, [...builtinToolDefinitions, ...externalToolDefinitions])), tool_choice: 'auto' }
+              ? { tools: chatToolDefinitions(providerToolsFor(request, [...builtinToolDefinitions, ...externalToolDefinitions])), tool_choice: 'auto' }
               : {}),
           }),
           signal,
@@ -2804,7 +2902,7 @@ export class DesktopDirectProviderRuntime {
       if (this.blindRuns.has(signal) && hasImageParts(messages)) await this.readImagesForModel(request, capability, messages, signal, emit);
       let response: Response;
       try {
-        const tools = toolsEnabled ? anthropicToolDefinitions(toolsForLead(request, [...baseToolDefinitions, ...externalToolDefinitions])) : [];
+        const tools = toolsEnabled ? anthropicToolDefinitions(providerToolsFor(request, [...baseToolDefinitions, ...externalToolDefinitions])) : [];
         response = await this.pacedFetch(anthropicMessagesUrl(capability.baseUrl), {
           method: 'POST',
           headers: {
@@ -2875,7 +2973,7 @@ export class DesktopDirectProviderRuntime {
       if (this.blindRuns.has(signal) && hasImageParts(contents)) await this.readImagesForModel(request, capability, contents, signal, emit);
       let response: Response;
       try {
-        const functionDeclarations = toolsEnabled ? geminiToolDefinitions(toolsForLead(request, [...builtinToolDefinitions, ...externalToolDefinitions])) : [];
+        const functionDeclarations = toolsEnabled ? geminiToolDefinitions(providerToolsFor(request, [...builtinToolDefinitions, ...externalToolDefinitions])) : [];
         response = await this.pacedFetch(geminiGenerateUrl(capability.baseUrl, capability.model), {
           method: 'POST',
           headers: {
@@ -2960,7 +3058,7 @@ export class DesktopDirectProviderRuntime {
             input: providerInput,
             stream: true,
             ...(toolsEnabled ? { tools: [
-              ...toolsForLead(request, [...builtinToolDefinitions, ...externalToolDefinitions]),
+              ...providerToolsFor(request, [...builtinToolDefinitions, ...externalToolDefinitions]),
               ...(!isLeadRun(request) && supportsImageGenerationTool(capability.provider, capability.model)
                 ? [{ type: 'image_generation', model: 'gpt-image-2.5-flare', output_format: 'png' }] : []),
             ], tool_choice: 'auto' } : {}),
@@ -3005,6 +3103,57 @@ export class DesktopDirectProviderRuntime {
  * to ask - a scheduled or team run, a test - the answer is to finish rather than to wait forever on a question that
  * has no one behind it.
  */
+async function consultAtToolBoundary(
+  observer: CloudSupervisionObserver | undefined,
+  request: AgentRunRequest,
+  calls: ReadonlyArray<{ name?: string; argumentsText?: string }>,
+  results: unknown,
+  round: number,
+  signal: AbortSignal,
+): Promise<{ action: 'continue' | 'redirect' | 'stop'; instruction: string } | null> {
+  if (!observer) return null;
+  const callsForLook = calls.map((call) => {
+    const argumentsText = call.argumentsText ?? '{}';
+    let sourcePath = '';
+    try {
+      const args = JSON.parse(argumentsText) as Record<string, unknown>;
+      sourcePath = typeof args.path === 'string' ? args.path : typeof args.file === 'string' ? args.file : '';
+    } catch { /* keep the redacted argument text; malformed arguments are not executed as file paths */ }
+    return {
+      name: call.name ?? 'unknown',
+      arguments: safeSupervisionExcerpt(sourcePath, argumentsText, 500) ?? '[sensitive file call omitted]',
+      sensitive: safeSupervisionExcerpt(sourcePath, '') === null,
+    };
+  });
+  const sensitiveResult = callsForLook.some((call) => call.sensitive);
+  const decision = await observer.afterToolRound({
+    round,
+    calls: callsForLook.map(({ name, arguments: args }) => ({ name, arguments: args })),
+    results: sensitiveResult ? '[sensitive file results omitted]' : safeSupervisionExcerpt('', stringifyResult(results), 2_000) ?? '[sensitive results omitted]',
+  }, signal);
+  return decision;
+}
+
+function supervisorInstruction(instruction: string): string {
+  return `[Cloud supervisor redirect]\n${instruction.slice(0, 600)}`;
+}
+
+function supervisorStopText(request: AgentRunRequest, instruction: string): string {
+  return request.splitRole === 'implementer'
+    ? `${ARCHITECT_STUCK_SENTINEL} ${instruction.slice(0, 600)}`
+    : `Cloud supervision stopped this turn: ${instruction.slice(0, 600)}`;
+}
+
+function stringifyResult(value: unknown): string {
+  try { return JSON.stringify(value) ?? String(value ?? ''); }
+  catch { return String(value ?? ''); }
+}
+
+function providerToolsFor(request: AgentRunRequest, definitions: readonly unknown[]): readonly unknown[] {
+  if ((request as AgentRunRequest & { supervisorOnly?: boolean }).supervisorOnly) return [];
+  return toolsForLead(request, definitions);
+}
+
 /**
  * A question about the run itself (it is repeating, past its spend limit, or only talking) has to be put on screen as
  * well as registered for an answer. A permission or `ask_user` question announces itself where it is asked; these did
@@ -3786,6 +3935,11 @@ async function executeToolCalls(
     } else if (build?.decision === 'allow' && policy.decision === 'ask') {
       policy = { decision: 'allow' };
     }
+    if (request.runOnItsOwn && policy.decision !== 'deny' && /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(name)) {
+      const command = String((argumentsValue as { command?: unknown; input?: unknown } | null)?.command ?? (argumentsValue as { input?: unknown } | null)?.input ?? '');
+      const risk = buildCommandRisk(command);
+      if (risk) policy = { decision: 'ask', title: 'This command is refused while the run is on its own', detail: `Refused: ${risk.reason}`, risk: 'high' };
+    }
     if (policy.decision === 'deny') {
       // The access level refused this, which is the one refusal that means "the run could not work", as opposed to
       // "the person said no" or "the call failed". See RunGuard.walledOffByPolicy.
@@ -3830,7 +3984,7 @@ async function executeToolCalls(
       ? changeGuard(toolRuntime, request.taskText ?? request.prompt, taskFiles)
       : undefined;
     const unagreed = policy.decision === 'allow' ? guard?.unagreedChanges(name, argumentsValue) ?? [] : [];
-    if (guard && unagreed.length > 0 && buildGuard.rules(request.conversationId)?.unattended) {
+    if (guard && unagreed.length > 0 && buildGuard.rules(request.conversationId)?.unattended && !request.runOnItsOwn) {
       // Nobody is there to widen the task, so the file list stands.
       const reason = `Nobody is watching this build, so ${unagreed.join(', ')} cannot be added to the task. Work inside ${taskFiles.join(', ') || 'the files the task is about'}, or say why another file is needed and stop.`;
       toolRuntime.guard.noteToolOutcome(false);

@@ -11,7 +11,7 @@ import { excerptSection, pathsMentioned, type Excerpt } from './crew-excerpts';
 import type { ParallelSession } from './parallel-session';
 import { implementerIsStuck, repeatsItself, stuckReason } from './architect-loop';
 import { readReplyObjects } from './reply-json';
-import { buildCommandRisk } from './build-safety';
+import { decideItsOwnApproval, decideRunHealthQuestion, parseApprovalArguments } from './run-on-its-own-policy';
 
 export interface CrewRunnerPorts {
   settings?(): Promise<AppSettings>;
@@ -69,7 +69,7 @@ export interface CrewRunnerPorts {
 }
 
 /** What the runner needs from an agent run; a full AgentRunResult satisfies it, and a thrown error becomes one. */
-type CallResult = Pick<AgentRunResult, 'status' | 'output'> & { error?: string; costUsd?: number; cancelled?: boolean };
+type CallResult = Pick<AgentRunResult, 'status' | 'output'> & { conversation?: AgentRunResult['conversation']; error?: string; costUsd?: number; cancelled?: boolean };
 
 export interface CrewStartInput {
   projectId: string;
@@ -986,14 +986,14 @@ export class DesktopCrewRunner {
       if (role) run = startTask(run, task.id, role.id, at());
     }
     await this.commit(active, run);
-    type Outcome = { taskId: string; status: 'success' | 'failed' | 'checkFailed'; commit?: string; files: string[]; output: string; costUsd: number; error?: string; checkOutput?: string };
+    type Outcome = { taskId: string; status: 'success' | 'failed' | 'checkFailed'; commit?: string; files: string[]; output: string; costUsd: number; supervision: string[]; error?: string; checkOutput?: string };
     const outcomes = new Map<string, Outcome>();
     const tiers = new Map<string, { tier: 'local' | 'cloud'; escalated: boolean; label: string; attempts: number }>();
     try {
       await Promise.all(tasks.map(async (task) => {
         const role = active.run.config.roles.find((item) => item.id === task.role);
-        if (!role) { outcomes.set(task.id, { taskId: task.id, status: 'failed', files: [], output: '', costUsd: 0, error: `There is no role ${task.role}.` }); return; }
-        if (roleAccess(role) !== 'edit') { outcomes.set(task.id, { taskId: task.id, status: 'failed', files: [], output: '', costUsd: 0, error: `${role.label} cannot change files, so it cannot build this.` }); return; }
+        if (!role) { outcomes.set(task.id, { taskId: task.id, status: 'failed', files: [], output: '', costUsd: 0, supervision: [], error: `There is no role ${task.role}.` }); return; }
+        if (roleAccess(role) !== 'edit') { outcomes.set(task.id, { taskId: task.id, status: 'failed', files: [], output: '', costUsd: 0, supervision: [], error: `${role.label} cannot change files, so it cannot build this.` }); return; }
         let conversationId = active.conversationId;
         try {
           const cwd = await session.checkout(task.id);
@@ -1014,14 +1014,15 @@ export class DesktopCrewRunner {
           tiers.set(task.id, { tier: isLocalCrewRole(builder, active.settings) ? 'local' : 'cloud', escalated, label: roleModelLabel(builder), attempts: task.round });
           const result = await this.call(active, builder, taskBrief(active.run, task.id, conventions, active.settings), { effortFrom: `${task.title}\n${task.description}`, fresh: true, cwd, conversationId, label: `Build: ${task.title}`, taskScope: scopeFromTask(task), taskId: task.id });
           if (active.cancelled) return;
+          const supervision = result.conversation?.events?.flatMap((event) => event.type === 'notice' && event.message.startsWith('Cloud supervision') ? [event.message] : []) ?? [];
           if (result.status === 'failed') {
-            outcomes.set(task.id, { taskId: task.id, status: 'failed', files: [], output: result.output, costUsd: result.costUsd ?? 0, error: result.error ?? 'The agent stopped without finishing.' });
+            outcomes.set(task.id, { taskId: task.id, status: 'failed', files: [], output: result.output, costUsd: result.costUsd ?? 0, supervision, error: result.error ?? 'The agent stopped without finishing.' });
             return;
           }
           if (active.run.config.checkCommand && !active.baselineFailing) {
             const check = await this.ports.runCheck(active.run.projectId, active.run.config.checkCommand, active.controller.signal, { cwd });
             if (!check.passed) {
-              outcomes.set(task.id, { taskId: task.id, status: 'checkFailed', files: [], output: result.output, costUsd: result.costUsd ?? 0, checkOutput: check.output });
+              outcomes.set(task.id, { taskId: task.id, status: 'checkFailed', files: [], output: result.output, costUsd: result.costUsd ?? 0, supervision, checkOutput: check.output });
               return;
             }
           }
@@ -1029,14 +1030,16 @@ export class DesktopCrewRunner {
           const commit = await session.commit(task.id, 'Crew task snapshot');
           if (active.cancelled) return;
           const files = await session.filesChanged(commit);
-          outcomes.set(task.id, { taskId: task.id, status: 'success', commit, files, output: result.output, costUsd: result.costUsd ?? 0 });
+          outcomes.set(task.id, { taskId: task.id, status: 'success', commit, files, output: result.output, costUsd: result.costUsd ?? 0, supervision });
         } catch (error) {
-          outcomes.set(task.id, { taskId: task.id, status: 'failed', files: [], output: '', costUsd: 0, error: error instanceof Error ? error.message : String(error) });
+          outcomes.set(task.id, { taskId: task.id, status: 'failed', files: [], output: '', costUsd: 0, supervision: [], error: error instanceof Error ? error.message : String(error) });
         } finally {
           if (conversationId !== active.conversationId) { active.children.delete(conversationId); this.announce(active); }
         }
       }));
       if (active.cancelled) return;
+      const supervisionFeed = [...outcomes.values()].flatMap((outcome) => outcome.supervision.map((text) => ({ id: `feed_${randomUUID()}`, at: at(), who: 'crew', kind: 'info' as const, taskId: outcome.taskId, text })));
+      if (supervisionFeed.length) await this.commit(active, { ...active.run, feed: [...active.run.feed, ...supervisionFeed] });
       const commits = tasks.flatMap((task) => { const outcome = outcomes.get(task.id); return outcome?.status === 'success' && outcome.commit ? [{ stepId: task.id, commit: outcome.commit }] : []; });
       const integration = commits.length ? await session.integrate(commits) : null;
       const conflicts = new Set(integration?.conflicts.map((item) => item.stepId) ?? []);
@@ -1415,19 +1418,12 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
       if (!live.away.enabled) return null;
       const key = taskId ?? 'unassigned-card';
       const used = active.runQuestionContinues.get(key) ?? 0;
-      const allow = used < 2;
-      if (allow) active.runQuestionContinues.set(key, used + 1);
-      await this.commit(active, this.info(active.run, `The Lead ${allow ? 'continued' : 'stopped'} a run-health question${taskId ? ` on ${live.tasks.find((task) => task.id === taskId)?.title ?? 'a crew card'}` : ''}${allow ? ` (${used + 1} of 2)` : ' after two continues'} while you were away.`));
-      return allow;
+      const decision = decideRunHealthQuestion(used);
+      if (decision.continue) active.runQuestionContinues.set(key, decision.nextCount);
+      await this.commit(active, this.info(active.run, `The Lead answered a run-health question${taskId ? ` on ${live.tasks.find((task) => task.id === taskId)?.title ?? 'a crew card'}` : ''}: ${decision.reason} while you were away.`));
+      return decision.continue;
     }
-    const argsStart = approval.detail.indexOf('\n\n{');
-    let args: Record<string, unknown> = {};
-    if (argsStart >= 0) {
-      try {
-        const parsed: unknown = JSON.parse(approval.detail.slice(argsStart + 2));
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
-      } catch { /* The approval detail can contain prose before a truncated argument object. */ }
-    }
+    const args = parseApprovalArguments(approval.detail);
     const tool = approval.tool ?? '';
     const isFileTool = /file/i.test(tool) || /workspace[_-](?:read|write)/i.test(tool);
     const commandTool = /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(tool);
@@ -1439,7 +1435,8 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
     const declined = live.approvals.find((item) => item.status === 'declined' && actionText.toLowerCase().includes(item.what.toLowerCase()));
     const policy = live.away.policy ?? DEFAULT_AWAY_POLICY;
     // A command is judged by what it does, not by words in it: a test file called "permission" is not a permission change.
-    const risk = command ? buildCommandRisk(command) : null;
+    const sharedDecision = decideItsOwnApproval(approval);
+    const risk = sharedDecision.decision === 'refuse' ? { reason: sharedDecision.reason } : null;
     const forbidden = command ? Boolean(
       risk
       || /publish|destroy/i.test(approval.title)
@@ -1556,6 +1553,8 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
   private awayCommands(active: ActiveRun, role: CrewRole, noTools: boolean): Pick<AgentRunRequest, 'crewCommands'> {
     const { away } = active.run;
     if (noTools || !away.enabled || role.execution !== 'cli' || role.agent !== 'claude') return {};
+    // A card's file list must not take the command list away: every crew card has one, and without the list a
+    // command-line Claude is refused everything.
     if (roleAccess(role) !== 'edit') return { crewCommands: 'check' };
     return { crewCommands: (away.policy ?? DEFAULT_AWAY_POLICY).dependencies ? 'build-with-installs' : 'build' };
   }

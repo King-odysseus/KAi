@@ -760,6 +760,7 @@ export const ipcChannels = [
   'prompt-presets:save',
   'prompt-presets:delete',
   'conversations:get',
+  'conversations:set-run-on-its-own',
   'conversations:create',
   'conversations:compact',
   'conversations:save',
@@ -880,6 +881,7 @@ export const ipcInputSchemas = {
       defaultRoute: routeModeSchema.optional(),
       defaultAutonomy: autonomyModeSchema.optional(),
       experienceLevel: experienceLevelSchema.optional(),
+      cloudSupervision: z.object({ mode: z.enum(['off', 'key-moments', 'close']).optional(), mostLooksPerTask: z.number().int().min(1).max(30).optional() }).strict().optional(),
       theme: themeModeSchema.optional(),
       logRetentionEntries: z.number().int().min(100).max(100_000).optional(),
       diagnosticsEnabled: z.boolean().optional(),
@@ -1251,6 +1253,7 @@ export const ipcInputSchemas = {
   'prompt-presets:save': promptPresetSaveInputSchema,
   'prompt-presets:delete': promptPresetDeleteInputSchema,
   'conversations:get': z.object({ id: z.string().min(1) }).strict(),
+  'conversations:set-run-on-its-own': z.object({ conversationId: z.string().min(1), enabled: z.boolean() }).strict(),
   'conversations:create': z.object({ projectId: z.string().nullable(), firstPrompt: z.string().max(20_000), origin: z.object({ kind: z.literal('lead'), projectId: z.string() }).optional() }).strict(),
   // `beforeNextRun`: do not compact now; compact just before the conversation's next request starts, which is how a
   // run that has no end (Auto, Architect) can still be compacted.
@@ -1551,6 +1554,7 @@ export interface SettingsUpdate {
   defaultRoute?: AppSettings['defaultRoute'];
   defaultAutonomy?: AppSettings['defaultAutonomy'];
   experienceLevel?: AppSettings['experienceLevel'];
+  cloudSupervision?: Partial<AppSettings['cloudSupervision']>;
   theme?: AppSettings['theme'];
   logRetentionEntries?: number;
   diagnosticsEnabled?: boolean;
@@ -1853,7 +1857,7 @@ export interface KaiDesktopBridge {
   approveBuildTasks(request: BuildApproveTasksInput): Promise<IpcResponse<BuildView>>;
   continueBuild(projectId: string, pace?: BuildPace, help?: BuildHelpChoice): Promise<IpcResponse<BuildView>>;
   /** Changes how much a build does on its own, also while it runs. */
-  setBuildPace(projectId: string, pace: BuildPace, access?: BuildAccess, commit?: BuildCommit): Promise<IpcResponse<BuildView>>;
+  setBuildPace(projectId: string, pace: BuildPace, access?: BuildAccess, commit?: BuildCommit, runOnItsOwn?: boolean): Promise<IpcResponse<BuildView>>;
   readProjectBuild(projectId: string): Promise<IpcResponse<ProjectView>>;
   setProjectFeatures(input: ProjectFeaturesInput): Promise<IpcResponse<ProjectView>>;
   setProjectBudget(projectId: string, limitUsd: number | null): Promise<IpcResponse<ProjectView>>;
@@ -2044,6 +2048,7 @@ export interface KaiDesktopBridge {
   clearCredential(id: string): Promise<IpcResponse<CredentialStatus>>;
   listConversations(): Promise<IpcResponse<ConversationRecord[]>>;
   getConversation(id: string): Promise<IpcResponse<ConversationRecord | null>>;
+  setConversationRunOnItsOwn(request: { conversationId: string; enabled: boolean }): Promise<IpcResponse<ConversationRecord>>;
   createConversation(projectId: string | null, firstPrompt: string, origin?: { kind: 'lead'; projectId: string }): Promise<IpcResponse<ConversationRecord>>;
   compactConversation(conversationId: string, options?: { beforeNextRun?: boolean; apiConnection?: ApiConnection }): Promise<IpcResponse<ConversationRecord>>;
   saveConversation(conversation: ConversationRecord): Promise<IpcResponse<ConversationRecord>>;
