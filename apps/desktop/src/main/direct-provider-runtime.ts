@@ -10,7 +10,7 @@ import { resolveGatewayAddress } from './gateway-address';
 import { fetchWithHeaderTimeout, modelFetch, ModelHostError, type ModelTiming, type ModelWaitStatus } from './model-transport';
 import { capToolOutput, toolOutputLimit } from './tool-output-cap';
 import { RunMeasures } from './run-measures';
-import { LoopWatch } from './loop-breaker';
+import { LoopWatch, type LoopEvidence } from './loop-breaker';
 import { checkProgress } from './check-progress';
 import { changeGuard, weakerTestNotes, WEAKER_TEST_NOTICE } from './change-guard';
 import { CARRIED_FILES_SHARE, ownFoldThreshold, startWorkingMemory, workingMemoryOf } from './working-memory';
@@ -259,6 +259,11 @@ function toolListTokens(...lists: ReadonlyArray<readonly unknown[]>): number {
 
 function noticeEvent(request: AgentRunRequest, message: string): PersistedEvent {
   return { schemaVersion: 1, id: eventId(), taskId: request.conversationId, timestamp: nowIso(), agent: request.agent, type: 'notice', message };
+}
+
+function loopNotice(request: AgentRunRequest, kind: 'visible text' | 'hidden reasoning', evidence: LoopEvidence): PersistedEvent {
+  const repeatedBlock = safeSupervisionExcerpt('', evidence.block, 400) ?? '[redacted]';
+  return noticeEvent(request, `KAI stopped a reply that was repeating ${kind} (${evidence.repeats} repetitions), and asked the model to get on with one step. Repeated block: “${repeatedBlock}”`);
 }
 const MAX_APPROVAL_DETAIL = 4_000;
 const MAX_PROVIDER_ATTEMPTS = 3;
@@ -1826,6 +1831,7 @@ export class DesktopDirectProviderRuntime {
         const thought = toolRuntime.outputLimit ? new LoopWatch() : undefined;
         const partsBefore = outputParts.length;
         let looped: number | undefined;
+        let loopKind: 'visible text' | 'hidden reasoning' | undefined;
         if (providerRound === 0 && isLocalProvider(capability.provider)) {
           emit(lifecycleEvent(request, 'starting', `Waiting for the gateway to prepare model ${capability.model}. It will load the model when needed.`));
         }
@@ -1871,7 +1877,7 @@ export class DesktopDirectProviderRuntime {
           // means the turn produced something, so a turn that only reasoned is not mistaken for an empty reply.
           const reasoning = stringValue(delta?.reasoning_content);
           if (reasoning) roundThinking = true;
-          if (reasoning && thought?.feed(reasoning) !== undefined) { looped = roundText.length; break; }
+          if (reasoning && thought?.feed(reasoning) !== undefined) { looped = roundText.length; loopKind = 'hidden reasoning'; break; }
           const deltaText = chatContentText(delta?.content);
           if (deltaText) {
             // Text from an earlier round would otherwise run straight into this one ("...the files.I will...").
@@ -1883,7 +1889,7 @@ export class DesktopDirectProviderRuntime {
             outputParts.push(deltaText);
             onEvent?.(textEvent(request, deltaText));
             looped = spoken?.feed(deltaText);
-            if (looped !== undefined) break;
+            if (looped !== undefined) { loopKind = 'visible text'; break; }
           }
           for (const toolCall of chatToolDeltas(delta?.tool_calls)) {
             rememberChatToolCall(pendingToolCalls, toolCall);
@@ -1902,7 +1908,8 @@ export class DesktopDirectProviderRuntime {
           // One copy is kept. The rest would be saved with the conversation and sent back to the model every turn.
           outputParts.splice(partsBefore, outputParts.length - partsBefore, ...(kept ? [`${partsBefore && !/^\s/.test(kept) ? '\n\n' : ''}${kept}`] : []));
           loopedReplies += 1;
-          emit(noticeEvent(request, 'KAI stopped a reply that was repeating the same text, and asked the model to get on with one step.'));
+          const evidence = loopKind === 'hidden reasoning' ? thought?.evidence : spoken?.evidence;
+          if (evidence && loopKind) emit(loopNotice(request, loopKind, evidence));
           if (forceFinalAnswer) break;
           if (loopedReplies >= LOOPED_REPLIES_BEFORE_ASKING) {
             if ((await askToContinue(approvals, LOOP_QUESTION(loopedReplies))) === 'wrap-up') break;

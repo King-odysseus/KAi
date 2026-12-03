@@ -1,6 +1,7 @@
 import { History, X } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import type { CrewRun, CrewTask, CrewTaskDiff } from '@kai/contracts';
+import { crewTaskPassedProjectCheck } from '@kai/contracts';
 import { unwrap } from '../types';
 import { UiButton } from './UiButton';
 
@@ -57,8 +58,8 @@ export function CrewTaskDetail({ run, task, busy, onClose, onRevert }: {
         <UiButton type="button" className="composer-text-button" aria-label="Close the details" onClick={onClose}><X size={14} /> Close</UiButton>
       </div>
       <p className="tasks-tab-help">
-        {roleLabel(task.role)} · {task.status === 'accepted' ? 'accepted' : task.status === 'skipped' ? 'skipped' : task.status} · round {task.round}
-        {task.phase ? ` · ${task.phase}` : ''}{task.costUsd > 0 ? ` · $${task.costUsd.toFixed(2)}` : ''}
+        {roleLabel(task.role)} · {task.status === 'accepted' ? `Accepted, ${crewTaskPassedProjectCheck(task) ? 'tested' : 'not tested'}` : task.status === 'skipped' ? 'skipped' : task.status} · round {task.round}
+        {task.phase ? ` · ${task.phase}` : ''}{task.costUsd > 0 ? ` · estimated at API prices $${task.costUsd.toFixed(2)}` : ''}
       </p>
       {repeats >= 2 && <p className="crew-feedback" role="status">Sent back {repeats} times for the same reason, so more rounds are unlikely to change it. Steer the crew, or skip this task.</p>}
       {task.note && <p className="crew-feedback">{task.note}</p>}

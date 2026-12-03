@@ -394,6 +394,23 @@ describe('crew briefs, reports and verdicts', () => {
     expect(report.openRisks[0]).toContain('Ingestion endpoint');
   });
 
+  it('reports accepted tasks as tested only when the current round has a passing project check', () => {
+    const run = withTasks(newRun());
+    const accepted = crewRunSchema.parse({
+      ...run,
+      tasks: run.tasks.map((task, index) => ({
+        ...task,
+        status: 'accepted' as const,
+        round: 2,
+        reviews: index === 0 ? [{ round: 2, verdict: 'accept' as const, feedback: '', reviewer: 'check', at: T1 }] : [{ round: 1, verdict: 'accept' as const, feedback: '', reviewer: 'check', at: T0 }],
+      })),
+    });
+    const report = buildReport(accepted);
+    expect(report.totals).toMatchObject({ accepted: 2, acceptedTested: 1, acceptedNotTested: 1 });
+    expect(report.verified).toContain('Log schema: 1 criterion checked by the Lead. Accepted, tested.');
+    expect(report.verified).toContain('Ingestion endpoint: 1 criterion checked by the Lead. Accepted, not tested.');
+  });
+
   it('reads a verdict only from a complete JSON object, and wants a reason with any send-back', () => {
     expect(parseReview('Looks fine. {"verdict":"accept"}')).toEqual({ verdict: 'accept', feedback: '', notes: [] });
     expect(parseReview('```json\n{"verdict":"sendBack","feedback":"No rate limit (AC-4)."}\n```')).toEqual({ verdict: 'sendBack', feedback: 'No rate limit (AC-4).', notes: [] });

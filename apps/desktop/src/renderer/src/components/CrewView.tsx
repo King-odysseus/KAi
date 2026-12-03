@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  CLI_MODEL_SUGGESTIONS, CREW_ROLE_INFO, directProviderPreset, CREW_ROLE_KINDS, MAX_CREW_ROLES, MAX_SUB_AGENTS_PER_ROLE, buildReport, createDefaultCrewConfig, crewConfigSchema, roleAccess, studioBriefChangeDiff,
+  CLI_MODEL_SUGGESTIONS, CREW_ROLE_INFO, directProviderPreset, CREW_ROLE_KINDS, MAX_CREW_ROLES, MAX_SUB_AGENTS_PER_ROLE, buildCrewMorningSummary, buildReport, createDefaultCrewConfig, crewConfigSchema, crewTaskPassedProjectCheck, roleAccess, studioBriefChangeDiff,
 } from '@kai/contracts';
 import { apiChoices, targetFromValue, targetValue } from './architect-settings';
 import type { PersistedEvent, RoleTarget } from '@kai/contracts';
@@ -607,11 +607,12 @@ function RunBar({ run, working, onPause, onResume, onStop, onApprove, onDisableI
       </div>
       <dl className="crew-stats">
         <div><dt>Accepted</dt><dd>{accepted} of {board.length}</dd></div>
-        <div><dt>Spent</dt><dd>{money(run.spentUsd)}{maxUsd > 0 ? ` of ${money(maxUsd)}` : ''}</dd></div>
+        <div><dt>Estimated, at API prices</dt><dd>{money(run.spentUsd)}{maxUsd > 0 ? ` of ${money(maxUsd)}` : ''}</dd></div>
         <div><dt>Roles</dt><dd>{run.config.roles.length}</dd></div>
       </dl>
       <p className={`crew-status-line tone-${line.tone}`} role="status">{line.text}</p>
       <small className="basis-full text-[var(--text-dim)]">{crewLimitPolicy(run.config.limits)}</small>
+      <small className="basis-full text-[var(--text-dim)]">A subscription is not charged this way; own-hardware models cost nothing.</small>
       <div className="crew-runbar-actions">
         {run.status === 'awaitingApproval' && <UiButton type="button" className="primary-button" disabled={working} onClick={onApprove}><Play size={14} /><span>Approve plan</span></UiButton>}
         {live && <UiButton type="button" className="secondary-button" disabled={working} onClick={onPause}><Pause size={14} /><span>Pause</span></UiButton>}
@@ -802,10 +803,10 @@ function BoardCard({ task, roleLabel, onSelect }: { task: CrewRun['tasks'][numbe
       {feedbackText && <p className={`crew-feedback${long && !open ? ' crew-card-clamp crew-card-clamp-note' : ''}`}>{feedbackText}</p>}
       {long && <button type="button" className="crew-card-more" aria-expanded={open} onClick={(event) => { event.stopPropagation(); setOpen((value) => !value); }}>{open ? 'Show less' : 'Show more'}</button>}
       <span className="crew-task-foot">
-        {task.status !== 'accepted' && task.status !== 'backlog' && <Pill tone={status.tone}>{status.label}</Pill>}
+        {task.status === 'accepted' ? <Pill tone={status.tone}>Accepted, {crewTaskPassedProjectCheck(task) ? 'tested' : 'not tested'}</Pill> : task.status !== 'backlog' && <Pill tone={status.tone}>{status.label}</Pill>}
         {task.tier === 'local' && <Pill tone="neutral" title={task.escalated ? 'The local model could not finish this, so a stronger one did' : 'Built on your own model'}>{task.escalated ? 'Local, then stronger' : 'Local'}</Pill>}
         {task.tier === 'cloud' && <Pill tone={task.escalated ? 'warning' : 'info'} title={task.escalated ? 'The local model could not finish this, so a stronger one did' : 'Built on a paid model'}>{task.escalated ? 'Local, then stronger' : 'Paid model'}</Pill>}
-        {task.costUsd > 0 && <small>{money(task.costUsd)}</small>}
+        {task.costUsd > 0 && <small title="Estimated at API prices">Est. {money(task.costUsd)}</small>}
       </span>
     </article>
   );
@@ -1066,10 +1067,11 @@ function CostTab({ config, readOnly, run, onLimits, onPhaseBudget, onSavings }: 
   return (
     <section className="ops-panel">
       {run && <CrewSavingsStrip run={run} />}
+      <p className="tasks-tab-help">Estimated, at API prices. A subscription is not charged this way; own-hardware models cost nothing.</p>
       <p className="tasks-tab-help">Limits are checked between tasks. Ask mode offers Continue or Finish; Finish mode stops with accepted work. No task is cut off halfway. Zero means no limit.</p>
       <div className="crew-limits">
-        <label className="workflow-field"><span>Spend limit (USD)</span><UiTextInput type="number" min={0} step={1} disabled={readOnly} value={config.limits.maxUsd} onChange={(event) => onLimits({ maxUsd: Math.max(0, Number(event.target.value) || 0) })} /></label>
-        <label className="workflow-field"><span>Ask me when a phase passes (USD)</span><UiTextInput type="number" min={0} step={1} disabled={readOnly} value={config.phaseBudgetUsd} onChange={(event) => onPhaseBudget(Math.max(0, Number(event.target.value) || 0))} title="A phase that spends this much asks whether to carry on. It never stops by itself. Zero never asks." /></label>
+        <label className="workflow-field"><span>Spend limit (USD, at API prices)</span><UiTextInput type="number" min={0} step={1} disabled={readOnly} value={config.limits.maxUsd} onChange={(event) => onLimits({ maxUsd: Math.max(0, Number(event.target.value) || 0) })} /></label>
+        <label className="workflow-field"><span>Ask me when a phase passes (USD, at API prices)</span><UiTextInput type="number" min={0} step={1} disabled={readOnly} value={config.phaseBudgetUsd} onChange={(event) => onPhaseBudget(Math.max(0, Number(event.target.value) || 0))} title="A phase that reaches this estimated API-price cost asks whether to carry on. It never stops by itself. Zero never asks." /></label>
         <label className="workflow-field"><span>Time limit (minutes)</span><UiTextInput type="number" min={0} disabled={readOnly} value={config.limits.maxMinutes} onChange={(event) => onLimits({ maxMinutes: clampInt(event.target.value, 0, 1440) })} /></label>
         <label className="workflow-field"><span>Send-backs per task</span><UiTextInput type="number" min={1} max={10} disabled={readOnly} value={config.limits.maxSendBacks} onChange={(event) => onLimits({ maxSendBacks: clampInt(event.target.value, 1, 10) })} /></label>
         <label className="workflow-field"><span>When a limit is reached</span>
@@ -1094,11 +1096,11 @@ function CostTab({ config, readOnly, run, onLimits, onPhaseBudget, onSavings }: 
       )}
       {run && (
         <>
-          <h3 className="crew-subheading">Where the money went</h3>
+          <h3 className="crew-subheading">Estimated cost at API prices</h3>
           {spendByRole.length === 0 ? <small className="crew-empty">Nothing spent yet.</small> : (
-            <ul className="crew-spend">{spendByRole.map(([role, cost]) => <li key={role}><span>{run.config.roles.find((item) => item.id === role)?.label ?? role}</span><strong>{money(cost)}</strong></li>)}</ul>
+            <ul className="crew-spend">{spendByRole.map(([role, cost]) => <li key={role}><span>{run.config.roles.find((item) => item.id === role)?.label ?? role}</span><strong>Est. {money(cost)}</strong></li>)}</ul>
           )}
-          {supervisionStats.looks > 0 && <p className="tasks-tab-help">Cloud supervision · {supervisionStats.looks} looks · {supervisionStats.redirects} redirects · {supervisionStats.stops} stops · {money(supervisionStats.costUsd)}. Supervision cost is included in each task’s role total.</p>}
+          {supervisionStats.looks > 0 && <p className="tasks-tab-help">Cloud supervision · {supervisionStats.looks} looks · {supervisionStats.redirects} redirects · {supervisionStats.stops} stops · estimated at API prices {money(supervisionStats.costUsd)}. Supervision cost is included in each task’s role total.</p>}
         </>
       )}
     </section>
@@ -1108,10 +1110,20 @@ function CostTab({ config, readOnly, run, onLimits, onPhaseBudget, onSavings }: 
 function ReportTab({ run }: { run: CrewRun | null }): ReactNode {
   if (!run) return <div className="empty-list">The report appears here once a crew has run.</div>;
   const report = buildReport(run);
+  const morning = buildCrewMorningSummary(run);
   return (
     <section className="ops-panel crew-report">
+      <h2>Morning summary</h2>
+      <p className="tasks-tab-help">Since {morning.period === 'run start' ? 'the run started' : 'your last recorded interaction'} · {new Date(morning.since).toLocaleString()}</p>
+      <ReportList title={`Cards accepted (${morning.accepted.length})`} items={morning.accepted.map((item) => `${item.task} — ${item.tested === null ? 'test status not recorded' : item.tested ? 'tested' : 'not tested'}; finished by ${item.finishedBy}.`)} empty="None recorded in this period." />
+      <ReportList title={`Cards sent back (${morning.sentBack.length})`} items={morning.sentBack} empty="None recorded in this period." />
+      <ReportList title={`Model crashes (${morning.modelCrashes.length})`} items={morning.modelCrashes} empty="None recorded in this period." />
+      <ReportList title="Repeating-reply cut-offs" items={['Not recorded in the saved run.']} empty="Not recorded in the saved run." />
+      <ReportList title={`Commands or requests refused (${morning.refusals.length})`} items={morning.refusals} empty="None recorded in this period." />
+      <ReportList title={`Waiting on you now (${morning.waitingOnYou.length})`} items={morning.waitingOnYou} empty="Nothing recorded as waiting on you." />
+      {morning.estimatedCostAddedUsd !== null && <p className="tasks-tab-help">Estimated cost added: {money(morning.estimatedCostAddedUsd)}.</p>}
       <h2>{report.headline}</h2>
-      <p className="tasks-tab-help">{run.status === 'completed' ? 'Finished' : 'So far'} · {report.totals.accepted} of {report.totals.tasks} tasks accepted · {report.totals.files} files changed · {money(report.totals.costUsd)} · {report.totals.minutes} min</p>
+      <p className="tasks-tab-help">{run.status === 'completed' ? 'Finished' : 'So far'} · {report.totals.accepted} of {report.totals.tasks} tasks accepted · {report.totals.acceptedTested} tested · {report.totals.acceptedNotTested} not tested · {report.totals.files} files changed · estimated at API prices {money(report.totals.costUsd)} · {report.totals.minutes} min. A subscription is not charged this way; own-hardware models cost nothing.</p>
       <ReportList title="What was built" items={report.built} empty="Nothing accepted yet." />
       <ReportList title="What was verified" items={report.verified} empty="Nothing checked yet." />
       {report.verdicts.length > 0 && (

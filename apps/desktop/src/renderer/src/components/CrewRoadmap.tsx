@@ -47,8 +47,8 @@ export function CrewRoadmap({ run, busy, onStart, onExplain, onAccept, onPauseAf
           const next = rows.slice(index + 1).find((item) => item.status === 'notStarted' || item.status === 'waiting');
           const status = STATUS[row.status];
           const detail = row.tasks > 0
-            ? `${row.finished} of ${row.tasks} tasks · ${money(row.costUsd)} spent`
-            : row.estimateUsd !== null ? `About ${money(row.estimateUsd)}, going by the finished phases` : 'No tasks yet';
+            ? `${row.finished} of ${row.tasks} tasks · estimated at API prices ${money(row.costUsd)}`
+            : row.estimateUsd !== null ? `About ${money(row.estimateUsd)} at API prices, going by the finished phases` : 'No tasks yet';
           return (
             <li key={row.key} className={`crew-roadmap-row ${row.status}`}>
               <span className="crew-roadmap-name"><strong>{row.name}</strong><small>{detail}</small></span>

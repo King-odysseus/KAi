@@ -185,6 +185,11 @@ export const crewTaskSchema = z
   .strict();
 export type CrewTask = z.infer<typeof crewTaskSchema>;
 
+/** A project check is recorded as an accepted review by the runner for the task's current build round. */
+export function crewTaskPassedProjectCheck(task: Pick<CrewTask, 'round' | 'reviews'>): boolean {
+  return task.reviews.some((review) => review.reviewer === 'check' && review.verdict === 'accept' && review.round === task.round);
+}
+
 export const CREW_RUN_STATUSES = ['planning', 'awaitingApproval', 'running', 'paused', 'needsYou', 'completed', 'stopped'] as const;
 export const crewRunStatusSchema = z.enum(CREW_RUN_STATUSES);
 export type CrewRunStatus = z.infer<typeof crewRunStatusSchema>;
@@ -563,7 +568,7 @@ export interface CrewReport {
   openRisks: string[];
   /** Decisions the Lead took while the person was away, each with what to check. */
   awayDecisions: string[];
-  totals: { tasks: number; accepted: number; skipped: number; sentBackOnce: number; sentBackMore: number; files: number; costUsd: number; minutes: number };
+  totals: { tasks: number; accepted: number; acceptedTested: number; acceptedNotTested: number; skipped: number; sentBackOnce: number; sentBackMore: number; files: number; costUsd: number; minutes: number };
 }
 
 /** The end-of-run report, written from the board's own records so nothing in it can be made up. */
@@ -586,7 +591,7 @@ export function buildReport(run: CrewRun, now: Date = new Date()): CrewReport {
     headline: done ? `All ${board.length} tasks accepted.` : `${accepted.length} of ${board.length} tasks accepted; ${open.length} not finished.`,
     built: accepted.map((task) => task.title),
     verified: [
-      ...accepted.map((task) => `${task.title}: ${task.acceptance.length} ${task.acceptance.length === 1 ? 'criterion' : 'criteria'} checked by the Lead.`),
+      ...accepted.map((task) => `${task.title}: ${task.acceptance.length} ${task.acceptance.length === 1 ? 'criterion' : 'criteria'} checked by the Lead. Accepted, ${crewTaskPassedProjectCheck(task) ? 'tested' : 'not tested'}.`),
       ...(run.config.checkCommand ? [`Project check "${run.config.checkCommand}" is required before the run is done.`] : []),
     ],
     verdicts,
@@ -598,6 +603,8 @@ export function buildReport(run: CrewRun, now: Date = new Date()): CrewReport {
     totals: {
       tasks: board.length,
       accepted: accepted.length,
+      acceptedTested: accepted.filter(crewTaskPassedProjectCheck).length,
+      acceptedNotTested: accepted.filter((task) => !crewTaskPassedProjectCheck(task)).length,
       skipped: skipped.length,
       sentBackOnce: board.filter((task) => sendBacks(task) === 1).length,
       sentBackMore: board.filter((task) => sendBacks(task) > 1).length,
@@ -605,6 +612,67 @@ export function buildReport(run: CrewRun, now: Date = new Date()): CrewReport {
       costUsd: Math.round(run.spentUsd * 100) / 100,
       minutes: Math.max(0, Math.round((end.getTime() - new Date(run.startedAt).getTime()) / 60_000)),
     },
+  };
+}
+
+export interface CrewMorningSummary {
+  since: string;
+  period: 'last interaction' | 'run start';
+  accepted: Array<{ task: string; tested: boolean | null; finishedBy: string }>;
+  sentBack: string[];
+  modelCrashes: string[];
+  repeatingReplyCutoffs: 'not recorded';
+  refusals: string[];
+  waitingOnYou: string[];
+  estimatedCostAddedUsd: number | null;
+}
+
+/** A concise account of saved run events since the person's last recorded interaction. */
+export function buildCrewMorningSummary(run: CrewRun): CrewMorningSummary {
+  const userTimes = [
+    ...run.feed.filter((entry) => entry.who === 'you').map((entry) => entry.at),
+    ...run.chat.filter((entry) => entry.from === 'you').map((entry) => entry.at),
+  ].filter((at) => Number.isFinite(Date.parse(at)));
+  const lastInteraction = userTimes.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  const since = lastInteraction ?? run.startedAt;
+  const from = Date.parse(since);
+  const recentFeed = run.feed.filter((entry) => Date.parse(entry.at) > from);
+  const taskById = new Map(run.tasks.map((task) => [task.id, task]));
+  // Latest acceptance per card: a card sent round again and accepted twice is still one card.
+  const latestAccepted = [...new Map(recentFeed.filter((entry) => entry.kind === 'accepted' && entry.taskId).map((entry) => [entry.taskId, entry])).values()];
+  const accepted = latestAccepted.flatMap((entry) => {
+    const task = taskById.get(entry.taskId!);
+    if (!task) return [];
+    const acceptance = task.reviews
+      .filter((review) => review.verdict === 'accept' && review.reviewer !== 'check' && review.at === entry.at)
+      .at(-1);
+    const round = acceptance?.round ?? task.round;
+    const tested = task.reviews.some((review) => review.reviewer === 'check' && review.verdict === 'accept' && review.round === round);
+    const currentAcceptance = task.status === 'accepted' && acceptance?.round === task.round;
+    const role = currentAcceptance ? run.config.roles.find((item) => item.id === task.assignedTo) : undefined;
+    const worker = role?.label ?? (task.assignedTo ? task.assignedTo : null);
+    const model = currentAcceptance ? task.tier === 'local' ? 'own hardware' : task.tier === 'cloud' ? 'stronger model' : 'model not recorded' : 'model not recorded';
+    return [{ task: task.title, tested: acceptance ? tested : null, finishedBy: worker && currentAcceptance ? `${worker} · ${model}` : `Who finished it not recorded · ${model}` }];
+  });
+  const sentBack = recentFeed.filter((entry) => entry.kind === 'sentBack').map((entry) => entry.text);
+  const modelCrashes = recentFeed.filter((entry) => /model crashed/i.test(entry.text)).map((entry) => entry.text);
+  const refusals = recentFeed.filter((entry) => /\brefused\b/i.test(entry.text)).map((entry) => entry.text);
+  const waitingOnYou = [
+    ...(run.ask ? [run.ask.message] : []),
+    ...run.approvals.filter((approval) => approval.status === 'pending').map((approval) => `Approval needed: ${approval.what}${approval.why ? ` — ${approval.why}` : ''}`),
+    ...run.tasks.filter((task) => !task.proposed && task.status === 'needsYou').map((task) => `Task needs you: ${task.title}`),
+  ];
+  // Spend is cumulative and its saved task totals do not include timestamps, so the interval amount cannot be derived.
+  return {
+    since,
+    period: lastInteraction ? 'last interaction' : 'run start',
+    accepted,
+    sentBack,
+    modelCrashes,
+    repeatingReplyCutoffs: 'not recorded',
+    refusals,
+    waitingOnYou: [...new Set(waitingOnYou)],
+    estimatedCostAddedUsd: lastInteraction ? null : Math.round(run.spentUsd * 100) / 100,
   };
 }
 
@@ -680,7 +748,7 @@ export function crewStatusLine(run: CrewRun): CrewStatusLine {
   const board = run.tasks.filter((task) => !task.proposed);
   const count = (statuses: Array<CrewTask['status']>): number => board.filter((task) => statuses.includes(task.status)).length;
   const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
-  const spent = `$${run.spentUsd.toFixed(2)} so far`;
+  const spent = `Estimated, at API prices: $${run.spentUsd.toFixed(2)} so far`;
   const open = board.filter((task) => task.status !== 'accepted' && task.status !== 'skipped').length;
   // A parked question leaves the run working on the other tasks, and the line says so.
   if (run.ask) return { tone: 'waiting', text: `${run.status === 'running' ? 'Working on other tasks; one waits on you' : 'Waiting on you'}: ${run.ask.message.slice(0, 180)}` };
@@ -720,7 +788,8 @@ export function phaseReportMarkdown(run: CrewRun, phase: string, at: string): st
   const notes = run.notes.filter((note) => tasks.some((task) => task.id === note.taskId));
   const line = (task: CrewTask): string => {
     const sentBack = task.reviews.filter((review) => review.verdict === 'sendBack').length;
-    return `- ${task.title}: ${task.status}${task.round > 1 ? `, ${task.round} rounds` : ''}${sentBack > 0 ? `, sent back ${sentBack} ${sentBack === 1 ? 'time' : 'times'}` : ''}${task.costUsd > 0 ? `, $${task.costUsd.toFixed(2)}` : ''}`;
+    const acceptance = task.status === 'accepted' ? `, Accepted, ${crewTaskPassedProjectCheck(task) ? 'tested' : 'not tested'}` : '';
+    return `- ${task.title}: ${task.status}${acceptance}${task.round > 1 ? `, ${task.round} rounds` : ''}${sentBack > 0 ? `, sent back ${sentBack} ${sentBack === 1 ? 'time' : 'times'}` : ''}${task.costUsd > 0 ? `, estimated at API prices $${task.costUsd.toFixed(2)}` : ''}`;
   };
   return [
     `# ${row?.name ?? phase}`,
@@ -738,7 +807,7 @@ export function phaseReportMarkdown(run: CrewRun, phase: string, at: string): st
       return decided.length > 0 ? ['## Decided while you were away: check these', decided.map((item) => `- ${item}`).join('\n')] : [];
     })(),
     '## Cost',
-    `$${(row?.costUsd ?? 0).toFixed(2)} across ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}.`,
+    `Estimated, at API prices: $${(row?.costUsd ?? 0).toFixed(2)} across ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}. Subscriptions are not charged this way; own-hardware models cost nothing.`,
   ].join('\n\n') + '\n';
 }
 

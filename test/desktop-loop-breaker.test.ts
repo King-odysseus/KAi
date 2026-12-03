@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loopStart, LoopWatch } from '../apps/desktop/src/main/loop-breaker';
+import { loopEvidence, loopStart, LoopWatch } from '../apps/desktop/src/main/loop-breaker';
 
 const paragraph = (n: number) => `Step ${n}: the helper reads item ${n * 7} and writes the total for group ${n % 5}.`;
 const block = [
@@ -36,5 +36,14 @@ describe('a reply that loops', () => {
     for (; fed < whole.length && found === undefined; fed += 37) found = watch.feed(whole.slice(fed, fed + 37));
     expect(found).toBeDefined();
     expect(fed).toBeLessThan(block.length * 7);
+  });
+
+  it('keeps the repeated block and the repeat count with the cutoff', () => {
+    const repeated = `${'This is the repeated sentence used to identify a model loop. '}`;
+    const watch = new LoopWatch();
+    const found = watch.feed(repeated.repeat(12));
+    expect(found).toBeDefined();
+    expect(watch.evidence).toMatchObject({ block: repeated, repeats: 11 });
+    expect(loopEvidence(repeated.repeat(12))).toMatchObject({ block: repeated, repeats: 11 });
   });
 });

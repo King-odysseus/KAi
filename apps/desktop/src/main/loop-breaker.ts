@@ -18,8 +18,8 @@ const MIDDLE_REPEATS = 4;
 const SHORT_REPEATS = 8;
 const CANDIDATES = 40;
 
-/** Where the looping starts to add nothing: the length of the text up to the end of its first copy. */
-export function loopStart(text: string): number | undefined {
+/** Finds the repeated block and where the looping starts to add nothing. */
+function findLoopEvidence(text: string): LoopEvidence | undefined {
   const tail = text.slice(-TAIL_CHARS);
   const anchor = tail.slice(-ANCHOR_CHARS);
   if (anchor.length < ANCHOR_CHARS) return undefined;
@@ -34,7 +34,12 @@ export function loopStart(text: string): number | undefined {
       if (last.slice(block) === last.slice(0, span - block) && /\p{L}/u.test(last.slice(0, block))) {
         let start = text.length - span;
         while (start - block >= 0 && text.slice(start - block, start) === text.slice(start, start + block)) start -= block;
-        return start + block;
+        const firstRepeatedAt = start + block;
+        return {
+          start: firstRepeatedAt,
+          block: text.slice(firstRepeatedAt - block, firstRepeatedAt),
+          repeats: Math.floor((text.length - firstRepeatedAt) / block),
+        };
       }
     }
     at = at === 0 ? -1 : tail.lastIndexOf(anchor, at - 1);
@@ -42,16 +47,40 @@ export function loopStart(text: string): number | undefined {
   return undefined;
 }
 
+/** Where the looping starts to add nothing: the length of the text up to the end of its first copy. */
+export function loopStart(text: string): number | undefined {
+  return findLoopEvidence(text)?.start;
+}
+
+export interface LoopEvidence {
+  /** The first copy that was cut off, after the initial copy kept in the reply. */
+  start: number;
+  block: string;
+  repeats: number;
+}
+
+/** Finds the repeated block as well as where the kept reply ends. */
+export function loopEvidence(text: string): LoopEvidence | undefined {
+  return findLoopEvidence(text);
+}
+
 /** Fed a reply as it streams. */
 export class LoopWatch {
   private text = '';
   private checkedAt = 0;
+  private found: LoopEvidence | undefined;
+
+  /** Evidence for the loop found by the latest feed, if any. */
+  get evidence(): LoopEvidence | undefined {
+    return this.found;
+  }
 
   /** The length worth keeping, the moment the reply is found to be looping; otherwise undefined. */
   feed(delta: string): number | undefined {
     this.text += delta;
     if (this.text.length - this.checkedAt < CHECK_EVERY) return undefined;
     this.checkedAt = this.text.length;
-    return loopStart(this.text);
+    this.found = loopEvidence(this.text);
+    return this.found?.start;
   }
 }

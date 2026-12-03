@@ -21,17 +21,109 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, mkdir, readdir, stat } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(import.meta.url);
+const { extractFile: extractAsarFile } = require('@electron/asar');
+const START_CHECK_MS = 25_000;
 
 /** A conversation saved this recently means a run is probably live. */
 export const RECENT_ACTIVITY_MS = 120_000;
 /** Errors that mean another process has the file open, which is worth waiting out. */
 const LOCKED = new Set(['EBUSY', 'EPERM', 'EACCES', 'UNKNOWN']);
+
+/** Confirms that the package contains the same syntactically valid main entry as the current build. */
+export async function verifyPackageEntry(buildDirectory, {
+  extract = extractAsarFile,
+  runCheck = (file, cwd) => spawnSync(process.execPath, ['--check', file], { cwd, encoding: 'utf8' }),
+  sourceEntry = path.join(appRoot, 'out', 'main', 'index.cjs'),
+  temporaryRoot = os.tmpdir(),
+} = {}) {
+  const archive = path.join(buildDirectory, 'resources', 'app.asar');
+  const tempDirectory = await mkdtemp(path.join(temporaryRoot, 'kai-package-check-'));
+  try {
+    let contents;
+    try {
+      contents = await extract(archive, 'out/main/index.cjs');
+    } catch (error) {
+      throw new Error(`The packaged main entry could not be read: ${error instanceof Error ? error.message : String(error)}.`);
+    }
+    const extractedEntry = path.join(tempDirectory, 'index.cjs');
+    await writeFile(extractedEntry, contents);
+    const checked = runCheck(extractedEntry, tempDirectory);
+    if (checked.error) throw new Error(`The packaged main entry could not be checked: ${checked.error.message}.`);
+    if (checked.status !== 0) {
+      const detail = (checked.stderr || checked.stdout || '').trim().split(/\r?\n/, 1)[0];
+      throw new Error(`The packaged main entry does not parse${detail ? `: ${detail}` : ''}.`);
+    }
+
+    if (await exists(sourceEntry)) {
+      const source = await readFile(sourceEntry);
+      if (!source.equals(contents)) throw new Error('The packaged main entry does not match apps/desktop/out/main/index.cjs.');
+    }
+  } finally {
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
+}
+
+function waitForExit(child, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let timer;
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.removeListener('exit', onExit);
+      child.removeListener('error', onError);
+    };
+    const onExit = (code, signal) => { cleanup(); resolve({ code, signal }); };
+    const onError = (error) => { cleanup(); reject(error); };
+    child.once('exit', onExit);
+    child.once('error', onError);
+    timer = setTimeout(() => { cleanup(); resolve(null); }, timeoutMs);
+    if (child.exitCode !== null || child.signalCode !== null) onExit(child.exitCode, child.signalCode);
+  });
+}
+
+/** Launches the unpacked package with isolated user data and accepts only a 25-second live process. */
+export async function checkPackageStarts(buildDirectory, {
+  launch = spawn,
+  killTree = (pid) => {
+    if (process.platform !== 'win32') throw new Error('The packaged startup check can only run on Windows.');
+    const result = spawnSync('taskkill', ['/F', '/T', '/PID', String(pid)], { stdio: 'ignore' });
+    if (result.status !== 0) throw new Error('The startup check process tree could not be stopped.');
+  },
+  timeoutMs = START_CHECK_MS,
+  environment = process.env,
+  temporaryRoot = os.tmpdir(),
+} = {}) {
+  const userDataDirectory = await mkdtemp(path.join(temporaryRoot, 'kai-start-check-'));
+  let child;
+  let aliveAfterTimeout = false;
+  try {
+    const { ELECTRON_RUN_AS_NODE: _runAsNode, NODE_OPTIONS: _nodeOptions, ...cleanEnvironment } = environment;
+    child = launch(path.join(buildDirectory, 'KAI.exe'), [`--user-data-dir=${userDataDirectory}`], {
+      cwd: path.dirname(path.resolve(buildDirectory)),
+      env: cleanEnvironment,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    const exit = await waitForExit(child, timeoutMs);
+    if (exit) throw new Error(`The package exited before the startup check completed (code ${exit.code ?? 'none'}, signal ${exit.signal ?? 'none'}).`);
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error('The package exited before the startup check completed.');
+    aliveAfterTimeout = true;
+  } finally {
+    try {
+      if (child && child.exitCode === null && child.signalCode === null && child.pid) await killTree(child.pid);
+    } finally {
+      await rm(userDataDirectory, { recursive: true, force: true });
+    }
+  }
+  if (!aliveAfterTimeout) throw new Error('The package did not remain running for the startup check.');
+}
 
 export async function sha256(file) {
   const hash = createHash('sha256');
@@ -146,12 +238,13 @@ export function installDecision({ running, newestSaveMs, nowMs, close, force }) 
   return { ok: true, reason: running ? 'KAI will be closed.' : 'KAI is not running.' };
 }
 
-function parseArgs(argv) {
-  const args = { close: false, force: false, launch: true, from: path.join(appRoot, 'release', 'win-unpacked'), to: path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'KAI') };
+export function parseArgs(argv) {
+  const args = { close: false, force: false, launch: true, skipStartCheck: false, from: path.join(appRoot, 'release', 'win-unpacked'), to: path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'KAI') };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--close') args.close = true;
     else if (arg === '--force') args.force = true;
+    else if (arg === '--skip-start-check') args.skipStartCheck = true;
     else if (arg === '--no-launch') args.launch = false;
     else if (arg === '--from') args.from = path.resolve(argv[++i] ?? '');
     else if (arg === '--to') args.to = path.resolve(argv[++i] ?? '');
@@ -160,12 +253,20 @@ function parseArgs(argv) {
   return args;
 }
 
+/** Runs the mandatory archive check and, unless explicitly skipped, the live startup check. */
+export async function verifyBuildBeforeInstall(buildDirectory, { skipStartCheck = false } = {}, checks = {}) {
+  await (checks.verifyEntry ?? verifyPackageEntry)(buildDirectory, checks.entryOptions);
+  if (!skipStartCheck) await (checks.startCheck ?? checkPackageStarts)(buildDirectory, checks.startOptions);
+}
+
 export async function main(argv) {
   const args = parseArgs(argv);
   const dataDirectory = process.env.KAI_DESKTOP_USER_DATA ?? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'KAI');
   if (!(await exists(path.join(args.from, 'resources', 'app.asar')))) {
     throw new Error(`No build at ${args.from} (resources/app.asar is missing). Run the desktop package step first.`);
   }
+  await verifyBuildBeforeInstall(args.from, { skipStartCheck: args.skipStartCheck });
+
   const running = tasklistCount('KAI.exe') > 0;
   const decision = installDecision({ running, newestSaveMs: await newestConversationSave(dataDirectory), nowMs: Date.now(), close: args.close, force: args.force });
   console.log(decision.reason);

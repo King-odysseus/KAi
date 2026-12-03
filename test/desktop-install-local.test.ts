@@ -1,16 +1,21 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   RECENT_ACTIVITY_MS,
   changedFiles,
+  checkPackageStarts,
   copyWithRetry,
   installDecision,
   listFiles,
   main,
   newestConversationSave,
+  parseArgs,
   syncTree,
+  verifyBuildBeforeInstall,
+  verifyPackageEntry,
 } from '../apps/desktop/scripts/install-local.mjs';
 
 const made: string[] = [];
@@ -146,6 +151,112 @@ describe('deciding whether it is safe to close KAI and install', () => {
     const newest = await newestConversationSave(data);
     expect(Date.now() - newest).toBeLessThan(60_000);
     expect(await newestConversationSave(path.join(data, 'nowhere'))).toBe(0);
+  });
+});
+
+describe('checking the package before installing', () => {
+  it('always checks the archive and only skips the live launch when requested', async () => {
+    const calls: string[] = [];
+    const checks = {
+      verifyEntry: async () => { calls.push('archive'); },
+      startCheck: async () => { calls.push('startup'); },
+    };
+    await verifyBuildBeforeInstall('build', { skipStartCheck: true }, checks);
+    expect(calls).toEqual(['archive']);
+    calls.length = 0;
+    await verifyBuildBeforeInstall('build', {}, checks);
+    expect(calls).toEqual(['archive', 'startup']);
+    expect(parseArgs(['--skip-start-check']).skipStartCheck).toBe(true);
+  });
+
+  it('extracts the packaged main entry, checks its syntax, and compares it with the current output', async () => {
+    const root = tree({ 'out/main/index.cjs': 'module.exports = 1;' });
+    const build = tree({ 'resources/app.asar': 'archive' });
+    let extractedArchive = '';
+    let extractedName = '';
+    let checkedFile = '';
+    await verifyPackageEntry(build, {
+      sourceEntry: path.join(root, 'out', 'main', 'index.cjs'),
+      extract: async (archive: string, name: string) => {
+        extractedArchive = archive;
+        extractedName = name;
+        return Buffer.from('module.exports = 1;');
+      },
+      runCheck: (file: string) => {
+        checkedFile = file;
+        expect(fs.readFileSync(file, 'utf8')).toBe('module.exports = 1;');
+        return { status: 0, stderr: '', stdout: '' };
+      },
+      temporaryRoot: root,
+    });
+    expect(extractedArchive).toBe(path.join(build, 'resources', 'app.asar'));
+    expect(extractedName).toBe('out/main/index.cjs');
+    expect(checkedFile).toContain(root);
+    expect(fs.existsSync(checkedFile)).toBe(false);
+  });
+
+  it('rejects invalid syntax or a packaged entry that differs from the current output', async () => {
+    const root = tree({ 'out/main/index.cjs': 'module.exports = 1;' });
+    const build = tree({ 'resources/app.asar': 'archive' });
+    const options = {
+      sourceEntry: path.join(root, 'out', 'main', 'index.cjs'),
+      extract: async () => Buffer.from('module.exports = 2;'),
+      runCheck: () => ({ status: 1, stderr: 'SyntaxError: invalid token', stdout: '' }),
+      temporaryRoot: root,
+    };
+    await expect(verifyPackageEntry(build, options)).rejects.toThrow(/does not parse: SyntaxError/);
+    await expect(verifyPackageEntry(build, { ...options, runCheck: () => ({ status: 0, stderr: '', stdout: '' }) }))
+      .rejects.toThrow(/does not match apps\/desktop\/out\/main\/index\.cjs/);
+  });
+
+  it('passes only after the process survives the timeout, clears inherited Electron flags, and kills its tree', async () => {
+    const root = tree({});
+    const build = tree({});
+    let launchDetails: { executable: string; args: string[]; options: { cwd: string; env: NodeJS.ProcessEnv } } | undefined;
+    const killed: number[] = [];
+    const result = new EventEmitter() as EventEmitter & { pid: number; exitCode: number | null; signalCode: NodeJS.Signals | null };
+    result.pid = 731;
+    result.exitCode = null;
+    result.signalCode = null;
+    await checkPackageStarts(build, {
+      temporaryRoot: root,
+      timeoutMs: 1,
+      environment: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--require bad.cjs' },
+      launch: (executable: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => {
+        launchDetails = { executable, args, options };
+        return result;
+      },
+      killTree: async (pid: number) => { killed.push(pid); },
+    });
+    expect(launchDetails?.executable).toBe(path.join(build, 'KAI.exe'));
+    expect(launchDetails?.args[0]).toMatch(/^--user-data-dir=/);
+    expect(fs.existsSync(launchDetails?.args[0].slice('--user-data-dir='.length) ?? '')).toBe(false);
+    expect(launchDetails?.options.cwd).toBe(path.dirname(build));
+    expect(launchDetails?.options.env).not.toHaveProperty('ELECTRON_RUN_AS_NODE');
+    expect(launchDetails?.options.env).not.toHaveProperty('NODE_OPTIONS');
+    expect(killed).toEqual([731]);
+  });
+
+  it('rejects an early exit and still removes the isolated data folder', async () => {
+    const root = tree({});
+    const build = tree({});
+    const result = new EventEmitter() as EventEmitter & { pid: number; exitCode: number | null; signalCode: NodeJS.Signals | null };
+    result.pid = 732;
+    result.exitCode = null;
+    result.signalCode = null;
+    let userDataDirectory = '';
+    const startCheck = checkPackageStarts(build, {
+      temporaryRoot: root,
+      timeoutMs: 100,
+      launch: (_executable: string, args: string[]) => {
+        userDataDirectory = args[0].slice('--user-data-dir='.length);
+        setImmediate(() => { result.exitCode = 1; result.emit('exit', 1, null); });
+        return result;
+      },
+      killTree: async () => undefined,
+    });
+    await expect(startCheck).rejects.toThrow(/exited before the startup check completed/);
+    expect(fs.existsSync(userDataDirectory)).toBe(false);
   });
 });
 

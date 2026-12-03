@@ -247,6 +247,11 @@ export class DesktopCrewRunner {
     return { ...run, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: 'crew' as const, kind: 'info' as const, text }].slice(-400), updatedAt: at };
   }
 
+  /** Records a person action that starts a new morning-summary interval. */
+  private personAction(run: CrewRun, text: string, at: string): CrewRun {
+    return { ...run, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: 'you' as const, kind: 'info' as const, text }].slice(-400), updatedAt: at };
+  }
+
   async list(projectId?: string): Promise<CrewRun[]> {
     const runs = await this.ports.list(projectId);
     // A run saved as running with nothing driving it was interrupted (the app closed): it is paused, not running.
@@ -270,7 +275,8 @@ export class DesktopCrewRunner {
   async approve(runId: string, ownerWindowId: number): Promise<CrewRun> {
     const run = await this.require(runId);
     if (run.status !== 'awaitingApproval') throw new Error('This crew is not waiting for approval.');
-    return this.resumeWith(run, ownerWindowId, { ...run, status: 'running' });
+    const at = this.now().toISOString();
+    return this.resumeWith(run, ownerWindowId, this.personAction({ ...run, status: 'running' }, 'Approved the crew plan.', at));
   }
 
   /** The user answered the question the run stopped on. */
@@ -602,7 +608,7 @@ export class DesktopCrewRunner {
     const at = this.now().toISOString();
     return this.resumeWith(run, ownerWindowId, {
       // A run with no tasks yet was interrupted while planning, so it plans again instead of starting an empty build.
-      ...run, status: run.status === 'awaitingApproval' ? 'awaitingApproval' : run.tasks.length === 0 || run.followUp ? 'planning' : 'running', updatedAt: at,
+      ...this.personAction({ ...run, status: run.status === 'awaitingApproval' ? 'awaitingApproval' : run.tasks.length === 0 || run.followUp ? 'planning' : 'running' }, 'Resumed the crew.', at),
       // A task that was being built when the run stopped has no result to review, so it waits to be built again.
       tasks: run.tasks.map((task) => (task.status === 'building' ? { ...task, status: 'backlog' as const } : task)),
     });
@@ -625,7 +631,8 @@ export class DesktopCrewRunner {
     this.active.delete(runId);
     // A run that finished or stopped to ask while Pause was pressed keeps that outcome.
     if (active.run.status !== 'running' && active.run.status !== 'planning') return active.run;
-    const run = { ...active.run, status: 'paused' as const, updatedAt: this.now().toISOString() };
+    const at = this.now().toISOString();
+    const run = this.personAction({ ...active.run, status: 'paused' as const }, 'Paused the crew.', at);
     await this.commit(active, run);
     return run;
   }

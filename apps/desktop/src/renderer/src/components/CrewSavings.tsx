@@ -18,9 +18,9 @@ export function CrewSavingsStrip({ run }: { run: Pick<CrewRun, 'tasks' | 'tiers'
     <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-[color:var(--border-soft)] bg-[var(--bg-panel)] px-3 py-2 text-xs text-[var(--text)]" role="status" aria-label="Savings so far">
       <span className="inline-flex items-center gap-1.5 font-semibold"><Cpu size={13} aria-hidden="true" /> {saved.localBuilds} of {builds} builds ran on your own models</span>
       {saved.escalations > 0 && <span className="text-[var(--text-dim)]">{saved.escalations} moved to a stronger model after the local one got stuck</span>}
-      <span className="text-[var(--text-dim)]">Paid spend {money(saved.spentUsd)}</span>
+      <span className="text-[var(--text-dim)]">Estimated at API prices {money(saved.spentUsd)}</span>
       {saved.estimatedSavedUsd !== null
-        ? <span className="text-[var(--text-dim)]" title="Each local build compared with the average cost of this run's paid builds">About {money(saved.estimatedSavedUsd)} saved (estimate)</span>
+        ? <span className="text-[var(--text-dim)]" title="Each local build compared with the average cost of this run's paid builds">About {money(saved.estimatedSavedUsd)} saved at API prices (estimate)</span>
         : <span className="text-[var(--text-dim)]">A savings estimate appears once one paid build gives it something to compare with</span>}
     </div>
   );

@@ -108,6 +108,78 @@ describe('desktop direct provider runtime', () => {
     expect(scenario.result).toMatchObject({ status: 'completed', output: 'Finished.' });
   });
 
+  it('persists redacted loop evidence without sending it back to the model', async () => {
+    const requests: Array<{ messages: Array<Record<string, unknown>> }> = [];
+    const secret = 'sk-abcdefghijklmnop';
+    const repeated = `The model repeated this diagnostic token ${secret} while drafting its answer. `;
+    const server = http.createServer((request, response) => {
+      if (request.method === 'GET') { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }] })); return; }
+      let raw = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk) => { raw += chunk; });
+      request.on('end', () => {
+        requests.push(JSON.parse(raw));
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const content = requests.length === 1 ? repeated.repeat(12) : 'Finished.';
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    const baseUrl = await listen(server);
+    const settings = enabledSettings(baseUrl, 'deepseek-chat');
+    settings.directApi.provider = 'ollama';
+    const runtime = new DesktopDirectProviderRuntime(
+      settingsPort(settings),
+      credentialPort(),
+    );
+
+    const result = await runtime.run(runRequest(), isolatedProjectRoot);
+
+    const evidence = result.events.find((event) => event.type === 'notice' && event.message.includes('Repeated block:'));
+    expect(evidence).toMatchObject({ type: 'notice' });
+    if (!evidence || evidence.type !== 'notice') throw new Error('The loop evidence notice was not persisted.');
+    expect(evidence.message).toContain('visible text');
+    expect(evidence.message).toMatch(/\(\d+ repetitions\)/);
+    expect(evidence.message).toContain('[redacted]');
+    expect(evidence.message).not.toContain(secret);
+    expect(requests).toHaveLength(2);
+    expect(JSON.stringify(requests[1]!.messages)).not.toContain('Repeated block:');
+  });
+
+  it('records hidden reasoning loops without sending the reasoning evidence back', async () => {
+    const requests: Array<{ messages: Array<Record<string, unknown>> }> = [];
+    const repeated = 'The hidden reasoning keeps revisiting the same decision without reaching an answer. ';
+    const server = http.createServer((request, response) => {
+      if (request.method === 'GET') { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }] })); return; }
+      let raw = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk) => { raw += chunk; });
+      request.on('end', () => {
+        requests.push(JSON.parse(raw));
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const delta = requests.length === 1 ? { reasoning_content: repeated.repeat(12) } : { content: 'Finished.' };
+        response.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    const baseUrl = await listen(server);
+    const settings = enabledSettings(baseUrl, 'deepseek-chat');
+    settings.directApi.provider = 'ollama';
+    const runtime = new DesktopDirectProviderRuntime(
+      settingsPort(settings),
+      credentialPort(),
+    );
+
+    const result = await runtime.run(runRequest(), isolatedProjectRoot);
+
+    const evidence = result.events.find((event) => event.type === 'notice' && event.message.includes('Repeated block:'));
+    expect(evidence).toMatchObject({ type: 'notice' });
+    if (!evidence || evidence.type !== 'notice') throw new Error('The hidden reasoning evidence notice was not persisted.');
+    expect(evidence.message).toContain('hidden reasoning');
+    expect(evidence.message).toContain(repeated.trim());
+    expect(requests).toHaveLength(2);
+    expect(JSON.stringify(requests[1]!.messages)).not.toContain(repeated);
+    expect(JSON.stringify(requests[1]!.messages)).not.toContain('Repeated block:');
+  });
+
   it('reports missing model and credential setup without making a request', async () => {
     const settings = createDefaultSettings();
     settings.directApi.model = '';
