@@ -120,12 +120,17 @@ const SUBAGENT_WRITER_TOOLS: ReadonlySet<string> = new Set([
   'find_usages',
   'list_files',
   'diagnostics',
+  'list_project_checks',
+  'find_related_tests',
+  'review_task_changes',
   'web_search',
   'web_fetch',
   'replace_in_file',
   'create_file',
   'multi_edit',
   'write_file',
+  'preview_file_edit',
+  'apply_previewed_edit',
   'move_file',
 ]);
 /** Full-access writing helpers run checks in their own copy; lower-access helpers keep commands behind parent review. */
@@ -198,6 +203,9 @@ const SUBAGENT_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'find_usages',
   'list_files',
   'diagnostics',
+  'list_project_checks',
+  'find_related_tests',
+  'review_task_changes',
   'web_search',
   'web_fetch',
 ]);
@@ -1070,7 +1078,10 @@ export class DesktopDirectProviderRuntime {
     const reachable = this.externalTools && isParallelCopy(projectRoot) ? withoutTerminalTools(this.externalTools) : this.externalTools;
     // A run reads its earlier turns when it needs them rather than being sent them all; a helper's own short-lived
     // conversation has none to read.
-    const outside = this.history && request && !request.conversationId.startsWith('sub_') ? withHistoryTools(reachable, request.conversationId, this.history) : reachable;
+    const historyTools = this.history && request && !request.conversationId.startsWith('sub_') ? withHistoryTools(reachable, request.conversationId, this.history) : reachable;
+    // Do not spend model context on MCP tools the current access mode will always refuse. Ask decisions remain
+    // visible so the run can request approval; deny decisions are removed from both the catalogue and search.
+    const outside = historyTools && request ? policyFilteredExternalTools(historyTools, request.autonomy) : historyTools;
     // The project brain is offered to every run that can reach it, in a copy of the project as well: what a helper
     // learns belongs to the project, not to the copy.
     const all = this.brain ? withBrainTools(outside, projectRoot, this.brain) : outside;
@@ -1540,7 +1551,7 @@ export class DesktopDirectProviderRuntime {
           controller.signal,
           emit,
           !forceFinalAnswer,
-          toolRuntime.toolDefinitions(),
+          availableBuiltinTools(toolRuntime, request),
         );
         if (!response.body) throw new Error('The provider returned no streaming response body.');
 
@@ -1793,7 +1804,7 @@ export class DesktopDirectProviderRuntime {
     // `controller` is the caller's own, already registered in `activeRuns` — not re-created here.
     const messages = chatMessages(request, contextText, history);
     // Instructions and the tool list ride along with every request; folding cannot shrink them.
-    const toolTokens = toolListTokens(externalToolDefinitions, toolRuntime.toolDefinitions());
+    const toolTokens = toolListTokens(externalToolDefinitions, availableBuiltinTools(toolRuntime, request));
     const fixedTokens = (): number => toolTokens + estimateChatTokens(messages.filter((message) => message.role === 'system'));
     const outputParts: string[] = [];
     const errors: string[] = [];
@@ -1886,7 +1897,7 @@ export class DesktopDirectProviderRuntime {
           controller.signal,
           emit,
           !forceFinalAnswer,
-          toolRuntime.toolDefinitions(),
+          availableBuiltinTools(toolRuntime, request),
         );
         if (!response.body) throw new Error('The provider returned no streaming response body.');
 
@@ -2257,7 +2268,7 @@ export class DesktopDirectProviderRuntime {
 
     // `controller` is the caller's own, already registered in `activeRuns` — not re-created here.
     const messages = anthropicMessages(request, history);
-    const fixedTokens = (): number => toolListTokens(externalToolDefinitions, toolRuntime.toolDefinitions()) + Math.ceil((contextText ?? '').length / 4);
+    const fixedTokens = (): number => toolListTokens(externalToolDefinitions, availableBuiltinTools(toolRuntime, request)) + Math.ceil((contextText ?? '').length / 4);
     // The part of the prompt the provider served from its cache, which costs a fraction of a fresh one.
     let cachedReadTokens = 0;
     const outputParts: string[] = [];
@@ -2316,7 +2327,7 @@ export class DesktopDirectProviderRuntime {
           emit,
           maxTokens,
           !forceFinalAnswer,
-          toolRuntime.toolDefinitions(),
+          availableBuiltinTools(toolRuntime, request),
         );
         if (!response.body) throw new Error('The provider returned no streaming response body.');
 
@@ -2622,7 +2633,7 @@ export class DesktopDirectProviderRuntime {
           controller.signal,
           emit,
           !forceFinalAnswer,
-          toolRuntime.toolDefinitions(),
+          availableBuiltinTools(toolRuntime, request),
         );
         if (!response.body) throw new Error('The provider returned no streaming response body.');
 
@@ -3200,6 +3211,32 @@ export class DesktopDirectProviderRuntime {
   }
 }
 
+function policyFilteredExternalTools(port: ExternalToolPort, autonomy: AutonomyMode): ExternalToolPort {
+  let allowed = new Set<string>();
+  let initialized = false;
+  return {
+    async definitions() {
+      const definitions = await port.definitions();
+      initialized = true;
+      allowed = new Set(definitions.flatMap((definition) => {
+        const name = providerToolName(definition);
+        return name && port.policy(name, autonomy)?.decision !== 'deny' ? [name] : [];
+      }));
+      return definitions.filter((definition) => {
+        const name = providerToolName(definition);
+        return name !== undefined && allowed.has(name);
+      });
+    },
+    policy(name, mode) {
+      if (name !== 'tool_search' && initialized && !allowed.has(name)) return { decision: 'deny', reason: 'This tool is unavailable under the current access mode.' };
+      return port.policy(name, mode);
+    },
+    execute(name, input, signal) {
+      return port.execute(name, input, signal);
+    },
+  };
+}
+
 /**
  * Asks the person before a guard ends their run, through the approval prompt the composer already shows. With nobody
  * to ask - a scheduled or team run, a test - the answer is to finish rather than to wait forever on a question that
@@ -3262,7 +3299,16 @@ function providerToolsFor(request: AgentRunRequest, definitions: readonly unknow
   return toolsForLead(request, allowedByMode);
 }
 
-const MUTATING_PROJECT_TOOLS = new Set(['replace_in_file', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file']);
+function availableBuiltinTools(runtime: DesktopProjectToolRuntime, request: AgentRunRequest): readonly unknown[] {
+  return runtime.toolDefinitionsForScope(request.taskScope?.allowedFiles).filter((definition) => {
+    const name = providerToolName(definition);
+    if (!name) return false;
+    const policy = applyPermissionRules(runtime.policy(name, request.autonomy), runtime.permissionRules, { tool: name, input: {} });
+    return policy.decision !== 'deny';
+  });
+}
+
+const MUTATING_PROJECT_TOOLS = new Set(['replace_in_file', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file', 'apply_previewed_edit']);
 
 function providerToolName(definition: unknown): string | undefined {
   if (!definition || typeof definition !== 'object') return undefined;

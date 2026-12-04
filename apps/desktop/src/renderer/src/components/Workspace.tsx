@@ -554,6 +554,7 @@ export function WorkspaceView({
   const [checkpointReview, setCheckpointReview] = useState<CheckpointReview | null>(null);
   const [brainDraft, setBrainDraft] = useState<string | null>(null);
   const [fileChecks, setFileChecks] = useState<Record<string, FileVerificationState>>({});
+  const [latestChecksOverview, setLatestChecksOverview] = useState<VerificationOverview | null>(null);
   const [rawEventsOpen, setRawEventsOpen] = useState(false);
   /** The run's log and settings, opened from the composer's run line rather than standing above the message box. */
   const [runDetailsOpen, setRunDetailsOpen] = useState(false);
@@ -613,6 +614,11 @@ export function WorkspaceView({
   const refineReason = refineTarget
     ? null
     : promptGuideReadiness?.reason ?? directApiCapability?.unavailableReason ?? 'Checking the available model connection.';
+  const visibleModelLabel = effectiveRoute === 'proxy'
+    ? settings.proxy.defaultModel || selectedCapability?.displayName || runAgent
+    : apiRun
+      ? selectedModel || selectedApiProvider?.defaultModel || directApiCapability?.model || selectedApiProvider?.label || 'Provider default'
+      : selectedModel || selectedCapability?.displayName || runAgent;
   /** What the provider is called on screen. The model beside it belongs to the model control, and only there. */
   const providerLabel = effectiveRoute === 'proxy'
     ? `Proxy${settings.proxy.defaultModel ? ` · ${settings.proxy.defaultModel}` : ''}`
@@ -983,10 +989,6 @@ export function WorkspaceView({
         else if (parsedCommand.command.view === 'crew') onOpenCrew();
         else onOpenCommit();
       }
-      return;
-    }
-    if (!leadBuilderEnabled) {
-      setWorkbenchNotice('Builder is off. Turn on Lead & Builder in More run options to send a build task.');
       return;
     }
     if ((!typedText && !hasAttachment) || !activeProject || busy || refiningPrompt || !ready) return;
@@ -1626,6 +1628,17 @@ export function WorkspaceView({
     return () => { cancelled = true; };
   }, [checkpointReview, activeProject]);
 
+  useEffect(() => {
+    if (!activeProject || !activeConversation) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void window.kaiDesktop.verificationOverview(activeProject.id).then((response) => {
+        if (!cancelled && response.ok) setLatestChecksOverview(response.data);
+      }).catch(() => undefined);
+    }, 250);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [activeProject?.id, activeConversation?.id, activeConversation?.updatedAt]);
+
   async function rejectReviewedHunk(filePath: string, hunkId: number): Promise<void> {
     if (!checkpointReview) return;
     try {
@@ -1714,6 +1727,24 @@ export function WorkspaceView({
     .slice(-50)
     .reverse();
   const recentEvents = (activeConversation?.events ?? []).slice(-40);
+  const latestConversationChanges = [...(activeConversation?.events ?? [])].reverse().find(
+    (event): event is Extract<PersistedEvent, { type: 'turn.changes' }> => event.type === 'turn.changes' && event.files.length > 0,
+  );
+  const changedStatuses = latestConversationChanges?.files.map((file) => latestChecksOverview?.files.find((check) => check.path === file.path)?.status ?? 'unverified') ?? [];
+  const changeCheckTone = changedStatuses.some((status) => status === 'failed')
+    ? 'error'
+    : changedStatuses.some((status) => status === 'stale')
+      ? 'warning'
+      : changedStatuses.length > 0 && changedStatuses.every((status) => status === 'verified')
+        ? 'success'
+        : changedStatuses.some((status) => status === 'verified') ? 'info' : 'neutral';
+  const changeCheckLabel = changedStatuses.some((status) => status === 'failed')
+    ? 'checks failed'
+    : changedStatuses.some((status) => status === 'stale')
+      ? 'checks stale'
+      : changedStatuses.length > 0 && changedStatuses.every((status) => status === 'verified')
+        ? 'checks passed'
+        : changedStatuses.some((status) => status === 'verified') ? 'checks partial' : 'not checked';
   // A call is stored as a "started" event and a result event; each is shown once, as the state it has reached.
   const runDetails = collapseToolCalls(recentEvents.filter(isRunDetailEvent));
   // Errors and change summaries sit in the conversation where they happened, before the next message,
@@ -1866,8 +1897,14 @@ export function WorkspaceView({
   return (
     <div className="workspace-view">
       <PageHeader
-        title={activeConversation ? `Builder · ${activeConversation.title}` : 'Builder'}
+        title={activeConversation ? `${activeConversation.origin?.kind === 'autopilot' ? 'Autopilot' : activeConversation.origin?.kind === 'build' ? 'Build task' : activeConversation.guidedBuild?.enabled ? 'Builder' : 'Regular chat'} · ${activeConversation.title}` : 'Regular chat'}
         detail={activeConversation ? activeProject?.name ?? 'Conversation' : activeProject ? 'Workspace' : 'Open a project to begin'}
+        status={<div className="flex flex-wrap items-center gap-1.5" aria-label="Conversation summary">
+          <Pill className="max-w-[12rem] truncate" tone="info" title={`Model selected for the next run: ${visibleModelLabel}`}><span className="truncate">{visibleModelLabel}</span></Pill>
+          {latestConversationChanges && <Pill tone={changeCheckTone} title={`${latestConversationChanges.files.length} files changed in the latest turn; verification reflects their current contents`}>
+            {latestConversationChanges.files.length} changed · {changeCheckLabel}
+          </Pill>}
+        </div>}
         actions={<>
           <Pill tone={ready ? 'success' : 'error'} role="status" aria-live="polite">
             <Circle size={7} fill="currentColor" />
@@ -2557,7 +2594,7 @@ export function WorkspaceView({
                 <ComposerSend
                   label={isAutoLikeIntent(taskIntent) ? 'Start Auto on this task' : activeConversation ? 'Send message' : 'Start conversation'}
                   title={isAutoLikeIntent(taskIntent) ? 'Send and Auto works it until it is done' : activeConversation ? 'Send message' : 'Start conversation'}
-                  disabled={!activeProject || !leadBuilderEnabled || !canSendPrompt || busy || startingAuto || refiningPrompt || previewAttachmentSaving || !ready}
+                  disabled={!activeProject || !canSendPrompt || busy || startingAuto || refiningPrompt || previewAttachmentSaving || !ready}
                   sending={startingAuto}
                   onClick={send}
                 />
@@ -2565,7 +2602,7 @@ export function WorkspaceView({
             </>}
           />
           {runOnItsOwn && selectedAutonomy !== 'plan' && <p className="px-1 pt-1 text-[11px] text-[var(--text-dim)]">Runs without asking you. Publishing, deploying and destructive commands are refused.{!apiRun && selectedAgent !== 'claude' && selectedAgent !== 'codex' ? ' This command-line agent cannot be limited safely, so it keeps asking.' : ''}{!apiRun && selectedAgent === 'claude' && autoTaskFiles.trim() ? ' This file-scoped CLI task keeps asking because its file list cannot be enforced safely.' : ''}</p>}
-          {!leadBuilderEnabled && <p role="status" className="text-xs text-[var(--text-dim)]">Builder off · Discuss your project with the Lead, or enable Lead &amp; Builder in More run options.</p>}
+          {!leadBuilderEnabled && <p role="status" className="text-xs text-[var(--text-dim)]">Lead &amp; Builder is off · Regular chats with your selected model are still available.</p>}
           <ArchitectStatusLine status={architectStatus} />
           {advancedComposerOpen && <div className="mt-2.5 flex flex-col gap-4 border-t border-[color:var(--border)] pt-3" aria-label="More run options">
             <OptionSection title="Task type and recipe">

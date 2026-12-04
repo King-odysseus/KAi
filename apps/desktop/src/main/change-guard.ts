@@ -9,7 +9,7 @@ const TEST_PATH = /(?:^|[/\\])(?:__tests__|__mocks__|__snapshots__|tests?|fixtur
 const TEST_TASK = /\b(?:add|write|create|improve|extend)\w*\b[^.\n]{0,80}\b(?:tests?|specs?|test coverage)\b|\bhas no tests?\b|\bwithout (?:a )?tests?\b/i;
 /** How a weakened-test notice starts. Auto reads the saved notices, so the words live in one place. */
 export const WEAKER_TEST_NOTICE = 'KAI noticed a test change to check:';
-const EDIT_TOOLS = new Set(['replace_in_file', 'multi_edit', 'write_file', 'create_file', 'delete_file', 'move_file']);
+const EDIT_TOOLS = new Set(['replace_in_file', 'multi_edit', 'write_file', 'create_file', 'delete_file', 'move_file', 'apply_previewed_edit']);
 /** Shell commands that rewrite files in place, which would otherwise go round the question. */
 const IN_PLACE_EDIT = /(?:^|[;&|]\s*)(?:sed|perl)\b[^;&|]*?\s-[a-zA-Z]*i\b/;
 const FILE_IN_COMMAND = /(?:^|[\s"'=])((?:[\w.@()[\]-]+[/\\])*[\w.@()[\]-]+\.[A-Za-z][A-Za-z0-9]{0,5})(?=$|[\s"';&|])/g;

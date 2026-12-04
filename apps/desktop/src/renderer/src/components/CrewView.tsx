@@ -91,7 +91,7 @@ function money(value: number): string {
   return `$${value.toFixed(2)}`;
 }
 
-export function CrewView({ activeProject, agentCapabilities, settings, goalRequest = null, onOpenGit, onOpenPreview, onOpenConversation, onRunCommand, onBuildProject }: {
+export function CrewView({ activeProject, agentCapabilities, settings, goalRequest = null, focusConversation = null, onOpenGit, onOpenPreview, onOpenConversation, onRunCommand, onBuildProject }: {
   /** Opens Build with me on the whole project, with the Lead deciding what it can. */
   onBuildProject?: (projectId: string) => void;
   /** Runs a command in the terminal, for the Run and Install buttons of a finished crew. */
@@ -104,6 +104,8 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
   onOpenPreview?: () => void;
   /** A goal handed over from elsewhere (the Project Studio); it fills the box and the user still presses Start. */
   goalRequest?: { goal: string; nonce: number } | null;
+  /** A Crew transcript was opened elsewhere; select its run and show the Crew chat instead of a Workspace chat. */
+  focusConversation?: { runId: string | null; nonce: number } | null;
   activeProject: ProjectRecord | null;
   agentCapabilities: AgentCapability[];
   settings: AppSettings;
@@ -267,9 +269,23 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
     void window.kaiDesktop.listCrewRuns(activeProject?.id).then(unwrap).then((loaded) => {
       setRuns(loaded);
       if (wantsNewRun.current) { wantsNewRun.current = false; return; }
-      setActiveRunId(loaded.find((run) => run.status !== 'completed' && run.status !== 'stopped')?.id ?? loaded[0]?.id ?? null);
+      let rememberedId: string | null = null;
+      try { rememberedId = activeProject ? window.localStorage.getItem(`kai.crew.activeRun.${activeProject.id}`) : null; } catch { /* The run list still works if storage is unavailable. */ }
+      setActiveRunId(loaded.find((run) => run.id === rememberedId)?.id ?? loaded.find((run) => run.status !== 'completed' && run.status !== 'stopped')?.id ?? loaded[0]?.id ?? null);
     }).catch((caught) => setError(messageOf(caught)));
   }, [activeProject?.id]);
+
+  useEffect(() => {
+    if (!activeProject || !activeRunId) return;
+    try { window.localStorage.setItem(`kai.crew.activeRun.${activeProject.id}`, activeRunId); } catch { /* Run selection remains valid for this visit. */ }
+  }, [activeProject?.id, activeRunId]);
+
+  useEffect(() => {
+    if (!focusConversation) return;
+    if (focusConversation.runId && !runs.some((run) => run.id === focusConversation.runId)) return;
+    if (focusConversation.runId) setActiveRunId(focusConversation.runId);
+    setTab('chat');
+  }, [focusConversation?.nonce, runs]);
 
   // A saved default replaces the built-in roles for new crews; the conventions are read from the developer's own projects.
   useEffect(() => {

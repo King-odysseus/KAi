@@ -1640,6 +1640,20 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     return context.changeReviewer.reviewFiles(reviewRequest ?? '', files, mode);
   });
   handle(context, 'experiences:count', async () => (await context.experiences.list()).length);
+  handle(context, 'experiences:report', async () => context.experiences.learningReport());
+  handle(context, 'experiences:training-export', async (_input, request) => {
+    const records = await context.experiences.trainingExamples();
+    const count = records ? records.split('\n').filter(Boolean).length : 0;
+    if (!count) return null;
+    const options = {
+      title: 'Export verified fine-tuning examples', defaultPath: 'kai-verified-training-examples.jsonl', filters: [{ name: 'JSON Lines', extensions: ['jsonl'] }],
+    };
+    const owner = request.session?.window ?? context.getMainWindow();
+    const result = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return null;
+    await fs.writeFile(result.filePath, `${records}\n`, 'utf8');
+    return { count, path: result.filePath };
+  });
   handle(context, 'experiences:suggestions', async () => suggestMemoryImprovements(await context.experiences.list()));
   handle(context, 'experiences:suggestions:review', async ({ recordIds }) => { await context.experiences.markMemorySuggestionsReviewed(recordIds); return true; });
   handle(context, 'experiences:export', async (_input, request) => {
@@ -3216,7 +3230,12 @@ ${BRAIN_TOOLS_GUIDANCE}`
       response: execution.output ?? '',
       agent: request.agent,
       execution: executionMode,
-      ...(request.model ? { model: request.model } : {}),
+      modelHost: executionMode === 'api'
+        ? (ownModelRun ? 'local' : 'cloud')
+        : runModel && Object.values(settings.savedLocalModels).flat().some((name) => name.toLowerCase() === runModel.toLowerCase())
+          ? 'local'
+          : request.route === 'direct' ? 'cloud' : settings.gatewayOwnHardware ? 'local' : 'unknown',
+      ...(runModel ? { model: runModel } : {}),
       outcome,
       verification,
       changes,

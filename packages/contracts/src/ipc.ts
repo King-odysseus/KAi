@@ -831,6 +831,8 @@ export const ipcChannels = [
   'review:change',
   'review:changes',
   'experiences:count',
+  'experiences:report',
+  'experiences:training-export',
   'experiences:suggestions',
   'experiences:suggestions:review',
   'experiences:export',
@@ -1335,6 +1337,8 @@ export const ipcInputSchemas = {
   'review:change': z.object({ request: z.string().max(4_000), diff: z.string().max(100_000), mode: z.enum(['novice', 'intermediate', 'expert']) }).strict(),
   'review:changes': reviewChangesInputSchema,
   'experiences:count': emptyInputSchema,
+  'experiences:report': emptyInputSchema,
+  'experiences:training-export': emptyInputSchema,
   'experiences:suggestions': emptyInputSchema,
   'experiences:suggestions:review': memoryImprovementSuggestionReviewInputSchema,
   'experiences:export': emptyInputSchema,
@@ -2151,6 +2155,8 @@ export interface KaiDesktopBridge {
   /** Reads the diffs of several changed files and returns findings that each name their file. */
   reviewChanges(request: ReviewChangesInput): Promise<IpcResponse<ChangeReviewResult>>;
   experienceCount(): Promise<IpcResponse<number>>;
+  experienceLearningReport(): Promise<IpcResponse<string>>;
+  exportTrainingExamples(): Promise<IpcResponse<{ count: number; path: string } | null>>;
   experienceSuggestions(): Promise<IpcResponse<MemoryImprovementSuggestion[]>>;
   markExperienceSuggestionsReviewed(recordIds: string[]): Promise<IpcResponse<boolean>>;
   exportExperiences(): Promise<IpcResponse<{ count: number; path: string } | null>>;

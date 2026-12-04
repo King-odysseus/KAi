@@ -351,6 +351,7 @@ export function App(): ReactNode {
   // The composer's "Plan in Studio" request. The nonce makes a second press work even for the same project: the
   // Studio opens a fresh plan each time rather than treating the request as one it has already handled.
   const [crewGoalRequest, setCrewGoalRequest] = useState<{ goal: string; nonce: number } | null>(null);
+  const [crewConversationFocus, setCrewConversationFocus] = useState<{ runId: string | null; nonce: number } | null>(null);
   const [studioPlanRequest, setStudioPlanRequest] = useState<{ projectId: string; nonce: number } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(() => {
     try {
@@ -495,7 +496,7 @@ export function App(): ReactNode {
     setWorkspaceFilePath(null);
     return true;
   }
-  const activeConversation = conversations.find((conversation) => conversation.id === activeConversationId && conversation.origin?.kind !== 'lead') ?? null;
+  const activeConversation = conversations.find((conversation) => conversation.id === activeConversationId && conversation.origin?.kind !== 'lead' && !isCrewConversation(conversation)) ?? null;
   const leadConversations = activeProject ? conversations
     .filter((conversation) => conversation.origin?.kind === 'lead' && conversation.origin.projectId === activeProject.id)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : [];
@@ -527,8 +528,20 @@ export function App(): ReactNode {
   const streamingText = activeConversationId ? streamingTextByConversation[activeConversationId] ?? '' : '';
   const openConversations = openConversationIds
     .map((id) => conversations.find((conversation) => conversation.id === id))
-    // A crew's log shows as a tab only while it is the one being read; it never sits in the bar once left.
-    .filter((conversation): conversation is ConversationRecord => conversation !== undefined && conversation.projectId === activeProject?.id && conversation.origin?.kind !== 'lead' && (!isCrewConversation(conversation) || conversation.id === activeConversationId));
+    // Crew transcripts are opened in Crew, never as workspace chat tabs.
+    .filter((conversation): conversation is ConversationRecord => conversation !== undefined && conversation.projectId === activeProject?.id && conversation.origin?.kind !== 'lead' && !isCrewConversation(conversation));
+  // Crew transcripts belong to the Crew screen. If an old saved workspace tab points at one, recover to a regular
+  // project conversation (or the empty composer) instead of rendering the agent log as a normal chat.
+  useEffect(() => {
+    if (view !== 'workspace' || !activeConversationId || !bootstrap) return;
+    const selected = conversations.find((conversation) => conversation.id === activeConversationId);
+    if (!selected || !isCrewConversation(selected)) return;
+    setActiveConversationId(preferredConversationId(bootstrap, conversations));
+    setOpenConversationIds((ids) => ids.filter((id) => {
+      const conversation = conversations.find((item) => item.id === id);
+      return Boolean(conversation && !isCrewConversation(conversation));
+    }));
+  }, [view, activeConversationId, conversations, bootstrap]);
   // BrowserWindows share localStorage, so both saved values and new-chat keys are window scoped.
   const windowId = bootstrap?.windowId;
   const activeDraftKey = activeConversationId ?? `__new__:${windowId ?? 'boot'}:${activeProject?.id ?? 'none'}`;
@@ -743,7 +756,7 @@ export function App(): ReactNode {
   // would look like a deleted one and be forgotten.
   useEffect(() => {
     if (!bootstrap || conversations.length === 0) return;
-    const projectConversations = conversations.filter((conversation) => conversation.projectId === bootstrap.activeProjectId && conversation.origin?.kind !== 'lead');
+    const projectConversations = conversations.filter((conversation) => conversation.projectId === bootstrap.activeProjectId && conversation.origin?.kind !== 'lead' && !isCrewConversation(conversation));
     writeOpenTabs(window.localStorage, liveOpenTabs(openConversationIds, projectConversations, activeConversationId), bootstrap.activeProjectId, bootstrap.windowId);
   }, [openConversationIds, conversations, activeConversationId, bootstrap?.activeProjectId]);
 
@@ -1398,7 +1411,7 @@ export function App(): ReactNode {
   }
 
   function restoreProjectTabs(projectId: string | null, activeId: string | null): void {
-    const projectConversations = conversations.filter((conversation) => conversation.projectId === projectId && conversation.origin?.kind !== 'lead');
+    const projectConversations = conversations.filter((conversation) => conversation.projectId === projectId && conversation.origin?.kind !== 'lead' && !isCrewConversation(conversation));
     setOpenConversationIds(liveOpenTabs(
       readOpenTabs(window.localStorage, projectId, bootstrap?.windowId),
       projectConversations,
@@ -1731,6 +1744,7 @@ export function App(): ReactNode {
     }
     setConversations((current) => [conversation, ...current.filter((item) => item.id !== id)]);
     if (conversation.origin?.kind === 'lead') { selectLeadChat(id); setSelectLeadNonce(Date.now()); setView('workspace'); return; }
+    if (isCrewConversation(conversation)) { setCrewConversationFocus({ runId: conversation.origin?.kind === 'crew' ? conversation.origin.runId : null, nonce: Date.now() }); setView('crew'); return; }
     setActiveConversationId(id);
     adoptConversationSettings(conversation);
     setAgentNotice(null);
@@ -1809,7 +1823,6 @@ export function App(): ReactNode {
     options: WorkspaceSendOptions & { agent?: AgentId; execution?: ExecutionMode; route?: RouteMode; autonomy?: AutonomyMode; model?: string; clientMessageId?: string; learningRun?: boolean; maxCostUsd?: number } = {},
   ): Promise<ConversationRecord | undefined> {
     if (!bootstrap) return;
-    if (conversation.origin?.kind !== 'lead' && !options.learningRun && !leadBuilderEnabled) { setAgentNotice('Builder is off. Enable Lead & Builder to start work.'); return; }
     const reportRunError = (message: string): void => {
       if (conversation.origin?.kind === 'lead') setLeadErrors((current) => ({ ...current, [conversation.id]: message }));
       else setError(message);
@@ -3060,7 +3073,7 @@ export function App(): ReactNode {
           approvals={pendingApprovals} onRespond={(requestId, approved, answer) => { void respondToApproval(approved, false, answer, requestId); }} onTaskConversations={setBuildConversationIds}
           onOpenConversation={(id) => void openConversation(id)} onReviewChanges={() => setView('git')} />;
       case 'crew':
-        return <CrewView onBuildProject={(id) => void openProjectInBuild(id)} goalRequest={crewGoalRequest} activeProject={activeProject} agentCapabilities={agentCapabilities} settings={bootstrap.settings} onOpenGit={() => setView('git')} onOpenPreview={() => setPreviewOpen(true)} onOpenConversation={(id) => void openConversation(id)} onRunCommand={(command) => { setTerminalCommand({ command, nonce: Date.now() }); setTerminalOpen(true); }} />;
+        return <CrewView onBuildProject={(id) => void openProjectInBuild(id)} goalRequest={crewGoalRequest} focusConversation={crewConversationFocus} activeProject={activeProject} agentCapabilities={agentCapabilities} settings={bootstrap.settings} onOpenGit={() => setView('git')} onOpenPreview={() => setPreviewOpen(true)} onOpenConversation={(id) => void openConversation(id)} onRunCommand={(command) => { setTerminalCommand({ command, nonce: Date.now() }); setTerminalOpen(true); }} />;
       case 'history':
         return (
           <HistoryView
@@ -3563,7 +3576,7 @@ export function App(): ReactNode {
                 contextPreview={contextPreview}
                 contextPreviewLoading={contextPreviewLoading}
                 selectLeadNonce={selectLeadNonce}
-                builderConversations={conversations.filter((item) => item.projectId === activeProject?.id && item.origin?.kind !== 'lead')}
+                builderConversations={conversations.filter((item) => item.projectId === activeProject?.id && item.origin?.kind !== 'lead' && !isCrewConversation(item))}
                 onOpenBuilder={(id) => { void openConversation(id); }}
                 onReviewBuilder={reviewBuilderResult}
                 leadConversation={leadConversation}

@@ -207,8 +207,8 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
           <Switch checked={policy.costCheck} onChange={(event) => void saveSetting(() => onAway(run.away.enabled, run.away.minutes, { ...policy, costCheck: event.target.checked }))} />
         </label>
         {run.conversationId && onOpenConversation && (
-          <UiButton type="button" className="secondary-button" onClick={() => onOpenConversation(run.conversationId!)} title="Read everything the crew's agents did, tool by tool. It opens read-only.">
-            <ExternalLink size={14} /> Full transcript
+          <UiButton type="button" className="secondary-button" onClick={() => onOpenConversation(run.conversationId!)} title="Open this run in the Crew chat composer.">
+            <ExternalLink size={14} /> Open Crew chat
           </UiButton>
         )}
       </div>

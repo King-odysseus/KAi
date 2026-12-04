@@ -4,6 +4,7 @@ import {
   Check,
   CloudDownload,
   CloudUpload,
+  Archive,
   FileText,
   Copy,
   FolderPlus,
@@ -79,6 +80,10 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
   const [gitFeedback, setGitFeedback] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
   const [mirrorBusy, setMirrorBusy] = useState(false);
   const [mirrorFeedback, setMirrorFeedback] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
+  const [experienceCount, setExperienceCount] = useState(0);
+  const [experienceReport, setExperienceReport] = useState('Loading model learning report…');
+  const [experienceFeedback, setExperienceFeedback] = useState<string | null>(null);
+  const [experienceBusy, setExperienceBusy] = useState(false);
   const latestRequest = useRef(0);
 
   useEffect(() => {
@@ -118,6 +123,48 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
       active = false;
     };
   }, [service.status, service.updatedAt]);
+
+  useEffect(() => {
+    if (service.status !== 'ready') return;
+    let active = true;
+    void Promise.all([window.kaiDesktop.experienceCount(), window.kaiDesktop.experienceLearningReport()]).then(([count, report]) => {
+      if (!active) return;
+      if (count.ok) setExperienceCount(count.data);
+      if (report.ok) setExperienceReport(report.data);
+      else setExperienceReport(report.error.message);
+    });
+    return () => { active = false; };
+  }, [service.status, service.updatedAt]);
+
+  async function exportExperiences(): Promise<void> {
+    setExperienceBusy(true);
+    setExperienceFeedback(null);
+    try {
+      const response = await window.kaiDesktop.exportExperiences();
+      if (!response.ok) setExperienceFeedback(response.error.message);
+      else if (response.data) setExperienceFeedback(`Exported ${response.data.count} local run records to ${response.data.path}`);
+      else setExperienceFeedback('Export cancelled or no local run records are available.');
+    } catch (caught) {
+      setExperienceFeedback(messageOf(caught));
+    } finally {
+      setExperienceBusy(false);
+    }
+  }
+
+  async function exportTrainingExamples(): Promise<void> {
+    setExperienceBusy(true);
+    setExperienceFeedback(null);
+    try {
+      const response = await window.kaiDesktop.exportTrainingExamples();
+      if (!response.ok) setExperienceFeedback(response.error.message);
+      else if (response.data) setExperienceFeedback(`Exported ${response.data.count} verified chat examples to ${response.data.path}. Review the examples before training.`);
+      else setExperienceFeedback('No verified runs with captured request and response text are available. Enable content capture and verify completed work first.');
+    } catch (caught) {
+      setExperienceFeedback(messageOf(caught));
+    } finally {
+      setExperienceBusy(false);
+    }
+  }
 
   async function runSearch(nextFilters: SearchFilters): Promise<void> {
     const requestId = ++latestRequest.current;
@@ -319,6 +366,24 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
             </UiButton>
           ))}
         </div>
+      </section>
+
+      <section className="brain-handbook brain-learning" aria-label="Local model learning records">
+        <div>
+          <strong>Local model learning</strong>
+          <small>{experienceCount} run records captured on this device. Capture and content sharing are controlled in Settings → Data and diagnostics.</small>
+          <small>Aggregate report across local and cloud runs. Prompt and response text is recorded only when content capture is enabled. Training export includes verified runs with captured text; review it before use.</small>
+          {experienceFeedback && <small role="status">{experienceFeedback}</small>}
+        </div>
+        <UiButton type="button" className="secondary-button" disabled={!experienceCount || experienceBusy} onClick={() => void exportExperiences()}>
+          {experienceBusy ? <RefreshCw size={14} className="spin" /> : <Archive size={14} />}
+          <span>Export run records</span>
+        </UiButton>
+        <UiButton type="button" className="secondary-button" disabled={!experienceCount || experienceBusy} onClick={() => void exportTrainingExamples()}>
+          <Archive size={14} />
+          <span>Export training examples</span>
+        </UiButton>
+        <pre className="brain-learning-report">{experienceReport}</pre>
       </section>
 
       <form

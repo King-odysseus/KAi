@@ -1,7 +1,7 @@
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
 import { diffHunks, planItemStateSchema, type AutonomyMode, type PermissionKey, type PermissionRule } from '@kai/contracts';
@@ -23,6 +23,7 @@ import { pushBlockEnv } from './build-safety';
 import { argumentHint, MAX_COMMAND_TIMEOUT_MS, repairToolArguments } from './tool-call-repair';
 import { matchEdit } from './edit-match';
 import { planStateWord } from './plan-state';
+import { promisify } from 'node:util';
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_READ_LINES = 400;
@@ -41,6 +42,8 @@ const MAX_MULTI_EDITS = 40;
 const MAX_SEARCH_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_EDIT_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_EDIT_TEXT = 100_000;
+const execFileAsync = promisify(execFile);
+const MAX_REVIEW_DIFF_CHARS = 30_000;
 const MAX_COMMAND_LENGTH = 20_000;
 const MAX_COMMAND_OUTPUT = 200_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
@@ -192,6 +195,9 @@ const updatePlanInputSchema = z
 
 /** The other words models use for the three plan states, so a plan is not refused and sent again over one of them. */
 const diagnosticsInputSchema = z.object({ path: z.string().trim().min(1).max(1_024).optional() }).strict();
+const relatedTestsInputSchema = z.object({ path: z.string().trim().min(1).max(1_024) }).strict();
+const writePreviewInputSchema = z.object({ path: z.string().trim().min(1).max(1_024), content: z.string().max(MAX_WRITE_TEXT) }).strict();
+const applyPreviewInputSchema = z.object({ path: z.string().trim().min(1).max(1_024), preview_id: z.string().uuid() }).strict();
 
 const runCommandInputSchema = z
   .object({
@@ -418,6 +424,18 @@ export const projectToolDefinitions = [
   },
   {
     type: 'function',
+    name: 'preview_file_edit',
+    description: 'Prepare a complete replacement for an existing project text file without writing it. Returns a diff and preview ID. Call apply_previewed_edit only after reviewing the diff; the apply step checks that the file has not changed since preview.',
+    parameters: { type: 'object', properties: { path: { type: 'string', description: 'Project-relative path.' }, content: { type: 'string', description: 'The full proposed file content.' } }, required: ['path', 'content'], additionalProperties: false },
+  },
+  {
+    type: 'function',
+    name: 'apply_previewed_edit',
+    description: 'Apply a previously reviewed preview_file_edit result. The path and preview ID must match, and the file must still have the exact contents it had at preview time.',
+    parameters: { type: 'object', properties: { path: { type: 'string', description: 'The same project-relative path used in preview_file_edit.' }, preview_id: { type: 'string', description: 'The preview ID returned by preview_file_edit.' } }, required: ['path', 'preview_id'], additionalProperties: false },
+  },
+  {
+    type: 'function',
     name: 'move_file',
     description: 'Move or rename a project file. The destination must not exist.',
     parameters: {
@@ -503,6 +521,29 @@ export const projectToolDefinitions = [
   },
   {
     type: 'function',
+    name: 'list_project_checks',
+    description: 'Discover checks declared by the project (package scripts, Python, Go, Rust, or Make). Returns available commands without running them. Use this before choosing a check; running commands still follows the current permission rules.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    type: 'function',
+    name: 'find_related_tests',
+    description: 'Find likely test files for a source file by matching its filename and common test naming conventions. Read-only; it reports candidates and does not claim they cover the implementation.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Project-relative source file.' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: 'function',
+    name: 'review_task_changes',
+    description: 'Review the current Git diff before finishing. Returns changed paths and a bounded diff against HEAD, without changing Git state. Untracked files are listed separately and are not included in the diff.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    type: 'function',
     name: 'run_command',
     description: 'Run a shell command in the active project. Commands use your user permissions and may access resources outside the project, so approval is required outside Full mode.',
     parameters: {
@@ -574,7 +615,7 @@ export function isPublishingCommand(command: string): boolean {
 /** A plan step that begins like this says something will be changed. */
 const CHANGE_STEP = /^\s*(?:add|update|create|fix|implement|write|change|remove|delete|refactor|edit|rename|parse|store|wire|move|replace)\b/i;
 
-const EDIT_TOOLS = new Set(['replace_in_file', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file']);
+const EDIT_TOOLS = new Set(['replace_in_file', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file', 'apply_previewed_edit']);
 
 /** A file a text reader has no business opening, and which the refusal should name as such. */
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|bmp|ico|avif|tiff?)$/i;
@@ -611,6 +652,7 @@ export class DesktopProjectToolRuntime {
   conversationId: string | undefined;
   private readonly largeWriteCounts = new Map<string, number>();
   private readonly failedEdits = new Map<string, { hash: string; oldText: string }>();
+  private readonly editPreviews = new Map<string, { path: string; hash: string; content: string; eol: 'lf' | 'crlf'; bom: boolean; diff: string }>();
 
   constructor(
     private readonly root: string,
@@ -648,9 +690,28 @@ export class DesktopProjectToolRuntime {
     return shell ? offered.map((definition) => ((definition as { name: string }).name === 'run_command' ? { ...(definition as object), description: `${(definition as { description: string }).description} ${shell}` } : definition)) : offered;
   }
 
+  /** Limit edit schemas to the files assigned to this task. Execution guards remain in place as the backstop. */
+  toolDefinitionsForScope(scope: readonly string[] = []): readonly unknown[] {
+    const definitions = this.toolDefinitions();
+    if (scope.length === 0) return definitions;
+    return definitions.map((definition) => {
+      if (!definition || typeof definition !== 'object') return definition;
+      const record = definition as { name?: string; parameters?: { properties?: Record<string, unknown> } };
+      if ((!EDIT_TOOLS.has(record.name ?? '') && record.name !== 'preview_file_edit') || !record.parameters?.properties) return definition;
+      const properties = { ...record.parameters.properties };
+      for (const key of ['path', 'from', 'to']) {
+        if (properties[key] && typeof properties[key] === 'object') {
+          const schema = properties[key] as { description?: string };
+          properties[key] = { ...schema, description: `${schema.description ?? 'Project-relative path.'} Task scope: ${scope.join(', ')}. Keep edits inside these paths; KAI enforces this scope.` };
+        }
+      }
+      return { ...record, parameters: { ...record.parameters, properties } };
+    });
+  }
+
   policy(name: string, autonomy: AutonomyMode): ProjectToolPolicy {
     // `diagnostics` runs the project's TypeScript compiler without a shell and with --noEmit, so it only reads.
-    if (name === 'view_image' || name === 'read_file' || name === 'outline_file' || name === 'search_files' || name === 'find_definition' || name === 'find_usages' || name === 'list_files' || name === 'diagnostics') return { decision: 'allow' };
+    if (name === 'view_image' || name === 'read_file' || name === 'outline_file' || name === 'search_files' || name === 'find_definition' || name === 'find_usages' || name === 'list_files' || name === 'diagnostics' || name === 'list_project_checks' || name === 'find_related_tests' || name === 'review_task_changes' || name === 'preview_file_edit') return { decision: 'allow' };
     // The plan is the model's own note about where the task has got to, and KAI reads it to decide whether a task
     // is finished — so it is allowed at every level, plan mode included. It writes `.kai/plan.json` and nothing
     // else: it cannot touch project source. Without this line it fell through to the deny below as an unknown tool,
@@ -777,6 +838,8 @@ export class DesktopProjectToolRuntime {
       if (name === 'list_files') return await this.listFiles(listFilesInputSchema.parse(rawInput));
       if (name === 'multi_edit') return await this.multiEdit(multiEditInputSchema.parse(rawInput));
       if (name === 'write_file') return await this.writeFile(writeFileInputSchema.parse(rawInput));
+      if (name === 'preview_file_edit') return await this.previewFileEdit(writePreviewInputSchema.parse(rawInput));
+      if (name === 'apply_previewed_edit') return await this.applyPreviewedEdit(applyPreviewInputSchema.parse(rawInput));
       if (name === 'move_file') return await this.moveFile(moveFileInputSchema.parse(rawInput));
       if (name === 'delete_file') return await this.deleteFile(deleteFileInputSchema.parse(rawInput));
       if (name === 'run_command') return await this.runCommand(runCommandInputSchema.parse(rawInput), signal);
@@ -786,6 +849,9 @@ export class DesktopProjectToolRuntime {
         const result = await runTypeDiagnostics(await this.projectRoot(), { path: input.path, signal });
         return { ok: result.ok, output: result };
       }
+      if (name === 'list_project_checks') return { ok: true, output: await this.listProjectChecks() };
+      if (name === 'find_related_tests') return { ok: true, output: await this.findRelatedTests(relatedTestsInputSchema.parse(rawInput)) };
+      if (name === 'review_task_changes') return { ok: true, output: await this.reviewTaskChanges() };
       if (name === 'web_search') {
         const input = webSearchToolInputSchema.parse(rawInput);
         const web = this.web;
@@ -1087,6 +1153,71 @@ export class DesktopProjectToolRuntime {
     };
   }
 
+  private async listProjectChecks(): Promise<unknown> {
+    const root = await this.projectRoot();
+    const checks: Array<{ name: string; command: string; source: string }> = [];
+    try {
+      const manifest = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8')) as { scripts?: Record<string, unknown>; packageManager?: string };
+      const requestedRunner = manifest.packageManager?.split('@')[0] || 'npm';
+      const runner = ['npm', 'pnpm', 'yarn', 'bun'].includes(requestedRunner) ? requestedRunner : 'npm';
+      for (const [name, value] of Object.entries(manifest.scripts ?? {})) {
+        if (typeof value !== 'string' || !/^(?:test|check|typecheck|lint|build|format)(?::|$)/i.test(name) || !/^[a-z0-9:_-]+$/i.test(name)) continue;
+        checks.push({ name, command: runner === 'npm' ? `npm run ${name}` : `${runner} ${name}`, source: 'package.json' });
+      }
+    } catch { /* no usable package manifest */ }
+    const ecosystems: Array<[string, string, string]> = [
+      ['Cargo.toml', 'Rust tests', 'cargo test'], ['go.mod', 'Go tests', 'go test ./...'],
+      ['pyproject.toml', 'Python tests', 'python -m pytest'], ['pytest.ini', 'Python tests', 'python -m pytest'],
+      ['Makefile', 'Make targets', 'make'],
+    ];
+    for (const [file, name, command] of ecosystems) {
+      if (await fs.access(path.join(root, file)).then(() => true, () => false) && !checks.some((item) => item.source === file)) {
+        checks.push({ name, command, source: file });
+      }
+    }
+    return { checks, note: 'Commands are discovered from project files and were not run. Use run_command only when the current access mode permits it.' };
+  }
+
+  private async findRelatedTests(input: z.infer<typeof relatedTestsInputSchema>): Promise<unknown> {
+    const root = await this.projectRoot();
+    const source = normalizeRelative(input.path);
+    await this.resolveInsideProject(input.path, true);
+    const basename = path.posix.basename(source).replace(/\.[^.]+$/, '').toLowerCase();
+    const candidates = await this.collectTextFiles(root, MAX_SEARCH_FILES);
+    const tests = candidates.files.map((file) => normalizeRelative(path.relative(root, file)))
+      .filter((file) => isTestFilePath(file))
+      .map((file) => ({ path: file, score: relatedTestScore(file, basename) }))
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
+      .slice(0, 30);
+    return { source, candidates: tests, note: tests.length ? 'These are filename-based candidates only; inspect them to confirm they test this source.' : 'No test file matched this source filename.' };
+  }
+
+  private async reviewTaskChanges(): Promise<unknown> {
+    const root = await this.projectRoot();
+    try {
+      const [status, diff] = await Promise.all([
+        execFileAsync('git', ['status', '--porcelain=v1', '--untracked-files=all'], { cwd: root, windowsHide: true, timeout: 15_000, maxBuffer: 2 * 1024 * 1024 }),
+        execFileAsync('git', ['diff', '--no-ext-diff', '--unified=3', 'HEAD', '--'], { cwd: root, windowsHide: true, timeout: 30_000, maxBuffer: 2 * 1024 * 1024 }),
+      ]);
+      const changed = status.stdout.split(/\r?\n/).filter(Boolean).map((line) => ({
+        state: line.slice(0, 2).trim() || '??', path: line.slice(3), untracked: line.startsWith('??'),
+      }));
+      const text = diff.stdout;
+      return {
+        isRepository: true,
+        changed,
+        diff: text.slice(0, MAX_REVIEW_DIFF_CHARS),
+        truncated: text.length > MAX_REVIEW_DIFF_CHARS,
+        note: 'Read-only review. Untracked files are listed but their contents are not in the Git diff; inspect them with read_file if needed.',
+      };
+    } catch (error) {
+      const value = error as { code?: string; stderr?: string; message?: string };
+      if (String(value.code) === '128') return { isRepository: false, changed: [], diff: '', note: 'This project is not a Git repository.' };
+      throw new Error(`Could not review Git changes: ${(value.stderr || value.message || 'git diff failed').toString().trim()}`);
+    }
+  }
+
   private async multiEdit(input: z.infer<typeof multiEditInputSchema>): Promise<ProjectToolExecution> {
     const target = await this.resolveInsideProject(input.path, true);
     const stat = await fs.stat(target);
@@ -1161,6 +1292,41 @@ export class DesktopProjectToolRuntime {
         summary: `${existed ? 'Rewrote' : 'Created'} ${input.path}.`,
         diff: unifiedDiff(normalizeRelative(input.path), before, input.content),
       },
+    };
+  }
+
+  private async previewFileEdit(input: z.infer<typeof writePreviewInputSchema>): Promise<ProjectToolExecution> {
+    const target = await this.resolveInsideProject(input.path, true);
+    const stat = await fs.stat(target);
+    if (!stat.isFile()) throw new Error(`${input.path} is not a file.`);
+    if (stat.size > MAX_EDIT_FILE_BYTES) throw new Error(`${input.path} is too large to edit safely.`);
+    const opened = await readProjectFile(await this.projectRoot(), input.path);
+    const content = withPlainNewlines(input.content);
+    if (content === withPlainNewlines(opened.content)) throw new Error(SAME_TEXT);
+    const previewId = randomUUID();
+    const diff = unifiedDiff(normalizeRelative(input.path), withPlainNewlines(opened.content), content);
+    this.editPreviews.set(previewId, { path: normalizeRelative(input.path), hash: opened.hash, content, eol: opened.eol, bom: opened.bom, diff });
+    while (this.editPreviews.size > 20) this.editPreviews.delete(this.editPreviews.keys().next().value!);
+    return { ok: true, output: { preview_id: previewId, path: normalizeRelative(input.path), diff, note: 'No file was written. Review this diff before applying.' } };
+  }
+
+  private async applyPreviewedEdit(input: z.infer<typeof applyPreviewInputSchema>): Promise<ProjectToolExecution> {
+    const preview = this.editPreviews.get(input.preview_id);
+    if (!preview || preview.path !== normalizeRelative(input.path)) throw new Error('That preview is missing, expired, or belongs to a different file. Create a new preview.');
+    const root = await this.projectRoot();
+    await this.resolveInsideProject(input.path, true);
+    const opened = await readProjectFile(root, input.path);
+    if (opened.hash !== preview.hash) {
+      this.editPreviews.delete(input.preview_id);
+      throw new FileConflictError(`${input.path} changed after its preview was created. Read it again and make a new preview.`);
+    }
+    await writeProjectFile(root, input.path, preview.content, { expectedHash: preview.hash, eol: preview.eol, bom: preview.bom });
+    this.editPreviews.delete(input.preview_id);
+    const syntaxNotice = this.outputLimit ? await parseNotice(opened.content, preview.content, input.path) : undefined;
+    return {
+      ok: true,
+      output: { path: normalizeRelative(input.path), applied: true, ...(syntaxNotice ? { kaiNotice: syntaxNotice } : {}) },
+      changedFile: { path: normalizeRelative(input.path), action: 'edited', summary: `Applied reviewed preview to ${input.path}.`, diff: preview.diff },
     };
   }
 
@@ -1597,6 +1763,18 @@ function countOccurrences(content: string, needle: string): number {
     count += 1;
     index = found + needle.length;
   }
+}
+
+function isTestFilePath(file: string): boolean {
+  return /(?:^|[/\\])(?:__tests__|tests?|specs?)(?:[/\\]|$)|[._-](?:test|spec)\.[cm]?[jt]sx?$|(?:^|[/\\])test_[^/\\]+\.py$|_test\.(?:py|go|rb)$/i.test(file);
+}
+
+function relatedTestScore(file: string, basename: string): number {
+  const candidate = path.posix.basename(file).toLowerCase().replace(/\.[^.]+$/, '').replace(/[._-](?:test|spec)$/, '');
+  if (candidate === basename) return 10;
+  if (candidate.includes(basename) || basename.includes(candidate)) return 5;
+  const stem = basename.replace(/\.(?:test|spec)$/, '');
+  return stem && candidate.includes(stem) ? 3 : 0;
 }
 
 function normalizeRelative(filePath: string): string {

@@ -9725,6 +9725,19 @@ button.tool-call-head:hover strong { color: var(--mint); }
   font-size: 11px;
 }
 
+.brain-learning-report {
+  max-height: 280px;
+  overflow: auto;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  color: var(--text-muted);
+  background: var(--bg-input);
+  font: 11px/1.55 var(--font-mono, monospace);
+  white-space: pre-wrap;
+}
+
 .brain-handbook-options {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
