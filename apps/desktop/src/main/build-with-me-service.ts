@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import {
   buildChoice,
   buildSessionSchema,
+  runsOnOwnHardware,
   type AgentRunRequest,
   type AgentRunResult,
   type AppSettings,
@@ -37,6 +38,7 @@ export interface BuildWithMePorts {
   createConversation(projectId: string, title: string): Promise<string>;
   /** Runs the Planner: read-only, and never waiting for an approval. */
   ask(request: AgentRunRequest, ownerWindowId: number): Promise<Pick<AgentRunResult, 'status' | 'output' | 'error'>>;
+  probeToolCalling?(connection: NonNullable<RoleTarget['api']>): Promise<void>;
   cancel(conversationId: string): void;
   /** Gives or takes back full access for a task that is already running. */
   setFullAccess?(conversationId: string, full: boolean): void;
@@ -131,6 +133,7 @@ export class DesktopBuildWithMe {
     const missing = input.tasks.find((task) => !task.check.trim());
     if (missing) throw new Error(`“${missing.title}” needs a check command before the build can start.`);
     const roles = await this.roles(input.mode, input.cloud);
+    await this.checkLocalToolCalling(roles.worker);
     const brief = briefMarkdown(session.brief).slice(0, 6_000);
     const queue: TaskQueue = {
       schemaVersion: 1,
@@ -258,6 +261,7 @@ export class DesktopBuildWithMe {
     this.planning.set(session.projectId, claim);
     let started: BuildSession;
     try {
+      await this.checkLocalToolCalling(roles.planner);
       const conversationId = await this.ports.createConversation(session.projectId, `Plan: ${session.brief?.title ?? session.messages.at(-1)?.text ?? 'Build with me'}`.slice(0, 64));
       this.planning.set(session.projectId, conversationId);
       started = await this.write({ ...session, planning: conversationId });
@@ -280,7 +284,8 @@ export class DesktopBuildWithMe {
     let patch: Partial<BuildSession>;
     try {
       const known = await this.notes(session.projectId);
-      const prompt = plannerPrompt(session, stage, known);
+      const plannerIsLocal = roles.planner.api ? runsOnOwnHardware(roles.planner, await this.ports.settings()) : false;
+      const prompt = plannerPrompt(session, stage, known, plannerIsLocal);
       const first = await ask(prompt);
       let reply: PlannerReply;
       try {
@@ -414,6 +419,16 @@ export class DesktopBuildWithMe {
     const choice = buildChoice(mode, { settings: await this.ports.settings(), cloud });
     if ('unavailable' in choice) throw new Error(choice.unavailable);
     return choice.roles;
+  }
+
+  private async checkLocalToolCalling(target: RoleTarget): Promise<void> {
+    if (!this.ports.probeToolCalling || !target.api) return;
+    const settings = await this.ports.settings();
+    if (!runsOnOwnHardware(target, settings)) return;
+    try { await this.ports.probeToolCalling(target.api); }
+    catch (error) {
+      throw new Error(`The selected local model could not pass the tool-call readiness check: ${error instanceof Error ? error.message : String(error)}. Run Settings → Providers → Probe, or choose a model that supports tool calls.`);
+    }
   }
 
   private fresh(projectId: string): BuildSession {

@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { ARCHITECT_STUCK_SENTINEL, DEFAULT_AWAY_POLICY, classifyWork, crewConfigSchema, crewRunSchema, isOwnNetworkApi, modelHostOf, phaseReportMarkdown, taskScopeSchema } from '@kai/contracts';
-import type { AgentRunRequest, AgentRunResult, AppSettings, ConversationOrigin, CrewAwayPolicy, CrewRevertPreview, CrewConfig, CrewDesign, CrewRole, CrewRun, CrewTask, CrewTaskDiff, TaskScope } from '@kai/contracts';
+import type { AgentRunRequest, AgentRunResult, ApiConnection, AppSettings, ConversationOrigin, CrewAwayPolicy, CrewRevertPreview, CrewConfig, CrewDesign, CrewRole, CrewRun, CrewTask, CrewTaskDiff, TaskScope } from '@kai/contracts';
 import type { DirectApiApprovalRequest } from './direct-provider-runtime';
 import {
   acceptPhase, addNotes, clearNotes, phaseToPauseAfter, setPauseAfter, openTasks, reopenOpenTasks, addChat, addCheckFix, addSpend, addReplyCutoffs, addTasks, continueToNextPhase, decideApproval, isBareContinue, mergeChat, phaseFromFollowUp, requestApprovals, resetForRevert, ruleBlock, isUsageLimit, setTaskCheckpoint, tasksToRebuild, teachBlockers, answerAsk, enforceLimits, failBuild, failBuildSmart, helperChoiceFor, isFinished, parseReview, pickTasks, reviewTask,
   clearSettledAsk, escalatedRole, noteBuild, noteEscalation, shouldEscalate, reassignReadOnlyTasks, resolveStuck, roleAccess, settle, startFollowUp, stuckTask, startTask, uniqueTaskIds, submitTask, subAgentsFor, taskBrief, unfinishedReason, guideCrewRun, offerOptions, awayEligible, applyAwayPick, applyTriage, repeatsFailure, setAway, parkAsk, parkableAsk, queueAsks, askTaskSpend, isConnectionDrop, recordAwayDecision, isModelCrash, personContextLines, projectConventions,
 } from './crew-engine';
-import { askPrompt, awayPrompt, parseAwayChoice, coveragePrompt, parseCoverage, parsePlanFull, parseStuckDecision, planPrompt, retryPrompt, reviewPrompt, reviewRolePrompt, splitLocalTasksPrompt, stuckPrompt, type PlannedTask } from './crew-prompts';
+import { askPrompt, awayPrompt, parseAwayChoice, coveragePrompt, parseCoverage, parsePlanFull, parseStuckDecision, planPrompt, repairLocalTaskSplitPrompt, retryPrompt, reviewPrompt, reviewRolePrompt, splitLocalTasksPrompt, stuckPrompt, type PlannedTask } from './crew-prompts';
 import { excerptSection, pathsMentioned, type Excerpt } from './crew-excerpts';
 import type { ParallelSession } from './parallel-session';
 import { implementerIsStuck, repeatsItself, stuckReason } from './architect-loop';
@@ -15,6 +15,7 @@ import { decideItsOwnApproval, decideRunHealthQuestion, parseApprovalArguments }
 
 export interface CrewRunnerPorts {
   settings?(): Promise<AppSettings>;
+  probeToolCalling?(connection?: ApiConnection): Promise<void>;
   /** Opens a conversation for the crew's agents. `origin` marks it as the crew's, so the Workspace keeps it out of its tabs. */
   createConversation(projectId: string, title: string, origin?: ConversationOrigin): Promise<{ id: string }>;
   runAgent(request: AgentRunRequest, ownerWindowId: number, options?: { cwd?: string; unattended?: boolean; crewApproval?: (approval: DirectApiApprovalRequest) => Promise<boolean | 'ask' | null | { approved: false; reason: string }>; crewApprovalResult?: (approval: DirectApiApprovalRequest, approved: boolean) => Promise<void>; crewChoice?: (approval: DirectApiApprovalRequest) => Promise<string | null | 'ask'> }): Promise<AgentRunResult>;
@@ -158,9 +159,7 @@ export function applyLoopTaskSplit(tasks: readonly CrewTask[], sourceId: string,
   // This request contains one source card, so every parsed task belongs to it. `parsePlan` caps slugs at 40 chars,
   // which also lets older saved cards with the full 60-character id be split safely.
   const replacements = [...drafts];
-  if (!source || replacements.length < 2 || replacements.some((draft) =>
-    !draft.description.trim().startsWith('Change only:') || draft.acceptance.length < 1 || draft.acceptance.length > 3 || draft.role !== source.role || pathsMentioned(draft.description).length > 2
-  ) || tasks.length - 1 + replacements.length > 300 || tasks.some((task) => task.id !== sourceId && task.dependsOn.includes(sourceId) && task.dependsOn.length - 1 + replacements.length > 30)) return null;
+  if (!source || loopTaskSplitIssues(source, replacements).length > 0 || tasks.length - 1 + replacements.length > 300 || tasks.some((task) => task.id !== sourceId && task.dependsOn.includes(sourceId) && task.dependsOn.length - 1 + replacements.length > 30)) return null;
   const unique = uniqueTaskIds(tasks.filter((task) => task.id !== sourceId), replacements);
   const ids = unique.map((task) => task.id);
   if (new Set(ids).size !== ids.length) return null;
@@ -177,6 +176,26 @@ export function applyLoopTaskSplit(tasks: readonly CrewTask[], sourceId: string,
   return tasks.flatMap((task) => task.id === sourceId
     ? next
     : [{ ...task, dependsOn: remap(task.dependsOn) }]);
+}
+
+/** Deterministic checks make the Lead repair a vague or duplicated split before the crew accepts it. */
+export function loopTaskSplitIssues(source: Pick<CrewTask, 'role' | 'title' | 'description' | 'acceptance'>, drafts: readonly PlannedTask[]): string[] {
+  const issues: string[] = [];
+  if (drafts.length < 2) issues.push('Return at least two replacement cards.');
+  if (drafts.length > 6) issues.push('Return no more than six replacement cards.');
+  if (drafts.some((draft) => draft.role !== source.role)) issues.push('Every replacement must keep the source role.');
+  if (drafts.some((draft) => !draft.description.trim().startsWith('Change only:'))) issues.push('Every description must start with “Change only:” and name the files it may change.');
+  if (drafts.some((draft) => draft.acceptance.length < 1 || draft.acceptance.length > 3)) issues.push('Each replacement needs one to three checkable acceptance criteria.');
+  if (drafts.some((draft) => pathsMentioned(draft.description).length > 2)) issues.push('Each replacement must name at most two changed files.');
+  if (drafts.some((draft) => draft.description.length > 900)) issues.push('Shorten each replacement to one focused action with a concise description.');
+  const titles = drafts.map((draft) => draft.title.trim().toLowerCase());
+  if (new Set(titles).size !== titles.length) issues.push('Replacement titles must describe distinct steps, not duplicate the same card.');
+  const bodies = drafts.map((draft) => `${draft.description.trim().toLowerCase()}|${draft.acceptance.map((item) => item.trim().toLowerCase()).join('|')}`);
+  if (new Set(bodies).size !== bodies.length) issues.push('Replacement descriptions and acceptance criteria must be distinct, without repeating the same work.');
+  if (drafts.some((draft) => draft.title.trim().toLowerCase() === source.title.trim().toLowerCase() && draft.description.trim() === source.description.trim())) {
+    issues.push('Do not return the unchanged oversized source card as a replacement.');
+  }
+  return issues;
 }
 
 interface ActiveRun {
@@ -241,6 +260,15 @@ export class DesktopCrewRunner {
 
   async start(input: CrewStartInput, ownerWindowId: number): Promise<CrewRun> {
     const settings = await this.ports.settings?.();
+    if (this.ports.probeToolCalling) {
+      const toolRoles = input.config.roles.filter((role) => role.execution === 'api' && role.api && (role.kind === 'lead' || roleAccess(role) === 'edit') && isLocalCrewRole(role, settings));
+      for (const role of toolRoles) {
+        try { await this.ports.probeToolCalling(role.api); }
+        catch (error) {
+          throw new Error(`${role.label} could not pass the local tool-call readiness check: ${error instanceof Error ? error.message : String(error)}. Run Settings → Providers → Probe, or choose a model that supports tool calls.`);
+        }
+      }
+    }
     const at = this.now().toISOString();
     const runId = `crew_${randomUUID()}`;
     const conversation = await this.ports.createConversation(input.projectId, `Crew: ${input.goal.slice(0, 50)}`, { kind: 'crew', runId });
@@ -1192,6 +1220,22 @@ export class DesktopCrewRunner {
   private async recordFailure(active: ActiveRun, base: CrewRun, taskId: string, error: string, askLeadNow = false): Promise<void> {
     const previousNote = base.tasks.find((item) => item.id === taskId)?.note ?? '';
     const next = failBuildSmart(base, taskId, error, this.now().toISOString());
+    const splitFailed = Boolean(base.tasks.find((item) => item.id === taskId)?.splitAfterLoop && error.includes("The Lead's split was unusable"));
+    if (splitFailed) {
+      const at = this.now().toISOString();
+      const task = next.tasks.find((item) => item.id === taskId);
+      if (task) {
+        const message = `“${task.title}” kept getting cut off, and the Lead could not split it into usable smaller cards. It is paused for you: split it into smaller cards in the plan, or give the builder narrower instructions before continuing.`;
+        const waiting = queueAsks(next, {
+          ...next,
+          status: 'needsYou',
+          tasks: next.tasks.map((item) => item.id === taskId ? { ...item, status: 'needsYou' } : item),
+          ask: { reason: 'noProgress', message: message.slice(0, 1_400), taskId },
+        });
+        await this.commit(active, this.info(waiting, message));
+      }
+      return;
+    }
     await this.commit(active, next);
     if (next.knownBlockers.length > base.knownBlockers.length) {
       const block = ruleBlock(error);
@@ -1235,17 +1279,35 @@ export class DesktopCrewRunner {
       id: source.id, title: source.title, role: source.role, description: source.description,
       acceptance: source.acceptance, dependsOn: source.dependsOn, designRef: source.designRef, phase: source.phase,
     };
-    const answer = await this.askJson(active, lead, splitLocalTasksPrompt(active.run, [original], evidence), 'plan', parsePlanFull, taskId);
+    const prompt = splitLocalTasksPrompt(active.run, [original], evidence);
+    const answer = await this.askJson(active, lead, prompt, 'plan', parsePlanFull, taskId);
     if (active.cancelled || active.run.status !== 'running') return;
     const at = this.now().toISOString();
     let paid = addSpend(active.run, taskId, answer.costUsd, at);
     paid = enforceLimits(paid, this.now());
     if (paid.status !== 'running' || paid.ask) { await this.commit(active, paid); return; }
-    const replacements = answer.value?.tasks;
-    const nextTasks = replacements ? applyLoopTaskSplit(paid.tasks, taskId, replacements, at) : null;
+    let replacements = answer.value?.tasks;
+    let nextTasks = replacements ? applyLoopTaskSplit(paid.tasks, taskId, replacements, at) : null;
+    if (!nextTasks) {
+      const issues = replacements ? loopTaskSplitIssues(source, replacements) : ['Return a readable JSON task list with at least two smaller replacement cards.'];
+      const repair = await this.call(active, lead, repairLocalTaskSplitPrompt(prompt, answer.raw, issues), {
+        fresh: false, label: 'Refine the task split', escalate: true, taskId,
+      });
+      if (active.cancelled || active.run.status !== 'running') return;
+      paid = addSpend(paid, taskId, repair.costUsd ?? 0, this.now().toISOString());
+      paid = enforceLimits(paid, this.now());
+      if (paid.status !== 'running' || paid.ask) { await this.commit(active, paid); return; }
+      let corrected: ReturnType<typeof parsePlanFull> = null;
+      if (repair.status === 'completed') {
+        try { corrected = parsePlanFull(repair.output); } catch { corrected = null; }
+      }
+      replacements = corrected?.tasks;
+      nextTasks = replacements ? applyLoopTaskSplit(paid.tasks, taskId, replacements, this.now().toISOString()) : null;
+    }
     if (!nextTasks) {
       const retained = { ...paid, tasks: paid.tasks.map((item) => item.id === taskId ? { ...item, splitAfterLoop: true } : item) };
-      await this.recordFailure(active, retained, taskId, `${turnReason} The Lead's split was unusable or did not make at least two smaller cards; the original card remains and follows the normal failure path.`);
+      const reason = replacements ? loopTaskSplitIssues(source, replacements).join(' ') || 'The replacement cards could not be applied safely.' : 'The Lead could not return a usable structured task list.';
+      await this.recordFailure(active, retained, taskId, `${turnReason} The Lead could not make a usable split after a focused repair attempt: ${reason} The original card remains and follows the normal failure path.`);
       return;
     }
     const replacementCount = replacements!.length;

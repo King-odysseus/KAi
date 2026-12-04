@@ -1112,6 +1112,7 @@ async function startApplication(): Promise<void> {
   const crewNotified = new Map<string, string>();
   crewRunner = new DesktopCrewRunner({
     settings: () => settings.load(),
+    probeToolCalling: (connection) => directApi.checkToolCalling(connection),
     design: {
       status: crewDesignStatus,
       ensureRunning: () => ipcContext!.studio.openPencilEnsure(),
@@ -1915,6 +1916,7 @@ async function startApplication(): Promise<void> {
   ipcContext.taskQueue = taskQueue;
   ipcContext.buildWithMe = new DesktopBuildWithMe(path.join(paths.root, 'build-with-me'), {
     settings: () => settings.load(),
+    probeToolCalling: (connection) => directApi.checkToolCalling(connection),
     projectRoot: projectFolder,
     createConversation: createHiddenConversation,
     ask: askReadOnly,

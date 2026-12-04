@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { buildChoice, BUILD_MODES, type AppSettings, type BuildBrief, type BuildMode, type BuildPace, type BuildQuestion, type BuildTask, type RoleTarget, type TaskQueue } from '@kai/contracts';
 import { Textarea } from 'flowbite-react';
-import { CircleAlert, Eye, Trash2 } from 'lucide-react';
+import { CircleAlert, Eye, Plus, Trash2 } from 'lucide-react';
 import { answersText, briefOfDraft, cloudKey, draftOfBrief, limitCannotCount, type BriefDraft, type CloudChoice } from './build-with-me';
 import { Select } from './ui/Select';
 import { UiButton } from './UiButton';
@@ -101,8 +101,10 @@ export function TasksCard({ tasks, pace, busy, blocked, onChange, onPace, onAppr
         <label className="bwm-field">What to change<Textarea rows={4} value={task.instructions} onChange={(event) => update(index, { instructions: event.target.value })} /></label>
         <label className="bwm-field">Files it may change, one per line<Textarea rows={2} value={task.files.join('\n')} onChange={(event) => update(index, { files: event.target.value.split('\n') })} /></label>
         <label className="bwm-field">Check command<UiTextInput value={task.check} onChange={(event) => update(index, { check: event.target.value, weakCheck: undefined })} /></label>
+        {tasks.length < 12 && <UiButton type="button" className="link-button" disabled={busy} onClick={() => onChange([...tasks.slice(0, index + 1), { title: '', instructions: '', files: [], check: '' }, ...tasks.slice(index + 1)])}><Plus size={13} /> Add a split step after this</UiButton>}
         <UiButton type="button" className="link-button" disabled={tasks.length === 1} onClick={() => onChange(tasks.filter((_, at) => at !== index))}><Trash2 size={13} /> Remove task</UiButton>
       </details>)}
+      <small>For a task that feels too big, add a step after it and divide the work between both tasks. Each step needs its own files and check before it can start.</small>
     </section>
     <div className="bwm-columns">
       {children}

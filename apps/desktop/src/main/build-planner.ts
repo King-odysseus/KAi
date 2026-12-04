@@ -25,7 +25,7 @@ const TASKS_SHAPE = `{
   "notes": ["a lasting fact about this project worth knowing next time, such as where things are or how it is tested"]
 }`;
 
-export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>, stage: PlannerStage, known: readonly string[] = []): string {
+export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>, stage: PlannerStage, known: readonly string[] = [], localModel = false): string {
   const history: string[] = [];
   let used = 0;
   // The newest messages matter most, so they are kept when there is not room for all of them.
@@ -46,6 +46,8 @@ export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>,
     : [
       'Your job now: split the agreed brief into the fewest small tasks that build it, in order, at most twelve.',
       'Each task is one small change a smaller model can finish without guessing: say exactly what to change and why, and name at most three files it may change. Split broad tasks into smaller steps.',
+      ...(localModel ? ['This plan will be made by a local model: make the boundaries especially simple. Prefer one behavior and one or two files per task, keep each instruction to one short paragraph, and use ordered dependencies only when a later task needs an earlier change. Do not merge investigation, implementation, and cleanup into one task.'] : []),
+      'Before returning the list, check every task against these limits: one outcome, at most three files, a targeted real check, and no unrelated follow-up hidden in its instructions. If any task breaks a limit, split it before answering.',
       'Each task has one check: a command this project really has, which fails before the task and passes after it. Read the project to find it. Never invent a command.',
       'A task that only runs a whole test suite or a build, to confirm earlier tasks, sets "onlyCheck" to true: KAI runs it itself and calls a model only if it fails. Every other task sets it to false.',
       'A check that already passes proves nothing. When no existing test would fail, make writing that test part of the task, name the test file in "files", and make the check run it. A test file that passes today still passes if the task adds nothing to it, so give such a task a new test file of its own.',
@@ -70,7 +72,7 @@ export function plannerPrompt(session: Pick<BuildSession, 'messages' | 'brief'>,
 export function reviseTasksPrompt(previous: string, concerns: readonly TaskListConcern[]): string {
   return [
     'You are revising a Build with me task list. Do not read the project or add scope.',
-    'Return the whole corrected task list in the same JSON shape. Change only what these concerns require; splitting big tasks into several small tasks where needed. Keep the agreed work and order.',
+    'Return the whole corrected task list in the same JSON shape. Change only what these concerns require; split broad tasks into the smallest independently checkable steps that still cover the agreed work. Keep the agreed work and order, avoid duplicate work, and keep each instruction to one focused paragraph under 1,200 characters.',
     `Shape:\n${TASKS_SHAPE}`,
     `Concerns:\n${concerns.map(({ title, reason }) => `- “${title}”: ${reason}`).join('\n')}`,
     `Last reply:\n${previous.slice(0, 8_000)}`,

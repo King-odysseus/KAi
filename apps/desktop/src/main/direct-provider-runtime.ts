@@ -72,6 +72,7 @@ import { describeOutcome, runWritingHelpers, type WritingBatchResult, type Writi
 import { CloudSupervisionObserver, safeSupervisionExcerpt, type RuntimeSupervisionCall, type SupervisionLookReport } from './cloud-supervision';
 import { buildCommandRisk } from './build-safety';
 import { ARCHITECT_STUCK_SENTINEL } from '@kai/contracts';
+import { probeToolCalling } from './model-probe';
 
 /** KAI's terminal tools, by the names an MCP tool is given here. */
 const TERMINAL_TOOL = /^mcp_kai[-_]terminal_/;
@@ -786,6 +787,7 @@ export class DesktopDirectProviderRuntime {
   /** Runs (by their abort signal) whose model could not read an image the vision model then read: later ones go there first. */
   private readonly blindRuns = new WeakSet<AbortSignal>();
   private pacer: RequestPacer | undefined;
+  private readonly toolProbeCache = new Map<string, number>();
 
   constructor(
     private readonly settings: DirectApiSettingsPort,
@@ -857,6 +859,31 @@ export class DesktopDirectProviderRuntime {
   /** Autopilot turns pacing on for the length of a job and off again after. */
   setPacer(pacer: RequestPacer | undefined): void {
     this.pacer = pacer;
+  }
+
+  /** Validates the actual local model's tool-call support before a multi-step Crew/Build run begins. */
+  async checkToolCalling(connection?: ApiConnection): Promise<void> {
+    const settings = await this.settings.load();
+    const capability = await this.capability(connection);
+    if (!capability.available) throw new Error(capability.unavailableReason || 'The selected model is unavailable.');
+    const host = modelHostOf({ provider: capability.provider, baseUrl: capability.baseUrl }, settings);
+    if (host === 'cloud') return;
+    const apiKey = await this.credentials.get(capability.credentialId).catch(() => undefined);
+    const request = { conversationId: `probe_${randomUUID()}`, prompt: '', agent: 'codex', route: 'direct', autonomy: 'plan' } as AgentRunRequest;
+    const routed = await this.routeModel(request, capability, apiKey ?? LOCAL_PROVIDER_PLACEHOLDER_KEY);
+    const probeHost = routed.capability.host ?? host;
+    const key = `${routed.capability.provider}|${routed.capability.baseUrl}|${routed.capability.model}|${probeHost}`;
+    const passedAt = this.toolProbeCache.get(key);
+    if (passedAt && Date.now() - passedAt < 15 * 60_000) return;
+    await probeToolCalling({
+      provider: routed.capability.provider,
+      baseUrl: routed.capability.baseUrl,
+      model: routed.capability.model,
+      host: probeHost,
+      ...(apiKey ? { apiKey } : {}),
+      ...(routed.capability.statusRoot ? { statusRoot: routed.capability.statusRoot } : {}),
+    }, modelFetch);
+    this.toolProbeCache.set(key, Date.now());
   }
 
   /**
@@ -1330,6 +1357,18 @@ export class DesktopDirectProviderRuntime {
     }
 
     const protocol = directProviderPreset(capability.provider).protocol;
+    onEvent?.(noticeEvent(request, toolAccessNotice(request.autonomy)));
+    const workloadSettings = await this.settings.load();
+    const runHost = modelHostOf({ provider: capability.provider, baseUrl: capability.baseUrl }, workloadSettings);
+    if (runHost !== 'cloud') {
+      const compactOff = workloadSettings.usageBudget.compactAtTokens <= 0;
+      const knownWindow = modelContextFor(workloadSettings, capability.model);
+      if (compactOff || (knownWindow !== undefined && knownWindow > 65_536)) {
+        onEvent?.(noticeEvent(request, compactOff
+          ? 'Local model workload: history compaction is off. Long Crew or Build runs can become slow or repeat instructions; set Settings → Usage → compact at to a token limit (the default is 20,000 for local models).'
+          : `Local model workload: this model has a ${knownWindow?.toLocaleString() ?? 'large'} token context. Smaller, single-purpose cards and sequential work will usually keep long runs responsive.`));
+      }
+    }
     // DeepSeek's chat endpoint refuses more than a few tool rounds per request, which forces runs to be cut into blocks.
     // Its Anthropic-style endpoint has no such cap, so the official API is tried that way first.
     const anthropicBase = protocol === 'chat-completions' && request.route !== 'proxy' ? deepSeekAnthropicBaseUrl(capability) : undefined;
@@ -3214,7 +3253,29 @@ function stringifyResult(value: unknown): string {
 
 function providerToolsFor(request: AgentRunRequest, definitions: readonly unknown[]): readonly unknown[] {
   if ((request as AgentRunRequest & { supervisorOnly?: boolean }).supervisorOnly) return [];
-  return toolsForLead(request, definitions);
+  const allowedByMode = request.autonomy === 'plan'
+    ? definitions.filter((definition) => {
+      const name = providerToolName(definition);
+      return !name || (!MUTATING_PROJECT_TOOLS.has(name) && name !== 'run_command');
+    })
+    : definitions;
+  return toolsForLead(request, allowedByMode);
+}
+
+const MUTATING_PROJECT_TOOLS = new Set(['replace_in_file', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file']);
+
+function providerToolName(definition: unknown): string | undefined {
+  if (!definition || typeof definition !== 'object') return undefined;
+  const value = definition as { name?: unknown; function?: { name?: unknown } };
+  return typeof value.name === 'string' ? value.name : typeof value.function?.name === 'string' ? value.function.name : undefined;
+}
+
+function toolAccessNotice(autonomy: AutonomyMode): string {
+  if (autonomy === 'plan') return 'Tool access for this run: read and search project files, diagnostics, planning, and enabled web tools. File changes and shell commands are unavailable.';
+  if (autonomy === 'autoEdit') return 'Tool access for this run: read and edit project files. Shell commands require approval; deleting files also requires approval.';
+  if (autonomy === 'ask') return 'Tool access for this run: read project files; file changes, shell commands, and deleting files require approval.';
+  if (autonomy === 'custom') return 'Tool access for this run follows the custom permissions and project rules shown by each approval.';
+  return 'Tool access for this run: read and edit project files and run project commands. Destructive or publishing actions remain restricted by project safety rules.';
 }
 
 /**

@@ -86,15 +86,26 @@ export function planPrompt(goal: string, config: CrewConfig, conventions: string
 
 export function splitLocalTasksPrompt(run: CrewRun, tasks: readonly PlannedTask[], evidence: Readonly<Record<string, string>> = {}): string {
   return [
-    'You are the Lead. Split only the oversized local-builder cards below into small independent cards. Do not change project files. Reply with one JSON object: {"tasks":[...]}.',
+    'You are the Lead. The local builder was cut off repeatedly on the card below. Replace that card with 2 to 6 genuinely smaller, finishable cards. Do not change project files. Reply with one JSON object and nothing else.',
     `Project goal: ${run.goal}`,
     ...personContextLines(run),
-    'The person’s decisions and guidance above are binding. Finish only unfinished work; do not repeat work already present in the project.',
-    'Each card changes one behavior in preferably one file and at most two files including a test, about 100 to 150 new lines, with 1 to 3 acceptance checks. Never combine install + configure, schema + logic, logic + UI, or UI + wiring. Each description starts "Change only: ...", names what to read, and says exactly what to produce.',
-    'Keep tasks unrelated to these cards out of your reply. Preserve the purpose and dependencies, and make the new cards independently checkable. For each source card with id "source-id", name its replacements "source-id-part-1", "source-id-part-2", and so on, in order. Every replacement must depend on all dependencies of its source card.',
-    'For each source card, use its existing file list and current project status below to target only unfinished work. A file marked changed already contains work from the failed card; inspect it and complete or extend that work rather than repeating it.',
+    'The person’s decisions and guidance above are binding. Keep the source card’s goal and acceptance criteria, but partition them across the replacements so all unfinished work is still covered. Do not invent scope or repeat work already present in the project.',
+    'First use the file evidence below: a changed file may contain partial work from the cut-off attempt, so inspect and finish or extend it instead of restarting it. Ignore work already complete.',
+    'Make each replacement one concrete action with one observable result, preferably one file and at most two files including a test, and 1 to 3 acceptance criteria. Keep each description short and self-contained. Never combine install + configure, schema + logic, logic + UI, or UI + wiring. If steps need an order, make later cards depend on the immediately required earlier card; otherwise leave them independent.',
+    'Every replacement keeps the source role, phase and designRef, and inherits every dependency of its source. Use ids "source-id-part-1", "source-id-part-2", in execution order. Do not return the original card or unrelated cards.',
+    'Required shape: {"tasks":[{"id":"source-id-part-1","title":"...","role":"same role as source","description":"Change only: path/to/file; read ... and change ...","acceptance":["..."],"dependsOn":[],"designRef":null,"phase":null}]}. Return at least two tasks and no more than six.',
     JSON.stringify({ tasks, files: evidence }),
   ].join('\n');
+}
+
+export function repairLocalTaskSplitPrompt(originalPrompt: string, previousReply: string, issues: readonly string[]): string {
+  return [
+    originalPrompt,
+    'Your previous split did not pass these checks:',
+    ...issues.map((issue) => `- ${issue}`),
+    'Correct the split, preserving all unfinished work without duplication. Return the complete replacement task list in the required JSON shape only.',
+    `Previous reply:\n${previousReply.slice(-5_000)}`,
+  ].join('\n\n');
 }
 
 /** Anything that shows on screen is checked by looking at it, not by asking the person. */

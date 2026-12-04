@@ -16,6 +16,32 @@ export type ModelProbeFetcher = (
   options: ModelFetchOptions,
 ) => Promise<Response>;
 
+/** A cheap preflight for local agent workflows: verify the selected model returns a valid tool call. */
+export async function probeToolCalling(
+  target: ModelProbeTarget,
+  fetchModel: ModelProbeFetcher,
+): Promise<void> {
+  const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json' };
+  if (target.apiKey) headers.authorization = `Bearer ${target.apiKey}`;
+  const response = await fetchModel(chatCompletionUrl(target.baseUrl), {
+    method: 'POST', headers,
+    body: JSON.stringify({
+      model: target.model,
+      messages: [{ role: 'user', content: 'Call kai_probe_echo with value "ready".' }],
+      tools: [ECHO_TOOL],
+      tool_choice: { type: 'function', function: { name: 'kai_probe_echo' } },
+      max_tokens: 64,
+    }),
+    signal: AbortSignal.timeout(target.host === 'cloud' ? 30_000 : 90_000),
+  }, { host: target.host, statusRoot: target.statusRoot, apiKey: target.apiKey });
+  const body = await readBody(response);
+  if (!response.ok) throw providerError(response.status, body);
+  const call = body.choices?.[0]?.message?.tool_calls?.[0];
+  if (call?.function?.name !== 'kai_probe_echo' || !call.id) {
+    throw new Error('The model did not return the requested tool call. It may not be suitable for Crew or Build with me tool workflows.');
+  }
+}
+
 const ECHO_TOOL = {
   type: 'function',
   function: {
