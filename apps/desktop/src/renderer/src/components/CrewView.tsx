@@ -518,7 +518,7 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
                   <CrewDone run={activeRun} project={activeProject} onFollowUp={followUp} onOpenGit={onOpenGit} onPreview={onOpenPreview} onReport={() => setTab('report')} onKeepGoing={keepGoing} onChat={() => setTab('chat')} {...(onRunCommand ? { onRunCommand } : {})} />
                 )}
                 <CrewRoadmap run={activeRun} busy={working} onStart={(name) => void guardedAction(() => startPhase(name))} onExplain={(name) => void guardedAction(() => explainPhase(name))} onAccept={(name, then) => void guardedAction(() => acceptPhase(name, then))} onPauseAfter={(name, on) => void run(async () => unwrap(await window.kaiDesktop.setCrewPauseAfter(activeRun.id, name, on)))} />
-                <CrewNotes run={activeRun} busy={working} onClear={() => void run(async () => unwrap(await window.kaiDesktop.clearCrewNotes(activeRun.id)))} />
+                <CrewNotes key={activeRun.id} run={activeRun} busy={working} onClear={() => void run(async () => unwrap(await window.kaiDesktop.clearCrewNotes(activeRun.id)))} />
                 {selectedTask && <CrewTaskDetail run={activeRun} task={selectedTask} busy={working} onClose={() => setSelectedTaskId(null)} onRevert={(id) => void guardedAction(() => revertTask(id))} />}
                 <CrewSavingsStrip run={activeRun} />
                 <Board run={activeRun} onSelect={setSelectedTaskId} />

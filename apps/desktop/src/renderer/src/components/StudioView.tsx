@@ -187,6 +187,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
   // The chat asks one question of the round at a time: `step` is the one on screen, `draft` the reply being written.
   const [step, setStep] = useState(0);
   const [draft, setDraft] = useState('');
+  const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
   // The answer from an earlier round being rewritten, held by question: that is what the studio's correction takes.
   const [correcting, setCorrecting] = useState<{ question: string; answer: string } | null>(null);
   // The artifact open in the viewer, its text, and the hand edit being written, if any.
@@ -379,6 +380,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
     setAnswers([]);
     setStep(0);
     setDraft('');
+    setSelectedOptions([]);
     setViewing(null);
     setViewText(null);
     setEditText(null);
@@ -1271,18 +1273,24 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
     if (busy !== null) return;
     setAttachNote(null);
     setCorrecting({ question, answer });
+    setSelectedOptions([]);
     setDraft(answer);
   }
 
   function cancelCorrection(): void {
     setCorrecting(null);
     setDraft('');
+    setSelectedOptions([]);
   }
 
   /** Records the reply to the question on screen and moves on; the last one of the round sends them all. */
   async function submitStep(text: string): Promise<void> {
     if (busy !== null) return;
-    const value = text.trim();
+    const currentQuestion = open[step] ?? correcting?.question ?? '';
+    const typed = text.trim();
+    const value = !correcting && isChecklistInterviewQuestion(currentQuestion)
+      ? [...selectedOptions, ...(typed ? [typed] : [])].filter((answer, index, all) => all.indexOf(answer) === index).join('; ')
+      : typed;
     setAttachNote(null);
     if (correcting) {
       const sent = await sendCorrection(correcting.question, value);
@@ -1295,12 +1303,14 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
     setDraft('');
     if (step + 1 < next.length) {
       setStep(step + 1);
+      setSelectedOptions([]);
       // Kept on disk as each question is answered, so leaving the screen mid-round loses nothing.
       if (projectId) void window.kaiDesktop.saveStudioInterviewDraft({ projectId, answers: next }).catch(() => undefined);
       return;
     }
     const sent = await sendAnswers(next);
-    if (!sent) setDraft(value);
+    if (!sent) setDraft(typed);
+    else setSelectedOptions([]);
   }
 
   /**
@@ -3129,17 +3139,35 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                     </div>
                   )}
                   {!correcting && (openOptions[step] ?? []).length > 0 && (
-                    <div className="command-chip-row studio-options" role="group" aria-label="Suggested answers">
+                    <>
+                    {isChecklistInterviewQuestion(open[step] ?? '') && <p className="studio-note">Choose any that fit, then add or change details below.</p>}
+                    <div className="command-chip-row studio-options" role="group" aria-label={isChecklistInterviewQuestion(open[step] ?? '') ? 'Suggested answers, choose any that fit' : 'Suggested answers'}>
                       {(openOptions[step] ?? []).map((option) => (
-                        <UiButton key={option} type="button" className={draft === option ? 'active' : undefined} aria-pressed={draft === option} onClick={() => setDraft(option)} disabled={busy !== null}>{option}</UiButton>
+                        <UiButton
+                          key={option}
+                          type="button"
+                          className={isChecklistInterviewQuestion(open[step] ?? '') ? (selectedOptions.includes(option) ? 'active' : undefined) : (draft === option ? 'active' : undefined)}
+                          aria-pressed={isChecklistInterviewQuestion(open[step] ?? '') ? selectedOptions.includes(option) : draft === option}
+                          onClick={() => {
+                            if (isChecklistInterviewQuestion(open[step] ?? '')) {
+                              setSelectedOptions((current) => current.includes(option) ? current.filter((item) => item !== option) : [...current, option]);
+                            } else setDraft(option);
+                          }}
+                          disabled={busy !== null}
+                        >
+                          {isChecklistInterviewQuestion(open[step] ?? '') && (selectedOptions.includes(option)
+                            ? <Check size={13} aria-hidden="true" />
+                            : <span aria-hidden="true" className="inline-block h-[13px] w-[13px] rounded-[3px] border border-current opacity-60" />)}{option}
+                        </UiButton>
                       ))}
                     </div>
+                    </>
                   )}
                   <StudioComposer
                     value={draft}
                     onChange={setDraft}
                     onSubmit={() => void submitStep(draft)}
-                    placeholder={correcting ? 'Rewrite your answer' : 'Pick a suggestion or type your own answer'}
+                    placeholder={correcting ? 'Rewrite your answer' : isChecklistInterviewQuestion(open[step] ?? '') ? 'Add another answer or explain your choices' : 'Pick a suggestion or type your own answer'}
                     ariaLabel="Your answer"
                     disabled={busy !== null}
                     sending={busy === 'answer'}
@@ -4096,6 +4124,10 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
  * with the breathing room in margin, because a scroll container clips at its padding box and lets the next line show
  * through under the last one.
  */
+function isChecklistInterviewQuestion(question: string): boolean {
+  return /what matters most|priority|who will use|who uses|what must the first version|what should the first version include|visual|design|look and feel|colou?rs?|palette|theme|light or dark|deadline|budget|constraint|what should we avoid|how will you know|success criteria|success|done look like/i.test(question);
+}
+
 function CardNote({ note, blocked }: { note: string; blocked: boolean }): ReactNode {
   const explanation = blocked ? explainBlocked(note) : null;
   return (

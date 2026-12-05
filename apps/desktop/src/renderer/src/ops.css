@@ -2381,6 +2381,10 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
   list-style: none;
 }
 
+.decision-timeline-section { min-width: 0; }
+.decision-timeline-section .section-title { min-width: 0; }
+.decision-timeline-section .section-title > span { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+
 .decision-timeline li {
   display: flex;
   flex-direction: column;
@@ -2398,7 +2402,10 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
   margin: 0;
   color: var(--text-muted);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
+
+.decision-timeline li > strong { overflow-wrap: anywhere; }
 
 @media (max-width: 1100px) {
   .kanban {
@@ -3056,6 +3063,8 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 
 .crew-feed {
   display: flex;
+  min-width: 0;
+  box-sizing: border-box;
   flex-direction: column;
   gap: 8px;
   padding: 10px;
@@ -3065,12 +3074,13 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 }
 .crew-feed h3 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text-muted); font-size: 12px; }
 .crew-feed ol { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.crew-feed li { display: flex; flex-direction: column; gap: 2px; padding-left: 8px; border-left: 2px solid var(--border); font-size: 12px; }
+.crew-feed li { display: flex; min-width: 0; flex-direction: column; gap: 2px; padding-left: 8px; border-left: 2px solid var(--border); font-size: 12px; overflow-wrap: anywhere; }
+.crew-feed li > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
 .crew-feed li small { color: var(--text-dim); }
 /* A long run never makes the page taller than the window: the list scrolls inside the panel. */
 .crew-feed ol { max-height: 70vh; overflow-y: auto; }
 .crew-feed-count { color: var(--text-dim); font-style: normal; font-weight: 600; }
-.crew-feed-pinned { margin: 0; padding: 6px 8px; border-left: 2px solid var(--red); border-radius: 6px; background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--text); font-size: 12px; }
+.crew-feed-pinned { min-width: 0; margin: 0; padding: 6px 8px; border-left: 2px solid var(--red); border-radius: 6px; background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
 .crew-feed-accepted, .crew-feed-done { border-left-color: var(--mint) !important; }
 .crew-feed-sentBack, .crew-feed-limit { border-left-color: var(--amber) !important; }
 .crew-feed-needsYou { border-left-color: var(--red) !important; }
@@ -3142,7 +3152,13 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 .crew-subheading { margin: 16px 0 6px; color: var(--text-muted); font-size: 12px; }
 .crew-spend, .crew-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .crew-spend li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border-radius: 6px; background: var(--bg-raised); font-size: 12px; }
-.crew-list li { padding-left: 10px; border-left: 2px solid var(--border); font-size: 12px; }
+.crew-list li { min-width: 0; padding-left: 10px; border-left: 2px solid var(--border); font-size: 12px; overflow-wrap: anywhere; }
+.crew-notes-toggle { display: flex; width: 100%; min-width: 0; align-items: center; gap: 8px; padding: 4px 0; border: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; font-weight: 600; }
+.crew-notes-toggle > span { min-width: 0; overflow-wrap: anywhere; }
+.crew-notes-toggle > small { margin-left: auto; color: var(--text-dim); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.crew-notes-toggle > svg:last-child { flex: 0 0 auto; color: var(--text-dim); transition: transform 120ms ease; }
+.crew-notes-toggle[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+.crew-notes-content { min-width: 0; padding-top: 6px; }
 .crew-report h2 { margin: 0; font-size: 16px; }
 
 @media (max-width: 1100px) {

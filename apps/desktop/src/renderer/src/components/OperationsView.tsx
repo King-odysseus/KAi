@@ -45,22 +45,15 @@ export function OperationsView({ initialTab, activeProject, onResume, onRecovery
             className={`ops-tab ${tab === item.id ? 'active' : ''}`}
             onClick={() => {
               setTab(item.id);
-              document.getElementById(`ops-${item.id}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
             }}
           >{item.label}</UiButton>
         ))}
       </div>
-      {/* Every section is on the page at once, in two columns, and the tabs jump to them. Recovery and who is working
-          sit together on the left; the checks and the services' health on the right. */}
       <div className="ops-board">
-        <div className="ops-column">
-          <section id="ops-recovery" className={tab === 'recovery' ? 'ops-section current' : 'ops-section'}><RecoveryPanel onResume={onResume} onChanged={onRecoveryChanged} /></section>
-          <section id="ops-coordination" className={tab === 'coordination' ? 'ops-section current' : 'ops-section'}><CoordinationPanel /></section>
-        </div>
-        <div className="ops-column">
-          <section id="ops-verification" className={tab === 'verification' ? 'ops-section current' : 'ops-section'}><VerificationPanel activeProject={activeProject} /></section>
-          <section id="ops-diagnostics" className={tab === 'diagnostics' ? 'ops-section current' : 'ops-section'}><DiagnosticsPanel activeProject={activeProject} /></section>
-        </div>
+        {tab === 'recovery' && <section className="ops-section current"><RecoveryPanel onResume={onResume} onChanged={onRecoveryChanged} /></section>}
+        {tab === 'coordination' && <section className="ops-section current"><CoordinationPanel /></section>}
+        {tab === 'verification' && <section className="ops-section current"><VerificationPanel activeProject={activeProject} /></section>}
+        {tab === 'diagnostics' && <section className="ops-section current"><DiagnosticsPanel activeProject={activeProject} /></section>}
       </div>
     </div>
   );

@@ -44,6 +44,13 @@ const COLUMNS: Array<{ id: TaskColumn; label: string }> = [
 ];
 
 const AGENT_NAME = 'kai-desktop';
+const PAGE_SIZE = 10;
+
+function ListPager({ page, total, onChange }: { page: number; total: number; onChange: (page: number) => void }): ReactNode {
+  const count = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  if (total <= PAGE_SIZE) return null;
+  return <div className="list-pagination" aria-label="List pages"><span>Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)} of {total}</span><div><UiButton type="button" className="secondary-button" disabled={page <= 1} onClick={() => onChange(page - 1)}>Previous</UiButton><span>Page {page} of {count}</span><UiButton type="button" className="secondary-button" disabled={page >= count} onClick={() => onChange(page + 1)}>Next</UiButton></div></div>;
+}
 
 async function operation(name: Parameters<typeof window.kaiDesktop.cognitive1Operation>[0]['operation'], payload: Record<string, unknown> = {}): Promise<unknown> {
   return unwrap(await window.kaiDesktop.cognitive1Operation({ operation: name, payload }));
@@ -81,7 +88,6 @@ export function TasksView({ activeProject, cognitive1Ready, onStartTask }: {
             className={`ops-tab ${tab === item.id ? 'active' : ''}`}
             onClick={() => {
               setTab(item.id);
-              document.getElementById(`tasks-${item.id}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
             }}
           >{item.label}</UiButton>
         ))}
@@ -89,16 +95,12 @@ export function TasksView({ activeProject, cognitive1Ready, onStartTask }: {
       {!cognitive1Ready && <div className="empty-list">Cognitive1 is not running. Start it from the C1 Brain page to use tasks, reviews and handoffs.</div>}
       {cognitive1Ready && message && <div className="workbench-notice" role="status"><span>{message}</span></div>}
       {cognitive1Ready && error && <div className="workbench-error" role="alert">{error}</div>}
-      {/* The board, then reviews, handoffs and decisions side by side: everything the agents share is on one page, and
-          the tabs jump to a section. */}
       {cognitive1Ready && (
         <div className="tasks-board">
-          <section id="tasks-board" className="tasks-section"><TaskBoard activeProject={activeProject} report={report} onStartTask={onStartTask} /></section>
-          <div className="tasks-lower">
-            <section id="tasks-reviews" className="tasks-section"><ReviewQueue activeProject={activeProject} report={report} /></section>
-            <section id="tasks-handoffs" className="tasks-section"><HandoffInbox report={report} /></section>
-            <section id="tasks-decisions" className="tasks-section"><DecisionLog activeProject={activeProject} report={report} /></section>
-          </div>
+          {tab === 'board' && <section className="tasks-section"><TaskBoard activeProject={activeProject} report={report} onStartTask={onStartTask} /></section>}
+          {tab === 'reviews' && <section className="tasks-section"><ReviewQueue activeProject={activeProject} report={report} /></section>}
+          {tab === 'handoffs' && <section className="tasks-section"><HandoffInbox report={report} /></section>}
+          {tab === 'decisions' && <section className="tasks-section"><DecisionLog activeProject={activeProject} report={report} /></section>}
         </div>
       )}
     </div>
@@ -109,6 +111,7 @@ type Report = (action: () => Promise<void>, done?: string) => Promise<void>;
 
 function TaskBoard({ activeProject, report, onStartTask }: { activeProject: ProjectRecord | null; report: Report; onStartTask: (prompt: string) => Promise<void> }): ReactNode {
   const [tasks, setTasks] = useState<BoardTask[]>([]);
+  const [pages, setPages] = useState<Record<TaskColumn, number>>({ todo: 1, doing: 1, done: 1 });
   const [allProjects, setAllProjects] = useState(false);
   const [form, setForm] = useState({ title: '', description: '', tags: '' });
   const [routeText, setRouteText] = useState<{ title: string; text: string } | null>(null);
@@ -169,7 +172,7 @@ function TaskBoard({ activeProject, report, onStartTask }: { activeProject: Proj
         {COLUMNS.map((column) => (
           <section key={column.id} className="kanban-column" role="listitem" aria-label={column.label}>
             <h3>{column.label} <small>{byColumn[column.id].length}</small></h3>
-            {byColumn[column.id].map((task) => (
+            {byColumn[column.id].slice((pages[column.id] - 1) * PAGE_SIZE, pages[column.id] * PAGE_SIZE).map((task) => (
               <article key={`${task.project}-${task.title}`} className="kanban-card">
                 <strong>{task.title}</strong>
                 <small>{task.project}{task.claimedBy ? ` · ${task.claimedBy}` : task.assignee && task.assignee !== 'any' ? ` · for ${task.assignee}` : ''}</small>
@@ -184,6 +187,7 @@ function TaskBoard({ activeProject, report, onStartTask }: { activeProject: Proj
               </article>
             ))}
             {byColumn[column.id].length === 0 && <div className="empty-list">Nothing here</div>}
+            <ListPager page={pages[column.id]} total={byColumn[column.id].length} onChange={(page) => setPages((current) => ({ ...current, [column.id]: page }))} />
           </section>
         ))}
       </div>
@@ -209,6 +213,7 @@ function TaskBoard({ activeProject, report, onStartTask }: { activeProject: Proj
 function ReviewQueue({ activeProject, report }: { activeProject: ProjectRecord | null; report: Report }): ReactNode {
   const [reviews, setReviews] = useState<BoardReview[]>([]);
   const [status, setStatus] = useState<'pending' | 'claimed' | 'done'>('pending');
+  const [page, setPage] = useState(1);
   const [form, setForm] = useState({ commit: '', files: '', summary: '' });
   const [feedback, setFeedback] = useState<Record<string, string>>({});
   const project = activeProject?.name ?? '';
@@ -228,11 +233,11 @@ function ReviewQueue({ activeProject, report }: { activeProject: ProjectRecord |
     <div className="ops-panel">
       <div className="ops-segment" role="group" aria-label="Review state">
         {REVIEW_STATES.map((item) => (
-          <UiButton key={item.id} type="button" aria-pressed={status === item.id} className={status === item.id ? 'active' : ''} onClick={() => setStatus(item.id)}>{item.label}</UiButton>
+          <UiButton key={item.id} type="button" aria-pressed={status === item.id} className={status === item.id ? 'active' : ''} onClick={() => { setStatus(item.id); setPage(1); }}>{item.label}</UiButton>
         ))}
       </div>
       {reviews.length === 0 && <div className="empty-list">No reviews in this state{status === 'pending' ? '. Use "Request a review" below to ask for one.' : ''}</div>}
-      {reviews.map((review) => (
+      {reviews.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((review) => (
         <section key={review.id} className="settings-section ops-card">
           <div className="ops-card-head"><strong>{review.project}{review.commit && <Pill tone="neutral"><code>{review.commit}</code></Pill>}</strong><span>requested by {review.requestedBy}</span></div>
           <p className="settings-note">{review.summary}</p>
@@ -246,6 +251,7 @@ function ReviewQueue({ activeProject, report }: { activeProject: ProjectRecord |
           )}
         </section>
       ))}
+      <ListPager page={page} total={reviews.length} onChange={setPage} />
       <section className="settings-section">
         <div className="section-title"><span>Request a review</span></div>
         <p className="settings-note">Ask another agent to check work that was just done. Give the commit or branch, and say what changed and why.</p>
@@ -262,6 +268,7 @@ function ReviewQueue({ activeProject, report }: { activeProject: ProjectRecord |
 
 function HandoffInbox({ report }: { report: Report }): ReactNode {
   const [handoffs, setHandoffs] = useState<BoardHandoff[]>([]);
+  const [page, setPage] = useState(1);
   const load = useCallback(async () => {
     await report(async () => { setHandoffs(parseHandoffs(await operation('handoffs'))); });
   }, [report]);
@@ -272,7 +279,7 @@ function HandoffInbox({ report }: { report: Report }): ReactNode {
     <div className="ops-panel">
       <p className="settings-note">Work another agent handed over. Claiming one tells the brain you are taking it on.</p>
       {handoffs.length === 0 && <div className="empty-list">No handoffs waiting</div>}
-      {handoffs.map((handoff) => (
+      {handoffs.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((handoff) => (
         <section key={`${handoff.date}-${handoff.time}-${handoff.fromAgent}-${handoff.project}`} className="settings-section ops-card">
           <div className="ops-card-head"><strong>{handoff.fromAgent} → {handoff.toAgent || 'any'} · {handoff.project}</strong><span>{handoff.date} {handoff.time}</span></div>
           <p className="settings-note">{handoff.next || handoff.notes}</p>
@@ -282,12 +289,14 @@ function HandoffInbox({ report }: { report: Report }): ReactNode {
           </div>
         </section>
       ))}
+      <ListPager page={page} total={handoffs.length} onChange={setPage} />
     </div>
   );
 }
 
 function DecisionLog({ activeProject, report }: { activeProject: ProjectRecord | null; report: Report }): ReactNode {
   const [entries, setEntries] = useState<BrainEntry[]>([]);
+  const [page, setPage] = useState(1);
   const [form, setForm] = useState({ title: '', context: '', chosen: '', alternatives: '', rationale: '' });
   const project = activeProject?.name ?? '';
 
@@ -318,11 +327,11 @@ function DecisionLog({ activeProject, report }: { activeProject: ProjectRecord |
           await load();
         }, 'Decision recorded.')}>Record decision</UiButton>
       </section>
-      <section className="settings-section">
+      <section className="settings-section decision-timeline-section">
         <div className="section-title"><span>Timeline{project ? ` · ${project}` : ''}</span></div>
         {entries.length === 0 && <div className="empty-list">No decisions recorded yet</div>}
         <ol className="decision-timeline">
-          {entries.map((entry) => (
+          {entries.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((entry) => (
             <li key={`${entry.date}-${entry.title}`}>
               <time dateTime={entry.date}>{entry.date}</time>
               <strong>{entry.title}</strong>
@@ -331,6 +340,7 @@ function DecisionLog({ activeProject, report }: { activeProject: ProjectRecord |
             </li>
           ))}
         </ol>
+        <ListPager page={page} total={entries.length} onChange={setPage} />
       </section>
     </div>
   );

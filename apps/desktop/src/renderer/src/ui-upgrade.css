@@ -515,16 +515,25 @@ html[data-theme]:root .composer textarea {
 .tasks-lower { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }
 .tasks-section { min-width: 0; scroll-margin-top: 12px; }
 .tasks-tab-help { display: none; }
-#tasks-board > .ops-panel { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; align-items: start; }
-#tasks-board > .ops-panel > .ops-actions,
-#tasks-board > .ops-panel > .workbench-notice { grid-column: 1 / -1; }
-#tasks-board > .ops-panel > .kanban { grid-column: 1; min-width: 0; }
-#tasks-board > .ops-panel > .settings-section { grid-column: 2; }
+.tasks-board > .tasks-section > .ops-panel { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; align-items: start; }
+.tasks-board > .tasks-section > .ops-panel > .ops-actions,
+.tasks-board > .tasks-section > .ops-panel > .workbench-notice { grid-column: 1 / -1; }
+.tasks-board > .tasks-section > .ops-panel > .kanban { grid-column: 1; min-width: 0; }
+.tasks-board > .tasks-section > .ops-panel > .settings-section { grid-column: 2; }
 .tasks-board .kanban { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.tasks-board .kanban .kanban-column { min-height: 300px; padding: 12px; border: 1px solid var(--border-soft); border-radius: 14px; background: var(--bg-panel); gap: 10px; }
+.tasks-board .kanban .kanban-column { min-height: 300px; max-height: min(68vh, 760px); min-width: 0; overflow-y: auto; align-content: start; padding: 12px; border: 1px solid var(--border-soft); border-radius: 14px; background: var(--bg-panel); gap: 10px; }
 .tasks-board .kanban .kanban-column > h3 { margin: 0; color: var(--text-dim); font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
 .tasks-board .kanban .kanban-card { border-radius: 12px; }
-@media (max-width: 1100px) { #tasks-board > .ops-panel { grid-template-columns: minmax(0, 1fr); } #tasks-board > .ops-panel > .settings-section { grid-column: 1; } }
+.tasks-board .kanban .kanban-card { width: 100%; min-width: 0; box-sizing: border-box; overflow-wrap: anywhere; }
+.tasks-board .kanban .kanban-card > .ops-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.list-pagination { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 2px; color: var(--text-dim); font-size: 12px; }
+.list-pagination > div { display: flex; align-items: center; gap: 10px; }
+.list-pagination .secondary-button { min-height: 30px; }
+.ops-view > .ops-tabs { position: sticky; top: 0; z-index: 2; padding: 8px 0; background: var(--bg); }
+.ops-view .ops-board { display: block; }
+.ops-view .ops-section.current { display: block; min-width: 0; }
+@media (max-width: 720px) { .list-pagination { align-items: flex-start; flex-direction: column; } .tasks-board .kanban .kanban-column { max-height: 60vh; } }
+@media (max-width: 1100px) { .tasks-board > .tasks-section > .ops-panel { grid-template-columns: minmax(0, 1fr); } .tasks-board > .tasks-section > .ops-panel > .settings-section { grid-column: 1; } }
 @media (max-width: 1200px) { .tasks-lower { grid-template-columns: minmax(0, 1fr); } }
 
 /* C1 Brain follows its board: the actions and a state pill in the header, one quiet line for the service state. */

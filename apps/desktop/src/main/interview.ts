@@ -543,10 +543,9 @@ export class DesktopInterview {
     let fresh: Array<{ question: string; options: string[] }> = reply.questions
       .filter((item) => !asked.has(normalise(item.question)))
       .slice(0, Math.min(roundLimit(state.rounds.length), remaining));
-    // The first question is about the first gap in the idea that matters here; a gap marked not needed is not asked.
-    const firstGap = state.ideaGaps.find((gap) => importance[gap]?.level !== 'skip');
-    if (state.rounds.length === 0 && firstGap && remaining > 0) {
-      fresh = [topicQuestion(firstGap)];
+    // Start by learning the user's own priority before topic gaps can pull the interview into implementation details.
+    if (state.rounds.length === 0 && remaining > 0) {
+      fresh = [priorityQuestion(state.idea)];
     }
     const hasTopicMap = Object.keys(reply.topics).length > 0;
     const topics = { ...state.topics, ...reply.topics };
@@ -677,7 +676,26 @@ function topicQuestion(topic: keyof typeof INTERVIEW_TOPICS): { question: string
     quality: 'How carefully should it be tested, and does it need to be fast or work offline?',
     constraints: 'Is there a deadline, a budget, or anything it must use or avoid?',
   };
-  return { question: questions[topic], options: ['I will decide', 'Not sure, you decide'] };
+  const suggested: Partial<Record<keyof typeof INTERVIEW_TOPICS, string[]>> = {
+    users: ['Customers or members', 'Staff or administrators', 'Just me', 'Different user groups'],
+    scope: ['A small, usable first version', 'Include all key features', 'Start with one main task'],
+    stack: ['Use the existing project tools', 'Recommend a beginner-friendly stack', 'I have a preferred stack'],
+    design: ['Clean and simple', 'Polished product style', 'Friendly and colorful', 'Dark or light theme preference'],
+    acceptance: ['Complete the main task successfully', 'Work well on phone and desktop', 'Be easy for a first-time user'],
+    constraints: ['Keep costs low', 'Meet a deadline', 'Protect private information', 'Support accessibility needs'],
+  };
+  return { question: questions[topic], options: [...(suggested[topic] ?? []), 'Not sure, recommend something'] };
+}
+
+function priorityQuestion(idea: string): { question: string; options: string[] } {
+  const lower = idea.toLowerCase();
+  const options = ['Get a useful first version quickly', 'Keep it simple and easy to use', 'Keep costs low', 'Make it easy to grow later'];
+  if (/learn|learning|practice|portfolio|student/.test(lower)) options.unshift('Help me learn as I build it');
+  if (/business|sell|customer|booking|shop|client/.test(lower)) options.unshift('Help customers complete the main task easily');
+  return {
+    question: 'What matters most for the first version of this project?',
+    options: [...options.slice(0, STUDIO_MAX_OPTIONS - 2), 'Something else (add your own)', 'Not sure, recommend something'],
+  };
 }
 
 /** The reason a model call failed, short enough to show in a notice. */
@@ -715,10 +733,10 @@ export function buildInterviewPrompt(state: Pick<InterviewState, 'idea' | 'goal'
     '- "topics": for each project topic, return status decided, assumed or open, and a short source such as "idea", "answer 2" or "assumed: ...". Include all topic keys even when open.',
     '- "importance": for each topic, how much it matters for THIS project given everything the user has said: must, worth or skip, with a one-plain-sentence reason. Change an earlier judgement when an answer shows it was wrong. Never mark a topic skip just because it has not come up; a topic marked skip is not asked about, and the user can see why.',
     state.stackRecommendation ? `- The user's last ${state.stackRecommendation.projectCount} projects shared ${state.stackRecommendation.stack}. Offer it first as the recommended stack option.` : '',
-    `- "questions": at most ${roundLimit(state.rounds.length)} question, the single most important one only the user can answer, as an object {"question", "options"}. The whole interview may ask no more than ${interviewQuestionBudget(state)} questions; it has already asked ${state.rounds.flatMap((round) => round.questions).length}. It is shown in a chat, so write it as one short, conversational question of at most ${STUDIO_MAX_QUESTION_CHARS} characters that opens with a few words acknowledging the user's last answer (nothing, when there is none yet). Ask about the things that would change what gets built: who uses it, the data and where it lives, accounts and permissions, payments, the platform, and how the result is judged.`,
+    `- "questions": at most ${roundLimit(state.rounds.length)} question, the single most important one only the user can answer, as an object {"question", "options"}. The whole interview may ask no more than ${interviewQuestionBudget(state)} questions; it has already asked ${state.rounds.flatMap((round) => round.questions).length}. It is shown in a chat, so write it as one short, conversational question of at most ${STUDIO_MAX_QUESTION_CHARS} characters that opens with a few words acknowledging the user's last answer (nothing, when there is none yet). After the user's initial description, ask what matters most for the first version before asking technical or feature-detail questions. Then prioritize who uses it, the first-version scope, platform and other details that would change what gets built.`,
     `Give each question 2 to ${STUDIO_MAX_OPTIONS} "options": short, concrete answers fitted to THIS project and to everything the user has told you so far, so that a later question's options follow from the earlier answers (a payment question after "deposit" offers deposit styles, not generic ones). Keep every option to ${STUDIO_MAX_OPTION_CHARS} characters or fewer: they are shown as chips beside the answer box, and a longer one is cut short. Put the option you would recommend first and end its text with " (recommended)". Always make the last option "Not sure, you decide". If the user picked it, or skipped, decide yourself and add the decision to "assumptions" with a few words of reason. Use an empty options array only for a question that is truly open-ended.`,
     'Many users are new to building software. When their wording suggests that (no technical terms, "I don\'t know", very broad answers), write in plain language, explain what each option means in a few words, and prefer the simplest choice that works. Never assume they know what a framework, database or hosting service is.',
-    'The documents written after this interview need: who uses it and in which roles, the data and where it lives, integrations and hosting, how the result is judged, and, for anything with a screen, the visual design (brand or preferred colours, light or dark, the feel, products it should resemble). Use your questions on whatever of that the user has not already said. Two topics are required before you finish: (1) the technology to build it with (language and framework, where it is hosted, the database), unless the user already chose it; offer options suited to the project with a recommended one, and for a newcomer explain the recommendation in a few words; (2) for anything with a screen, the visual design, with options such as palettes or styles. Do not finish without either. When you ask about the visual design, add that they can attach reference images of a look they like with the image button next to the answer box.',
+    'The documents written after this interview need: who uses it and in which roles, the data and where it lives, integrations and hosting, how the result is judged, and, for anything with a screen, the visual design (brand or preferred colours, light or dark, the feel, products it should resemble). Use your questions on whatever of that the user has not already said. Two topics are required before you finish: (1) the technology to build it with (language and framework, where it is hosted, the database), unless the user already chose it; offer a project-suited recommendation in plain language, say why it fits, and explicitly ask whether the user wants to accept, change, or get another recommendation. A stack inferred from the brief or project snapshot is not confirmed until the user accepts it; (2) for anything with a screen, the visual design, with a few concrete style, light/dark, and palette suggestions. If they have no reference, offer recognizable UI component options such as HeroUI, shadcn/ui or Flowbite only when they fit, describe each in plain language, and make the choices editable. Do not finish without either. When you ask about visual design, mention that they can attach reference images with the image button next to the answer box.',
     'Ask none when you can already write the goal, the stack, the design direction and the acceptance criteria from what you have. Fewer, better questions beat a full set.',
     'Never repeat a question the user has already answered, and never re-ask one they skipped: a skip means they want you to decide.',
     'Never invent files that the snapshot shows do not exist; say "a new file under <folder>" instead.',

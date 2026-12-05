@@ -1,4 +1,5 @@
-import { MAX_AUTO_FIX_ROUNDS, type AgentScorecard, type EvalOverview, type EvalResult, type PermissionRule, type ProjectAutomation, type Schedule, type ScheduleInput } from '@kai/contracts';
+import { MAX_AUTO_FIX_ROUNDS, type AgentScorecard, type EvalOverview, type EvalResult, type PermissionRule, type ProjectAutomation, type Schedule, type ScheduleInput } from '@kai/contracts';
+
 import { Switch } from './ui/Switch';
 import { Check, Play, Plus, Trash2, Wand2 } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
@@ -535,6 +536,8 @@ function EvalsCard({ projectId }: { projectId: string }): ReactNode {
 
 function ScorecardsCard(): ReactNode {
   const [cards, setCards] = useState<AgentScorecard[] | null>(null);
+  const [page, setPage] = useState(1);
+  const pageSize = 12;
   useEffect(() => {
     let cancelled = false;
     void window.kaiDesktop.scorecards().then(unwrap).then((value) => { if (!cancelled) setCards(value); }).catch(() => { if (!cancelled) setCards([]); });
@@ -550,7 +553,7 @@ function ScorecardsCard(): ReactNode {
         <table className="automation-table">
           <thead><tr><th>Model</th><th>Work</th><th>Runs</th><th>Check passed</th><th>Clean</th><th>Median time</th><th>Cost</th><th /></tr></thead>
           <tbody>
-            {cards.map((card) => (
+            {cards.slice((page - 1) * pageSize, page * pageSize).map((card) => (
               <tr key={`${card.agent}-${card.execution}-${card.model ?? ''}-${card.level}`}>
                 <td>{card.execution === 'api' ? `${card.model ?? card.agent} (API)` : card.model ? `${card.agent}, ${card.model}` : card.agent}</td>
                 <td>{card.level}</td>
@@ -565,6 +568,7 @@ function ScorecardsCard(): ReactNode {
           </tbody>
         </table>
       )}
+      {cards && cards.length > pageSize && <div className="list-pagination" aria-label="Scorecard pages"><span>Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, cards.length)} of {cards.length}</span><div><UiButton type="button" className="secondary-button" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</UiButton><span>Page {page} of {Math.ceil(cards.length / pageSize)}</span><UiButton type="button" className="secondary-button" disabled={page >= Math.ceil(cards.length / pageSize)} onClick={() => setPage(page + 1)}>Next</UiButton></div></div>}
     </div>
   );
-}
+}

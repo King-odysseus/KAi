@@ -770,18 +770,22 @@ export function HistoryView({
 }): ReactNode {
   const [query, setQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
   const normalized = query.trim().toLowerCase();
   const visible = conversations.filter((conversation) => {
     if (!showArchived && conversation.archived) return false;
     if (!normalized) return true;
     return `${conversation.title} ${conversation.activeAgent ?? ''}`.toLowerCase().includes(normalized);
   });
+  const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
+  const pageItems = visible.slice((page - 1) * pageSize, page * pageSize);
   return (
     <div className="page-view">
       <PageHeader title="History" detail={`${conversations.length} conversations stored on this machine`}>
         <div className="history-header-tools">
-          <label className="input-with-icon history-search"><Search size={15} /><UiTextInput value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search conversations" /></label>
-          <label className="toggle-row history-archive-filter"><span><strong>Show archived</strong><small>Include archived conversations</small></span><Switch checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)} /></label>
+          <label className="input-with-icon history-search"><Search size={15} /><UiTextInput value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search conversations" /></label>
+          <label className="toggle-row history-archive-filter"><span><strong>Show archived</strong><small>Include archived conversations</small></span><Switch checked={showArchived} onChange={(event) => { setShowArchived(event.target.checked); setPage(1); }} /></label>
         </div>
       </PageHeader>
       <div className="history-table">
@@ -791,7 +795,7 @@ export function HistoryView({
           <span>Updated</span>
           <span>Actions</span>
         </div>
-        {visible.map((conversation) => (
+        {pageItems.map((conversation) => (
           <div
             key={conversation.id}
             className={`history-row ${conversation.id === activeId ? 'active' : ''}`}
@@ -818,6 +822,7 @@ export function HistoryView({
         ))}
         {visible.length === 0 && <div className="empty-list">No matching conversations</div>}
       </div>
+      {visible.length > pageSize && <div className="list-pagination" aria-label="History pages"><span>Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, visible.length)} of {visible.length}</span><div><UiButton type="button" className="secondary-button" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</UiButton><span>Page {page} of {pageCount}</span><UiButton type="button" className="secondary-button" disabled={page >= pageCount} onClick={() => setPage(page + 1)}>Next</UiButton></div></div>}
     </div>
   );
 }
