@@ -730,6 +730,8 @@ interface ModelRoute {
   statusRoot?: string;
   /** The characters one tool result may take. Absent for a cloud model, whose results are sent whole. */
   outputLimit?: number;
+  /** The person's model has so little room that the convenience tools are left out. */
+  smallWindow?: boolean;
 }
 
 function hostOf(capability: DirectApiCapability): ModelHost | undefined {
@@ -855,12 +857,14 @@ export class DesktopDirectProviderRuntime {
     // it keeps its cost, its limits and its full context.
     const host = classified === 'this-computer' && !isLocalProvider(capability.provider) ? 'cloud' : classified;
     if (host === 'cloud') return { capability: { ...capability, host } };
-    const outputLimit = toolOutputLimit(modelContextFor(settings, capability.model));
-    if (host !== 'own-hardware') return { capability: { ...capability, host, outputLimit } };
+    const window = modelContextFor(settings, capability.model);
+    const outputLimit = toolOutputLimit(window);
+    const smallWindow = window !== undefined && window <= SMALL_WINDOW_TOKENS;
+    if (host !== 'own-hardware') return { capability: { ...capability, host, outputLimit, smallWindow } };
     const address = await (this.options.resolveGatewayAddress ?? resolveGatewayAddress)(connection, settings, apiKey);
     const where = address.label === 'home' ? 'at its home address' : address.label === 'away' ? 'through its away address' : 'at its configured address';
     return {
-      capability: { ...capability, host, outputLimit, baseUrl: address.baseUrl, ...(address.statusRoot ? { statusRoot: address.statusRoot } : {}) },
+      capability: { ...capability, host, outputLimit, smallWindow, baseUrl: address.baseUrl, ...(address.statusRoot ? { statusRoot: address.statusRoot } : {}) },
       notice: lifecycleEvent(request, 'starting', `Using your own hardware ${where}: ${address.baseUrl}`),
     };
   }
@@ -1810,6 +1814,7 @@ export class DesktopDirectProviderRuntime {
   ): Promise<AgentExecutionResult> {
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
+    toolRuntime.smallWindow = (capability as DirectApiCapability & ModelRoute).smallWindow ?? false;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
     const externalPort = this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit));
@@ -3376,10 +3381,15 @@ function providerToolsFor(request: AgentRunRequest, definitions: readonly unknow
   return toolsForLead(request, allowedByMode);
 }
 
+/** A window this small has no room to spare for descriptions of tools that only save a step. */
+const SMALL_WINDOW_TOKENS = 16_384;
+/** Each of these can be done with a tool that stays: reading, searching, running a command or writing the file. */
+const CONVENIENCE_TOOLS: ReadonlySet<string> = new Set(['list_project_checks', 'find_related_tests', 'review_task_changes', 'preview_file_edit', 'apply_previewed_edit']);
+
 function availableBuiltinTools(runtime: DesktopProjectToolRuntime, request: AgentRunRequest): readonly unknown[] {
   return runtime.toolDefinitionsForScope(request.taskScope?.allowedFiles).filter((definition) => {
     const name = providerToolName(definition);
-    if (!name) return false;
+    if (!name || (runtime.smallWindow && CONVENIENCE_TOOLS.has(name))) return false;
     const policy = applyPermissionRules(runtime.policy(name, request.autonomy), runtime.permissionRules, { tool: name, input: {} });
     return policy.decision !== 'deny';
   });

@@ -650,6 +650,8 @@ export class DesktopProjectToolRuntime {
   toolFilter: ReadonlySet<string> | undefined;
   /** The conversation this run belongs to: the plan it keeps is that conversation's own, never the project's. */
   conversationId: string | undefined;
+  /** Set for a model with very little room, which is then offered fewer tools. */
+  smallWindow = false;
   private readonly largeWriteCounts = new Map<string, number>();
   private readonly failedEdits = new Map<string, { hash: string; oldText: string }>();
   private readonly editPreviews = new Map<string, { path: string; hash: string; content: string; eol: 'lf' | 'crlf'; bom: boolean; diff: string }>();
