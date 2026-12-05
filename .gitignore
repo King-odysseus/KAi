@@ -19,3 +19,6 @@ tmp/
 .tmp/
 .playwright-mcp/
 release-final/
+
+# Local mock-ups and one-off files, not part of the app
+scratch/

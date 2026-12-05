@@ -12,7 +12,10 @@
       "title": "Save your first checkpoint"
     }
   ],
-  "narrative": null,
-  "narrativeFor": "",
-  "narrativeAt": null
+  "narrative": {
+    "headline": "You are on the step where you start to understand a piece of the code.",
+    "explanation": "This project is a large TypeScript program spread across several folders, such as apps, packages, src and test. You have already saved your work twice. Now the goal is simply to study one part of the code so it stops being a black box, and nothing has been studied yet.\n\nThe next action is to follow the Learn panel's single suggestion, which points you at the README's Architecture section. Reading it will give you a map of how the pieces fit together. After that, the panel will ask you to hold one guess about which file you would change to add a new URL path, and you will check that guess in the following step.\n\nYou are not stuck. There are 3 files changed but not yet committed, and that can wait until you reach the commit step."
+  },
+  "narrativeFor": "understood",
+  "narrativeAt": "2026-11-05T10:30:18.092Z"
 }
