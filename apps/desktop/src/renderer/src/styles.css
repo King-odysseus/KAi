@@ -2288,9 +2288,7 @@ code {
   font-weight: 650;
 }
 
-.brain-results-heading > svg {
-  color: var(--text-dim);
-}
+.brain-search-limit { margin: -5px 0 0; color: var(--text-dim); font-size: 11px; }
 
 .brain-metrics {
   display: grid;
@@ -2356,8 +2354,9 @@ code {
 }
 
 .brain-search-form {
-  display: grid;
-  grid-template-columns: minmax(220px, 1.8fr) minmax(110px, 0.65fr) minmax(120px, 0.75fr) minmax(130px, 0.8fr) minmax(130px, 0.75fr) auto auto;
+  /* Wraps onto a second row in a narrow window instead of running off the side. */
+  display: flex;
+  flex-wrap: wrap;
   align-items: end;
   gap: 9px;
   padding: 12px;
@@ -2365,6 +2364,10 @@ code {
   border-radius: var(--radius);
   background: var(--bg-panel);
 }
+
+.brain-search-form > * { flex: 0 0 auto; }
+.brain-search-form > label:not(:has(input[type="checkbox"])) { flex: 1 1 140px; }
+.brain-search-form > label:first-child { flex: 2.4 1 240px; }
 
 .brain-search-form label {
   display: flex;
@@ -2458,11 +2461,15 @@ code {
 
 .brain-entry-heading {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: max-content minmax(0, 1fr) auto;
   align-items: start;
   gap: 10px;
   padding: 12px 13px 9px;
 }
+
+.brain-entry-summary { min-width: 0; }
+.brain-entry-heading .brain-type { align-self: start; }
+.brain-entry-heading .recall-feedback { justify-self: end; }
 
 .brain-entry-heading h3 {
   margin: 1px 0 5px;
@@ -2526,7 +2533,7 @@ code {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  padding: 0 13px 10px 55px;
+  padding: 5px 0 0;
 }
 
 .brain-tags span {
@@ -2565,6 +2572,7 @@ code {
 }
 
 .brain-field dd {
+  max-width: 80ch;
   margin: 0;
   color: #c6d2e2;
   font-size: 11px;
@@ -2572,6 +2580,26 @@ code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.brain-entry-note-preview {
+  display: -webkit-box;
+  max-width: 80ch;
+  margin: 8px 0 0;
+  overflow: hidden;
+  color: #c6d2e2;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.brain-entry-expand { margin: 8px 0 0; min-height: 28px; padding: 4px 8px; font-size: 10px; }
+.brain-entry-extra-meta { padding: 0 13px 8px; }
+
+/* The export buttons are as wide as their words, not as wide as the card. */
+.brain-learning > button { justify-self: start; }
 
 .brain-field.editing {
   grid-template-columns: 140px minmax(0, 1fr);
@@ -10384,6 +10412,27 @@ button.tool-call-head:hover strong { color: var(--mint); }
 .cognitive1-flow small { color: var(--text-dim); font-size: 9px; line-height: 1.4; }
 .cognitive1-flow > i { color: var(--text-dim); font-style: normal; }
 .cognitive1-toolbox { display: flex; flex-direction: column; gap: 18px; }
+
+.cognitive1-maintenance-section {
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+}
+
+.cognitive1-maintenance-section > summary,
+.cognitive1-about > summary {
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.cognitive1-maintenance-section[open] > summary { margin-bottom: 12px; }
+.cognitive1-maintenance-section .brain-panel { margin-top: 8px; }
+.cognitive1-gauges > .cognitive1-metric { display: flex; min-width: 90px; flex-direction: column; align-items: flex-start; gap: 4px; border: 0; }
+.cognitive1-gauges > .cognitive1-metric strong { font-size: 16px; }
+.cognitive1-about { margin-top: 12px; }
+.cognitive1-about > p { color: var(--text-muted); font-size: 11px; line-height: 1.45; }
 
 @media (max-width: 1050px) {
   .cognitive1-command-card { grid-template-columns: 1fr; }

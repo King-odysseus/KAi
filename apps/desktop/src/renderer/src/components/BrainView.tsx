@@ -13,7 +13,6 @@ import {
   Pencil,
   RefreshCw,
   Search,
-  SlidersHorizontal,
   ThumbsDown,
   ThumbsUp,
   X,
@@ -35,6 +34,7 @@ import { Select } from './ui/Select';
 import { UiButton } from './UiButton';
 import { Checkbox, Textarea } from 'flowbite-react';
 import { UiTextInput } from './UiTextInput';
+import { ListPager, usePaged } from './ListPager';
 interface SearchFilters {
   query: string;
   tag: string;
@@ -59,17 +59,10 @@ const initialFilters: SearchFilters = {
   mode: 'lexical',
 };
 
-const BRAIN_SECTIONS: ReadonlyArray<{ label: string; detail: string; filters: Partial<SearchFilters> }> = [
-  { label: 'Architecture', detail: 'System shape and patterns', filters: { query: 'architecture', type: 'patterns' } },
-  { label: 'Security', detail: 'Trust, secrets, and access', filters: { query: 'security' } },
-  { label: 'Decisions', detail: 'What was chosen and why', filters: { query: '', type: 'decisions' } },
-  { label: 'Lessons', detail: 'Gotchas and past fixes', filters: { query: '', type: 'gotchas' } },
-];
-
-export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
+export function BrainPanel({ service, mode = 'memory', preset }: { service: ServiceState; mode?: 'memory' | 'sync'; preset?: { query: string; type?: BrainEntryType } | null }): ReactNode {
   const [overview, setOverview] = useState<BrainOverview | null>(null);
   const [results, setResults] = useState<BrainEntry[]>([]);
-  const [filters, setFilters] = useState<SearchFilters>(initialFilters);
+  const [filters, setFilters] = useState<SearchFilters>(() => ({ ...initialFilters, ...preset }));
   const [loading, setLoading] = useState(false);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,10 +73,7 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
   const [gitFeedback, setGitFeedback] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
   const [mirrorBusy, setMirrorBusy] = useState(false);
   const [mirrorFeedback, setMirrorFeedback] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
-  const [experienceCount, setExperienceCount] = useState(0);
-  const [experienceReport, setExperienceReport] = useState('Loading model learning report…');
-  const [experienceFeedback, setExperienceFeedback] = useState<string | null>(null);
-  const [experienceBusy, setExperienceBusy] = useState(false);
+  const pagedResults = usePaged(results);
   const latestRequest = useRef(0);
 
   useEffect(() => {
@@ -103,20 +93,21 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
     setError(null);
     void Promise.all([
       window.kaiDesktop.brainOverview().then(unwrap),
-      window.kaiDesktop.searchBrain(searchRequest(initialFilters)).then(unwrap),
+      window.kaiDesktop.searchBrain(searchRequest({ ...initialFilters, ...preset }, 100)).then(unwrap),
       window.kaiDesktop.brainGitStatus().then(unwrap),
     ])
       .then(([nextOverview, nextResults, nextGitStatus]) => {
-        if (!active || requestId !== latestRequest.current) return;
+        if (!active) return;
         setOverview(nextOverview);
-        setResults(nextResults);
         setGitStatus(nextGitStatus);
+        // A search made while this was loading wins over the first list, but not over the rest of the page.
+        if (requestId === latestRequest.current) setResults(nextResults);
       })
       .catch((caught) => {
         if (active && requestId === latestRequest.current) setError(messageOf(caught));
       })
       .finally(() => {
-        if (active && requestId === latestRequest.current) setLoading(false);
+        if (active) setLoading(false);
       });
 
     return () => {
@@ -124,58 +115,17 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
     };
   }, [service.status, service.updatedAt]);
 
-  useEffect(() => {
-    if (service.status !== 'ready') return;
-    let active = true;
-    void Promise.all([window.kaiDesktop.experienceCount(), window.kaiDesktop.experienceLearningReport()]).then(([count, report]) => {
-      if (!active) return;
-      if (count.ok) setExperienceCount(count.data);
-      if (report.ok) setExperienceReport(report.data);
-      else setExperienceReport(report.error.message);
-    });
-    return () => { active = false; };
-  }, [service.status, service.updatedAt]);
-
-  async function exportExperiences(): Promise<void> {
-    setExperienceBusy(true);
-    setExperienceFeedback(null);
-    try {
-      const response = await window.kaiDesktop.exportExperiences();
-      if (!response.ok) setExperienceFeedback(response.error.message);
-      else if (response.data) setExperienceFeedback(`Exported ${response.data.count} local run records to ${response.data.path}`);
-      else setExperienceFeedback('Export cancelled or no local run records are available.');
-    } catch (caught) {
-      setExperienceFeedback(messageOf(caught));
-    } finally {
-      setExperienceBusy(false);
-    }
-  }
-
-  async function exportTrainingExamples(): Promise<void> {
-    setExperienceBusy(true);
-    setExperienceFeedback(null);
-    try {
-      const response = await window.kaiDesktop.exportTrainingExamples();
-      if (!response.ok) setExperienceFeedback(response.error.message);
-      else if (response.data) setExperienceFeedback(`Exported ${response.data.count} verified chat examples to ${response.data.path}. Review the examples before training.`);
-      else setExperienceFeedback('No verified runs with captured request and response text are available. Enable content capture and verify completed work first.');
-    } catch (caught) {
-      setExperienceFeedback(messageOf(caught));
-    } finally {
-      setExperienceBusy(false);
-    }
-  }
-
   async function runSearch(nextFilters: SearchFilters): Promise<void> {
     const requestId = ++latestRequest.current;
     setSearching(true);
     setEditor(null);
     try {
       const nextResults = await window.kaiDesktop
-        .searchBrain(searchRequest(nextFilters, 50))
+        .searchBrain(searchRequest(nextFilters, 100))
         .then(unwrap);
       if (requestId === latestRequest.current) {
         setResults(nextResults);
+        pagedResults.setPage(1);
         setError(null);
       }
     } catch (caught) {
@@ -192,7 +142,7 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
       const [overviewResult, resultsResult] = await Promise.allSettled([
         window.kaiDesktop.brainOverview().then(unwrap),
         window.kaiDesktop
-          .searchBrain(searchRequest(filters, 50))
+          .searchBrain(searchRequest(filters, 100))
           .then(unwrap),
       ]);
       if (requestId === latestRequest.current) {
@@ -270,7 +220,7 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
       const outcome = await window.kaiDesktop.mirrorBrain({ dryRun: false }).then(unwrap);
       setMirrorFeedback({
         kind: 'success',
-        message: `Read ${outcome.read} entries: ${outcome.posted} filed, ${outcome.skipped} already in the mirror, ${outcome.rejected} turned away, ${outcome.failed} failed.`,
+        message: `Read ${outcome.read} entries: ${outcome.posted} filed, ${outcome.skipped} already in the mirror, ${outcome.rejected} turned away, ${outcome.failed} failed.${outcome.deferred ? ` ${outcome.deferred} left for the next pass.` : ''}`,
       });
     } catch (caught) {
       setMirrorFeedback({ kind: 'error', message: messageOf(caught) });
@@ -316,77 +266,18 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
 
   return (
     <section className="brain-panel">
-      <div className="brain-section-heading">
+      {mode === 'memory' && <div className="brain-section-heading">
         <div>
-          <span className="eyebrow">Knowledge state</span>
-          <h2>Brain overview</h2>
+          <span className="eyebrow">Saved knowledge</span>
+          <h2>Search memory</h2>
         </div>
         <UiButton type="button" className="secondary-button" disabled={loading} onClick={() => void refresh()}>
           <RefreshCw size={14} className={loading ? 'spin' : undefined} />
-          <span>Refresh</span>
+          <span>Reload list</span>
         </UiButton>
-      </div>
+      </div>}
 
-      {overview ? (
-        <div className="brain-metrics">
-          <BrainMetric label="Entries" value={String(overview.totalEntries)} />
-          <BrainMetric label="Active agents" value={String(overview.activeAgents)} />
-          <BrainMetric label="Projects" value={String(overview.projectCount)} />
-          <BrainMetric label="Hunger" value={titleCase(overview.hunger.level)} tone={overview.hunger.level === 'satisfied' ? 'good' : 'warn'} />
-          {overview.quality ? (
-            <>
-              <BrainMetric label="Signal" value={`${overview.quality.signalRatio}%`} tone={overview.quality.signalRatio >= 80 ? 'good' : 'warn'} />
-              <BrainMetric label="Duplicates" value={String(overview.quality.duplicateCount)} tone={overview.quality.duplicateCount ? 'warn' : 'good'} />
-              <BrainMetric label="Untagged" value={String(overview.quality.untaggedTotal)} />
-              <BrainMetric label="Noise" value={`${overview.quality.noiseScore}%`} tone={overview.quality.noiseScore <= 10 ? 'good' : 'warn'} />
-            </>
-          ) : (
-            <div className="brain-quality-deferred">
-              <small>Quality audit deferred for this large brain to keep Cognitive1 responsive.</small>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="brain-loading-row">
-          <RefreshCw size={14} className="spin" />
-          <span>Loading brain state</span>
-        </div>
-      )}
-
-      <section className="brain-handbook" aria-label="Project handbook sections">
-        <div><strong>Your project handbook</strong><small>Open a section to check the knowledge agents should use before they work.</small></div>
-        <div className="brain-handbook-options">
-          {BRAIN_SECTIONS.map((section) => (
-            <UiButton key={section.label} type="button" onClick={() => {
-              const next = { ...initialFilters, ...section.filters };
-              setFilters(next);
-              void runSearch(next);
-            }}>
-              <strong>{section.label}</strong><small>{section.detail}</small>
-            </UiButton>
-          ))}
-        </div>
-      </section>
-
-      <section className="brain-handbook brain-learning" aria-label="Local model learning records">
-        <div>
-          <strong>Local model learning</strong>
-          <small>{experienceCount} run records captured on this device. Capture and content sharing are controlled in Settings → Data and diagnostics.</small>
-          <small>Aggregate report across local and cloud runs. Prompt and response text is recorded only when content capture is enabled. Training export includes verified runs with captured text; review it before use.</small>
-          {experienceFeedback && <small role="status">{experienceFeedback}</small>}
-        </div>
-        <UiButton type="button" className="secondary-button" disabled={!experienceCount || experienceBusy} onClick={() => void exportExperiences()}>
-          {experienceBusy ? <RefreshCw size={14} className="spin" /> : <Archive size={14} />}
-          <span>Export run records</span>
-        </UiButton>
-        <UiButton type="button" className="secondary-button" disabled={!experienceCount || experienceBusy} onClick={() => void exportTrainingExamples()}>
-          <Archive size={14} />
-          <span>Export training examples</span>
-        </UiButton>
-        <pre className="brain-learning-report">{experienceReport}</pre>
-      </section>
-
-      <form
+      {mode === 'memory' && <form
         className="brain-search-form"
         onSubmit={(event) => {
           event.preventDefault();
@@ -460,7 +351,37 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
           {searching ? <RefreshCw size={14} className="spin" /> : <Search size={14} />}
           <span>Search</span>
         </UiButton>
-      </form>
+      </form>}
+
+      {mode === 'sync' && (
+        <>
+      {overview ? (
+        <div className="brain-metrics">
+          <BrainMetric label="Entries" value={String(overview.totalEntries)} />
+          <BrainMetric label="Active agents" value={String(overview.activeAgents)} />
+          <BrainMetric label="Projects" value={String(overview.projectCount)} />
+          <BrainMetric label="Hunger" value={titleCase(overview.hunger.level)} tone={overview.hunger.level === 'satisfied' ? 'good' : 'warn'} />
+          {overview.quality ? (
+            <>
+              <BrainMetric label="Signal" value={`${overview.quality.signalRatio}%`} tone={overview.quality.signalRatio >= 80 ? 'good' : 'warn'} />
+              <BrainMetric label="Duplicates" value={String(overview.quality.duplicateCount)} tone={overview.quality.duplicateCount ? 'warn' : 'good'} />
+              <BrainMetric label="Untagged" value={String(overview.quality.untaggedTotal)} />
+              <BrainMetric label="Noise" value={`${overview.quality.noiseScore}%`} tone={overview.quality.noiseScore <= 10 ? 'good' : 'warn'} />
+            </>
+          ) : (
+            <div className="brain-quality-deferred">
+              <small>Quality audit deferred for this large brain to keep Cognitive1 responsive.</small>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="brain-loading-row">
+          <RefreshCw size={14} className="spin" />
+          <span>Loading brain state</span>
+        </div>
+      )}
+        </>
+      )}
 
       {error && (
         <div className="brain-error" role="alert">
@@ -472,16 +393,17 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
         </div>
       )}
 
-      <div className="brain-results-heading">
+      {mode === 'memory' && <><div className="brain-results-heading">
         <div>
           <span className="eyebrow">Memory</span>
           <h2>{results.length === 1 ? '1 entry' : `${results.length} entries`}</h2>
         </div>
-        <SlidersHorizontal size={15} />
       </div>
 
+      {results.length === 100 && <p className="brain-search-limit">Showing the first 100 matches. Narrow the search to see others.</p>}
+
       <div className="brain-results">
-        {results.map((entry) => (
+        {pagedResults.items.map((entry) => (
           <BrainEntryCard
             key={`${entry.type}:${entry.date}:${entry.title}`}
             entry={entry}
@@ -506,8 +428,9 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
           </div>
         )}
       </div>
+      <ListPager page={pagedResults.page} total={pagedResults.total} onChange={pagedResults.setPage} /></>}
 
-      {gitStatus && (
+      {mode === 'sync' && gitStatus && (
         <section className="brain-git-panel" aria-labelledby="brain-git-title">
           <div className="brain-section-heading">
             <div>
@@ -574,6 +497,74 @@ export function BrainPanel({ service }: { service: ServiceState }): ReactNode {
   );
 }
 
+export function BrainLearningPanel(): ReactNode {
+  const [experienceCount, setExperienceCount] = useState(0);
+  const [experienceReport, setExperienceReport] = useState('Loading run records…');
+  const [experienceFeedback, setExperienceFeedback] = useState<string | null>(null);
+  const [experienceBusy, setExperienceBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([window.kaiDesktop.experienceCount(), window.kaiDesktop.experienceLearningReport()]).then(([count, report]) => {
+      if (!active) return;
+      if (count.ok) setExperienceCount(count.data);
+      if (report.ok) setExperienceReport(report.data);
+      else setExperienceReport(report.error.message);
+    });
+    return () => { active = false; };
+  }, []);
+
+  async function exportExperiences(): Promise<void> {
+    setExperienceBusy(true);
+    setExperienceFeedback(null);
+    try {
+      const response = await window.kaiDesktop.exportExperiences();
+      if (!response.ok) setExperienceFeedback(response.error.message);
+      else if (response.data) setExperienceFeedback(`Exported ${response.data.count} local run records to ${response.data.path}`);
+      else setExperienceFeedback('Export cancelled or no local run records are available.');
+    } catch (caught) {
+      setExperienceFeedback(messageOf(caught));
+    } finally {
+      setExperienceBusy(false);
+    }
+  }
+
+  async function exportTrainingExamples(): Promise<void> {
+    setExperienceBusy(true);
+    setExperienceFeedback(null);
+    try {
+      const response = await window.kaiDesktop.exportTrainingExamples();
+      if (!response.ok) setExperienceFeedback(response.error.message);
+      else if (response.data) setExperienceFeedback(`Exported ${response.data.count} verified chat examples to ${response.data.path}. Review the examples before training.`);
+      else setExperienceFeedback('No verified runs with captured request and response text are available. Export training examples only includes runs whose checks passed, so it stays empty until a run has a passing check and captured text.');
+    } catch (caught) {
+      setExperienceFeedback(messageOf(caught));
+    } finally {
+      setExperienceBusy(false);
+    }
+  }
+
+  return (
+    <section className="brain-handbook brain-learning" aria-label="Run records">
+      <div>
+        <strong>Run records</strong>
+        <small>{experienceCount} run records captured on this device. Capture and content sharing are controlled in Settings → Data and diagnostics.</small>
+        <small>These records do not retrain a model. Prompt and response text is recorded only when content capture is enabled. Export training examples includes only runs whose checks passed (verified), so it is empty until a run has a passing check.</small>
+        {experienceFeedback && <small role="status">{experienceFeedback}</small>}
+      </div>
+      <UiButton type="button" className="secondary-button" disabled={!experienceCount || experienceBusy} onClick={() => void exportExperiences()}>
+        {experienceBusy ? <RefreshCw size={14} className="spin" /> : <Archive size={14} />}
+        <span>Export run records</span>
+      </UiButton>
+      <UiButton type="button" className="secondary-button" disabled={!experienceCount || experienceBusy} onClick={() => void exportTrainingExamples()}>
+        <Archive size={14} />
+        <span>Export training examples</span>
+      </UiButton>
+      <pre className="brain-learning-report">{experienceReport}</pre>
+    </section>
+  );
+}
+
 function BrainEntryCard({
   entry,
   editor,
@@ -591,7 +582,15 @@ function BrainEntryCard({
   onChange: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }): ReactNode {
-  const fields = Object.entries(entry.fields).sort(([left], [right]) => left.localeCompare(right));
+  const fields = Object.entries(entry.fields)
+    // `#tags:` and `#supersedes:` lines are the file's own markup; the tags are already shown as chips.
+    // Some entries carry a markup line as the value of a field, which is the same noise under another name.
+    .filter(([field, value]) => !field.startsWith('#') && !/^#(tags|supersedes):[^\n]*$/i.test(value.trim()))
+    .filter(([field, value]) => !(field.toLowerCase() === 'project' && value.trim().toLowerCase() === (entry.project || 'global').trim().toLowerCase()))
+    .sort(([left], [right]) => fieldOrder(left) - fieldOrder(right) || left.localeCompare(right));
+  // Run lessons have no note field, so the first field stands in.
+  const preview = fields.find(([field]) => field.toLowerCase() === 'note') ?? fields[0];
+  const [expanded, setExpanded] = useState(false);
   const tags = entry.tags
     .split(',')
     .map((tag) => tag.trim())
@@ -601,27 +600,23 @@ function BrainEntryCard({
     <article className="brain-entry">
       <div className="brain-entry-heading">
         <span className={`brain-type type-${entry.type}`}>{entry.type.slice(0, -1)}</span>
-        <RecallFeedback entry={entry} />
-        <div>
+        <div className="brain-entry-summary">
           <h3>{entry.title}</h3>
           <div className="brain-entry-meta">
             <span>{entry.project || 'global'}</span>
-            <span>{entry.agent}</span>
             <time dateTime={entry.date}>{entry.date}</time>
-            {entry.status && <span className="brain-status">{entry.status}</span>}
           </div>
+          {tags.length > 0 && <div className="brain-tags">{tags.map((tag) => <span key={tag}>#{tag}</span>)}</div>}
+          {!expanded && preview && <p className="brain-entry-note-preview">{preview[1]}</p>}
+          <UiButton type="button" className="secondary-button brain-entry-expand" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)}>
+            <span>{expanded ? 'Show less' : 'Show all fields'}</span>
+          </UiButton>
         </div>
+        <RecallFeedback entry={entry} />
       </div>
 
-      {tags.length > 0 && (
-        <div className="brain-tags">
-          {tags.map((tag) => (
-            <span key={tag}>#{tag}</span>
-          ))}
-        </div>
-      )}
-
-      <dl className="brain-fields">
+      {expanded && <div className="brain-entry-meta brain-entry-extra-meta"><span>{entry.agent}</span>{entry.status && <span className="brain-status">{entry.status}</span>}</div>}
+      {expanded && <dl className="brain-fields">
         {fields.map(([field, value]) => {
           const editing = editor?.title === entry.title && editor.field === field;
           const saving = savingField === fieldKey({ title: entry.title, field, value });
@@ -654,7 +649,7 @@ function BrainEntryCard({
             </div>
           );
         })}
-      </dl>
+      </dl>}
     </article>
   );
 }
@@ -682,6 +677,14 @@ function searchRequest(filters: SearchFilters, maxResults = 25): BrainSearchInpu
     mode: filters.mode,
     maxResults,
   };
+}
+
+function fieldOrder(field: string): number {
+  const normalized = field.toLowerCase();
+  if (normalized === 'note') return 0;
+  if (normalized === 'why') return 1;
+  if (normalized === 'how') return 2;
+  return 3;
 }
 
 function titleCase(value: string): string {

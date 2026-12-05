@@ -491,3 +491,44 @@ describe('BrainMirrorLoop', () => {
     await first;
   });
 });
+
+describe('a mirror that cannot take everything at once', () => {
+  let big: string;
+  beforeEach(async () => {
+    big = await fs.mkdtemp(path.join(os.tmpdir(), 'kai-mirror-pace-'));
+    await fs.mkdir(path.join(big, 'learned'), { recursive: true });
+    const entries = Array.from({ length: 45 }, (_, index) => `## [2026-09-23] Lesson number ${index} -- kai\nNote: body ${index}\n`);
+    await fs.writeFile(path.join(big, 'learned', 'gotchas.md'), entries.join('\n'));
+  });
+  afterEach(async () => { await fs.rm(big, { recursive: true, force: true }); });
+
+  function sync(answer: () => Response, failures?: MirrorFailureMemory) {
+    let posts = 0;
+    const fetchImpl = vi.fn(async (url: URL | string) => {
+      if (String(url).includes('/api/brain/export')) return { ok: true, json: async () => ({ entries: [] }) } as unknown as Response;
+      posts += 1;
+      return answer();
+    }) as unknown as typeof fetch;
+    return syncBrainToMirror({ sourceBrain: big, endpoint: 'http://127.0.0.1:9876', fetchImpl, ...(failures ? { failures } : {}) })
+      .then((outcome) => ({ ...outcome, posts }));
+  }
+  const reply = (body: object, status = 200) => () => ({ ok: status < 300, status, json: async () => body }) as unknown as Response;
+
+  it('sends one passful and leaves the rest for the next', async () => {
+    expect(await sync(reply({ ok: true }))).toMatchObject({ posts: 30, posted: 30, deferred: 15 });
+  });
+
+  it('stops at the first rate limit', async () => {
+    expect(await sync(reply({}, 429))).toMatchObject({ posts: 1, rejected: 1, deferred: 44 });
+  });
+
+  it('stops after three failures in a row', async () => {
+    expect(await sync(() => { throw new Error('no answer'); })).toMatchObject({ posts: 3, failed: 3, deferred: 42 });
+  });
+
+  it('leaves an entry the mirror says it has alone on the next pass', async () => {
+    const failures = new MirrorFailureMemory();
+    await sync(reply({ duplicate: true }), failures);
+    expect(await sync(reply({ duplicate: true }), failures)).toMatchObject({ posts: 15 });
+  });
+});

@@ -26,6 +26,8 @@ export const brainMirrorOutcomeSchema = z
     rejected: z.number().int().min(0),
     /** Entries that could not be delivered at all. */
     failed: z.number().int().min(0),
+    /** Entries left for the next pass: a pass is capped, and stops when the mirror limits it or stops answering. */
+    deferred: z.number().int().min(0).optional(),
   })
   .strict();
 export type BrainMirrorOutcome = z.infer<typeof brainMirrorOutcomeSchema>;

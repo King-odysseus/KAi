@@ -19,6 +19,8 @@ export interface AgentExperience {
   verification: Array<{ command?: string; passed: boolean | null; detail?: string }>;
   changes: Array<{ path: string; additions: number; removals: number; patch?: string }>;
   reviewedForTraining: boolean;
+  /** How many recalled memories the run started with. Absent on older records and where KAI did not do the recall. */
+  memoriesGiven?: number;
   /** This run has already been promoted to Brain memory or dismissed as a suggestion. */
   memorySuggestionReviewed?: boolean;
 }
@@ -102,6 +104,14 @@ export class AgentExperienceStore {
       const success = matching.filter((row) => row.outcome === 'verified').length;
       const failed = matching.filter((row) => row.outcome === 'failed').length;
       lines.push(`- ${model}: ${count} runs; ${success} verified; ${failed} failed`);
+    }
+    const measured = rows.filter((row) => row.memoriesGiven !== undefined);
+    if (measured.length) {
+      lines.push('', '## With and without recalled memories', '');
+      for (const [label, matching] of [['With memories', measured.filter((row) => row.memoriesGiven! > 0)], ['Without', measured.filter((row) => row.memoriesGiven === 0)]] as const) {
+        const local = matching.filter((row) => row.modelHost === 'local').length;
+        lines.push(`- ${label}: ${matching.length} runs (${local} local); ${matching.filter((row) => row.outcome === 'verified').length} verified; ${matching.filter((row) => row.outcome === 'failed').length} failed`);
+      }
     }
     if (!rows.length) lines.push('No run records yet. Enable capture in Settings → Data and diagnostics.');
     lines.push('', '## How to use this report', '',

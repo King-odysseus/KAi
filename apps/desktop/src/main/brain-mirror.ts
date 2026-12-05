@@ -81,17 +81,33 @@ export interface MirrorOutcome {
   posted: number;
   rejected: number;
   failed: number;
+  /** Entries left for the next pass, because this one was full or the mirror stopped taking them. */
+  deferred?: number;
 }
 
+/** The receiving daemon allows 60 requests a minute from one address; a pass stays well under it. */
+export const MAX_POSTS_PER_PASS = 30;
+const FAILURES_IN_A_ROW_BEFORE_STOPPING = 3;
+/** How long an entry the mirror says it already has is left alone, though its list does not show it. */
+const DUPLICATE_SET_ASIDE_MS = 24 * 60 * 60_000;
+
 /** Files entries one at a time, counting what the receiving brain turned away so the caller can report honestly. */
-export async function postEntries(entries: readonly BrainEntry[], transport: MirrorTransport): Promise<MirrorOutcome> {
+export async function postEntries(entries: readonly BrainEntry[], transport: MirrorTransport, stop: () => boolean = () => false): Promise<MirrorOutcome> {
   const outcome: MirrorOutcome = { read: entries.length, posted: 0, rejected: 0, failed: 0 };
-  for (const entry of entries) {
+  let failedInARow = 0;
+  for (const [index, entry] of entries.entries()) {
+    // A mirror that is limiting us, or not answering, says the same to the next entry: leave the rest for later.
+    if (stop() || failedInARow >= FAILURES_IN_A_ROW_BEFORE_STOPPING) {
+      outcome.deferred = entries.length - index;
+      break;
+    }
     try {
       if (await transport.post(entry)) outcome.posted += 1;
       else outcome.rejected += 1;
+      failedInARow = 0;
     } catch (error) {
       outcome.failed += 1;
+      failedInARow += 1;
       transport.onFailed?.(entry, errorReason(error));
     }
   }
@@ -121,6 +137,10 @@ export class MirrorFailureMemory {
     const setAside = count >= FAILURES_BEFORE_SETTING_ASIDE;
     this.failures.set(`${key}\n${fingerprint}`, { count, until: setAside ? this.now() + SET_ASIDE_MS : 0 });
     return setAside;
+  }
+
+  setAside(key: string, fingerprint: string, forMs: number): void {
+    this.failures.set(`${key}\n${fingerprint}`, { count: 0, until: this.now() + forMs });
   }
 
   succeeded(key: string, fingerprint: string): void {
@@ -318,8 +338,10 @@ export async function syncBrainToMirror(options: MirrorBrainOptions): Promise<Mi
   const knownRefused = absent.length - missing.length;
   if (missing.length === 0) return { ...empty, skipped: entries.length - absent.length, ...(options.refusals ? { knownRefused } : {}) };
 
+  const batch = missing.slice(0, MAX_POSTS_PER_PASS);
+  let limited = false;
   let done = 0;
-  const outcome = await postEntries(missing, {
+  const outcome = await postEntries(batch, {
     post: async (entry) => {
       const response = await send(new URL('/api/brain/learn', options.endpoint), {
         method: 'POST',
@@ -343,7 +365,8 @@ export async function syncBrainToMirror(options: MirrorBrainOptions): Promise<Mi
         signal: AbortSignal.timeout(20_000),
       });
       done += 1;
-      options.onProgress?.(done, missing.length);
+      options.onProgress?.(done, batch.length);
+      if (response.status === 429) limited = true;
       if (!response.ok) {
         const reason = `the mirror answered ${response.status}`;
         options.onRejected?.(entry, reason);
@@ -355,6 +378,8 @@ export async function syncBrainToMirror(options: MirrorBrainOptions): Promise<Mi
       }
       const payload = (await response.json().catch(() => null)) as { rejected?: boolean; duplicate?: boolean; reason?: string } | null;
       const accepted = payload?.rejected !== true && payload?.duplicate !== true;
+      // "Already there" for something the mirror's list does not show would otherwise be sent on every pass.
+      if (payload?.duplicate === true) options.failures?.setAside(entryKey(entry.type, entry.title), entryFingerprint(entry), DUPLICATE_SET_ASIDE_MS);
       if (!accepted) {
         const reason = payload?.reason || (payload?.duplicate === true ? 'already there' : 'the mirror refused it');
         options.onRejected?.(entry, reason);
@@ -372,9 +397,10 @@ export async function syncBrainToMirror(options: MirrorBrainOptions): Promise<Mi
       const setAside = couldReadMirror && options.failures?.failed(key, entryFingerprint(entry));
       options.onFailed?.(entry, setAside ? `${reason}; set aside for six hours after three failed passes` : reason);
     },
-  });
+  }, () => limited);
   await options.refusals?.save?.();
-  return { ...outcome, read: entries.length, skipped: entries.length - absent.length, ...(options.refusals ? { knownRefused } : {}) };
+  const deferred = (outcome.deferred ?? 0) + (missing.length - batch.length);
+  return { ...outcome, ...(deferred > 0 ? { deferred } : {}), read: entries.length, skipped: entries.length - absent.length, ...(options.refusals ? { knownRefused } : {}) };
 }
 
 export interface BrainMirrorLoopOptions {

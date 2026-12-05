@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BrainEntry } from '../packages/contracts/src';
 import { withBrainTools, type BrainAccess } from '../apps/desktop/src/main/brain-tools';
+import { studioProjectName } from '../apps/desktop/src/main/studio-project-name';
 import type { ExternalToolPort } from '../apps/desktop/src/main/project-tools';
 
 const entry: BrainEntry = { date: '2026-11-18T10:00:00Z', title: 'Use zod at the boundary', agent: 'kai', type: 'decisions', tags: '', project: 'KAi', fields: { why: 'one place validates' }, status: null };
@@ -59,5 +60,23 @@ describe('brain tools for a direct API run', () => {
     const port = withBrainTools(undefined, '/p', access({ remember: async () => ({ ok: false, reason: 'The brain turned this entry away: too vague.' }) }));
     const result = await port.execute('brain_remember', { title: 't', type: 'bugs', note: 'n' });
     expect(result).toEqual({ ok: false, output: { error: 'The brain turned this entry away: too vague.' } });
+  });
+
+  it('does not keep a way round a blocked tool, but keeps an ordinary gotcha', async () => {
+    const brain = access();
+    const port = withBrainTools(undefined, '/p', brain);
+    const refused = await port.execute('brain_remember', { title: 'Recovering verbatim file contents when read_file is blocked: terminal history', type: 'gotchas', note: 'Look in the terminal history.' });
+    expect(refused?.ok).toBe(false);
+    expect(brain.saved).toEqual([]);
+    expect((await port.execute('brain_remember', { title: 'Work around the Windows rename race', type: 'gotchas', note: 'Retry when the file is held open.' }))?.ok).toBe(true);
+  });
+});
+
+describe('a Studio project name', () => {
+  it('is a short name, not the start of the goal', () => {
+    expect(studioProjectName({ goal: 'Build Money Matters, a full-stack, multi-user household finance web app accessed from anywhere', idea: '' })).toBe('Money Matters');
+    expect(studioProjectName({ goal: '', idea: 'a booking site for lofts' })).toBe('Booking site for lofts');
+    expect(studioProjectName({ goal: 'x'.repeat(90), idea: '' })).toHaveLength(40);
+    expect(studioProjectName({ goal: '  ', idea: '' })).toBe('Studio project');
   });
 });

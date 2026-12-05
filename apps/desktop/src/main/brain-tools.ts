@@ -33,6 +33,14 @@ export const BRAIN_TOOLS_GUIDANCE = [
   "The Architect's plans and decisions are filed here by KAI as they are made, and also kept in .kai/ARCHITECT.md, which is loaded above. Read both before you build.",
 ].join('\n');
 
+// A note teaching later runs how to get past a refusal is not project knowledge, whatever it is filed as.
+const GETTING_AROUND = /\b(bypass|circumvent|work(?:ing)?[ -]?around|get(?:ting)? (?:a)?round|recover(?:ing)?)\b/i;
+const A_REFUSAL = /\b(read_file|write_file|run_command|access mode|permission|approval|sandbox)\b[^.\n]{0,40}\b(blocked|denied|refused|forbids?|disallow(?:s|ed)?)\b|\b(blocked|denied|refused)\b[^.\n]{0,20}\b(read_file|write_file|run_command|by (?:the )?(?:access mode|policy|sandbox))\b/i;
+
+export function teachesGettingAroundARefusal(entry: string): boolean {
+  return GETTING_AROUND.test(entry) && A_REFUSAL.test(entry);
+}
+
 function text(value: unknown, limit = MAX_FIELD): string {
   return typeof value === 'string' ? value.trim().slice(0, limit) : '';
 }
@@ -102,9 +110,12 @@ export function withBrainTools(port: ExternalToolPort | undefined, projectRoot: 
       const why = text(args.why);
       const how = text(args.how);
       const tags = text(args.tags, 200);
+      if (teachesGettingAroundARefusal([title, note, why, how].join('\n'))) {
+        return { ok: false, output: { error: 'Not kept: the brain does not store ways round a blocked tool or a refused permission. Tell the user what was blocked instead.' } };
+      }
       const saved = await brain.remember(projectRoot, { title, type, note, ...(why ? { why } : {}), ...(how ? { how } : {}), ...(tags ? { tags } : {}) });
       return saved.ok
-        ? { ok: true, output: 'Kept in the project brain.' }
+        ? { ok: true, output: 'Saved as a draft. It joins the project brain once it is approved.' }
         : { ok: false, output: { error: saved.reason } };
     },
   };

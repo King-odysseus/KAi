@@ -125,12 +125,12 @@ try {
     await verifyOverwatchFlow(electronApp, page, enginePorts.cognitive1);
     await page.screenshot({ path: path.join(outputDirectory, 'services-ready.png') });
     await verifyBrainFlow(electronApp, page, enginePorts.cognitive1);
-    await assertPageContentFillsWidth(page, '.brain-panel');
+    await assertPageContentFillsWidth(page, '.cognitive1-panel');
     await page.screenshot({ path: path.join(outputDirectory, 'brain-ready.png') });
     const brainMinimumSize = await resizeWindow(electronApp, 960, 640);
     assertSize(brainMinimumSize, 960, 640);
     await assertNoHorizontalOverflow(page);
-    await assertPageContentFillsWidth(page, '.brain-panel');
+    await assertPageContentFillsWidth(page, '.cognitive1-panel');
     await page.screenshot({ path: path.join(outputDirectory, 'brain-960x640.png') });
     await resizeWindow(electronApp, 1440, 920);
     await verifyProxyFlow(page, proxyAccess, enginePorts.universalProxy);
@@ -1254,25 +1254,27 @@ async function verifyBrainFlow(application, page, cognitive1Port) {
   }
 
   await page.getByRole('button', { name: 'C1 Brain' }).click();
-  await page.getByRole('heading', { name: 'Ready' }).waitFor();
-  // The panel opens on Review, which is the draft queue. The brain explorer itself lives under the Memory tab.
-  await page.getByRole('heading', { name: 'Review, Overwatch, and memory' }).waitFor();
-  await page.locator('.cognitive1-tabs').getByRole('button', { name: 'Memory', exact: true }).click();
-  await page.getByRole('heading', { name: 'Brain overview' }).waitFor();
-  await page.getByRole('heading', { name: 'Brain Git sync' }).waitFor();
+  await page.locator('.cognitive1-tabs').waitFor();
+  const tabs = page.locator('.cognitive1-tabs');
+  await tabs.getByRole('button', { name: 'Memory', exact: true }).click();
+  await page.getByRole('heading', { name: 'Search memory' }).waitFor();
   await page.getByPlaceholder('Title, field, agent, or project').fill(marker);
   await chooseOption(page.getByLabel('Search mode'), 'semantic');
   if (await selectedValue(page.getByLabel('Search mode')) !== 'semantic') {
     throw new Error('The brain search mode did not switch to semantic retrieval.');
   }
+  // Back to exact words to look for the seeded entry: results are paged, and a meaning search may rank it lower.
+  await chooseOption(page.getByLabel('Search mode'), 'lexical');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByText(marker).waitFor();
+  await tabs.getByRole('button', { name: 'Maintenance', exact: true }).click();
+  await page.getByRole('heading', { name: 'Brain Git sync' }).waitFor();
   const initializeBrain = page.getByRole('button', { name: 'Initialize' });
   if (await initializeBrain.isEnabled()) {
     await initializeBrain.click();
     await page.getByText(/changed file|Working tree clean/).waitFor({ timeout: 20_000 });
   }
-  await page.getByRole('button', { name: 'Advanced' }).click();
+  await page.getByText('Raw C1 operations and MCP tools').click();
   await page.getByText('Run any Cognitive1 tool').waitFor();
 
   const toolResponse = await page.evaluate(() => window.kaiDesktop.cognitive1Tool({
@@ -1282,13 +1284,19 @@ async function verifyBrainFlow(application, page, cognitive1Port) {
   if (!toolResponse.ok || !Array.isArray(toolResponse.data?.content)) {
     throw new Error(`The authenticated Cognitive1 MCP tool bridge failed: ${JSON.stringify(toolResponse)}`);
   }
-  await page.getByRole('button', { name: 'Memory' }).click();
-  await page.getByRole('heading', { name: 'Brain overview' }).waitFor();
+  await tabs.getByRole('button', { name: 'Memory', exact: true }).click();
+  await page.getByRole('heading', { name: 'Search memory' }).waitFor();
+
+  // The tab was left and come back to, so the search starts again.
+  await page.getByPlaceholder('Title, field, agent, or project').fill(marker);
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await page.getByText(marker).waitFor();
 
   const updateResponse = await page.evaluate((title) =>
     window.kaiDesktop.updateBrainField({ title, field: 'note', value: 'Updated by the isolated desktop smoke.' }), marker);
   if (!updateResponse.ok) throw new Error(updateResponse.error.message);
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await page.getByRole('button', { name: 'Reload list' }).click();
+  // Cards open collapsed, with the first lines of the note showing.
   await page.getByText('Updated by the isolated desktop smoke.').waitFor();
 }
 

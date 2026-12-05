@@ -23,7 +23,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 
 import { Switch } from './ui/Switch';
 import { Markdown } from './Markdown';
@@ -42,7 +42,7 @@ import {
 import { confirmDialog, messageDialog } from './AppDialog';
 import type { AgentId } from '@kai/contracts';
 import { unwrap } from '../types';
-import { BrainPanel } from './BrainView';
+import { BrainLearningPanel, BrainPanel } from './BrainView';
 import { KnowledgeMap } from './KnowledgeMap';
 import {
   applyClassifications,
@@ -68,27 +68,17 @@ import { usePersistentChoice } from '../persistent-choice';
 import { Checkbox, Textarea } from 'flowbite-react';
 import { UiTextInput } from './UiTextInput';
 import { ConventionsPanel } from './ConventionsPanel';
-type Cognitive1Tab = 'overview' | 'review' | 'memory' | 'conventions' | 'work' | 'toolbox';
+import { ListPager, usePaged } from './ListPager';
+import { tabLoads, type Cognitive1Tab } from './c1-tab-loads';
 
 const tabs: Array<{ id: Cognitive1Tab; label: string; help: string }> = [
-  { id: 'overview', label: 'Overview', help: 'See whether C1 is working, what Overwatch has learned, and run its intelligence cycle.' },
-  { id: 'review', label: 'Approvals', help: 'Only the decisions that need you: approve useful lessons, reject noise, or correct Overwatch.' },
-  { id: 'memory', label: 'Knowledge', help: 'See and search everything your agents have learned about your projects and working style.' },
+  { id: 'home', label: 'Home', help: 'Check C1 health and see what needs your attention.' },
+  { id: 'review', label: 'Review', help: 'Approve or reject draft lessons and manage urgent notes.' },
+  { id: 'memory', label: 'Memory', help: 'Search the brain and review saved entries.' },
   { id: 'conventions', label: 'How you build', help: 'What C1 has learned about how you build and want things to look. Every agent run follows the ones switched on.' },
-  { id: 'work', label: 'Agent work', help: 'Tasks, handoffs, reviews, regressions, and project Git status.' },
-  { id: 'toolbox', label: 'Toolbox', help: 'Recovery, reusable skills, service diagnostics, and advanced controls.' },
+  { id: 'learning', label: 'Learning', help: 'Review run records and check project memory.' },
+  { id: 'maintenance', label: 'Maintenance', help: 'Sync, inspect, and maintain C1 memory, projects, skills, and tools.' },
 ];
-
-/** What each tab needs before it can draw itself. Review is first because its queue is what usually needs a person. */
-const tabLoads: Record<Cognitive1Tab, Cognitive1Operation[]> = {
-  overview: ['brain-drafts', 'urgent-list', 'overwatch-status', 'overwatch-insights', 'metrics'],
-  review: ['brain-drafts', 'urgent-list', 'overwatch-status', 'overwatch-insights'],
-  memory: [],
-  // Conventions are KAI's own list, read from its own service, so this tab loads nothing from C1.
-  conventions: [],
-  work: ['status', 'handoffs', 'tasks', 'reviews', 'regressions', 'git-status', 'integration-status'],
-  toolbox: ['recover', 'recap-check', 'status', 'skills'],
-};
 
 /** The queue headline shown on the tab strip, so a backlog is visible from any tab. */
 const headlineLoads: Cognitive1Operation[] = ['brain-drafts', 'urgent-list'];
@@ -111,7 +101,7 @@ export function Cognitive1Panel({
   settings: AppSettings;
   onSaveSettings: (update: SettingsUpdate) => Promise<boolean>;
 }): ReactNode {
-  const [tab, setTab] = usePersistentChoice<Cognitive1Tab>('kai.tab.c1', 'overview', tabs.map((item) => item.id));
+  const [tab, setTab] = usePersistentChoice<Cognitive1Tab>('kai.tab.c1', 'home', tabs.map((item) => item.id));
   // How many conventions KAI found since the person last looked, shown on the tab so a new habit is not missed.
   const [newConventions, setNewConventions] = useState(0);
   useEffect(() => {
@@ -126,6 +116,7 @@ export function Cognitive1Panel({
   /** Why the queue headline could not be read, when it could not. Kept apart from `error`, which is about an action. */
   const [headlineError, setHeadlineError] = useState<string | null>(null);
   const [savingAuto, setSavingAuto] = useState(false);
+  const [memoryPreset, setMemoryPreset] = useState<{ query: string; type?: BrainEntryType } | null>(null);
   const ready = service.status === 'ready';
 
   useEffect(() => {
@@ -255,7 +246,7 @@ export function Cognitive1Panel({
             type="button"
             className={tab === item.id ? 'active' : ''}
             aria-current={tab === item.id ? 'page' : undefined}
-            onClick={() => setTab(item.id)}
+            onClick={() => { setMemoryPreset(null); setTab(item.id); }}
           >
             {item.label}
             {item.id === 'review' && headline.needsHuman > 0 && <Pill tone="warning">{headline.needsHuman}</Pill>}
@@ -270,12 +261,12 @@ export function Cognitive1Panel({
       {error && <div className="proxy-error" role="alert"><AlertTriangle size={15} /><span>{error}</span><UiButton type="button" className="icon-button compact" aria-label="Dismiss C1 error" onClick={() => setError(null)}><X size={14} /></UiButton></div>}
       {busy && <div className="proxy-action-state"><RefreshCw size={14} className="spin" /><span>{busy}</span></div>}
 
-      {tab === 'overview' && <OverwatchPanel data={data} projects={projects} disabled={disabled || savingAuto} onRun={run} autoApprove={settings.cognitive1.overwatch.autoApprove} onAutoApprove={setAutoApprove} />}
+      {tab === 'home' && <OverwatchPanel data={data} disabled={disabled || savingAuto} onRun={run} autoApprove={settings.cognitive1.overwatch.autoApprove} onAutoApprove={setAutoApprove} />}
       {tab === 'review' && <ReviewPanel data={data} projects={projects} disabled={disabled} onInvoke={invoke} onReload={reload} onNotice={setNotice} />}
-      {tab === 'memory' && <MemoryPanel data={data} projects={projects} disabled={disabled} onRun={run} onNotice={setNotice} service={service} />}
+      {tab === 'memory' && <MemoryPanel data={data} projects={projects} disabled={disabled} onRun={run} onNotice={setNotice} service={service} preset={memoryPreset} />}
       {tab === 'conventions' && <ConventionsPanel />}
-      {tab === 'work' && <WorkPanel data={data} projects={projects} disabled={disabled} onRun={run} />}
-      {tab === 'toolbox' && <div className="cognitive1-toolbox"><RecoveryPanel data={data} projects={projects} disabled={disabled} onRun={run} /><SkillsPanel data={data} projects={projects} disabled={disabled} onRun={run} onInvoke={invoke} /><AdvancedPanel data={data} projects={projects} disabled={disabled} onRun={run} /></div>}
+      {tab === 'learning' && <div className="cognitive1-page"><BrainLearningPanel /><MemoryReviewCard projects={projects} disabled={disabled} onNotice={(message) => setNotice(message)} /></div>}
+      {tab === 'maintenance' && <MaintenancePanel data={data} projects={projects} disabled={disabled} onRun={run} onInvoke={invoke} service={service} onOpenMemory={(preset) => { setMemoryPreset(preset); setTab('memory'); }} />}
     </section>
   );
 }
@@ -315,6 +306,7 @@ function ReviewPanel({
     return classified && classified.queue === queue ? applyClassifications(base, classified.value) : base;
   }, [queue, classified]);
   const counts = useMemo(() => draftCounts(rows), [rows]);
+  const pagedRows = usePaged(rows);
   const decisions = useMemo(() => planDecisions(rows, marks), [rows, marks]);
   // `suggested` is every retype Overwatch would make, so the toggle can say how many it is holding back.
   const suggested = useMemo(() => planTypeChanges(rows, decisions, true), [rows, decisions]);
@@ -323,6 +315,7 @@ function ReviewPanel({
   const overwatchStatus = recordOf(data['overwatch-status']);
   const insights = arrayOf(recordOf(data['overwatch-insights']).insights);
   const urgentNotes = records(data['urgent-list'], 'urgentNotes');
+  const pagedUrgentNotes = usePaged(urgentNotes);
   const pending = decisions.length + typeChanges.length;
   const recap = useMemo(() => reviewRecap({
     counts,
@@ -484,7 +477,7 @@ function ReviewPanel({
         )}
 
         <div className="cognitive1-list">
-          {rows.map((row) => (
+          {pagedRows.items.map((row) => (
             <DraftCard
               key={`${row.index}-${row.title}`}
               row={row}
@@ -495,12 +488,13 @@ function ReviewPanel({
           ))}
           {rows.length === 0 && <EmptyText>No drafts are waiting for review.</EmptyText>}
         </div>
+        <ListPager page={pagedRows.page} total={pagedRows.total} onChange={pagedRows.setPage} />
       </section>
 
       <section className="cognitive1-card">
         <SectionHeading eyebrow="Attention" title={`Urgent notes (${urgentNotes.length})`} icon={<Siren size={16} />} />
         <div className="cognitive1-list compact">
-          {urgentNotes.map((note, index) => (
+          {pagedUrgentNotes.items.map((note, index) => (
             <div className="cognitive1-note" key={`${note.project ?? 'global'}-${index}`}>
               <strong>{String(note.project ?? 'global')}</strong>
               <span>{String(note.what ?? '')}</span>
@@ -510,6 +504,7 @@ function ReviewPanel({
           ))}
           {urgentNotes.length === 0 && <EmptyText>No urgent warnings.</EmptyText>}
         </div>
+        <ListPager page={pagedUrgentNotes.page} total={pagedUrgentNotes.total} onChange={pagedUrgentNotes.setPage} />
         <UrgentNoteForm projects={projects} disabled={disabled} onSave={saveUrgentNote} onClearAll={() => void clearUrgentNotes()} />
       </section>
     </div>
@@ -622,14 +617,14 @@ function UrgentNoteForm({ projects, disabled, onSave, onClearAll }: { projects: 
  * The Overwatch engine on its own screen: what it is doing, what it has found, and the one place that says honestly
  * which of its judgements are automatic and which always come back to a person.
  */
-function OverwatchPanel({ data, disabled, onRun, autoApprove, onAutoApprove }: PanelProps & { autoApprove: boolean; onAutoApprove: (enabled: boolean) => Promise<void> }): ReactNode {
+function OverwatchPanel({ data, disabled, onRun, autoApprove, onAutoApprove, maintenance = false }: Omit<PanelProps, 'projects'> & { autoApprove: boolean; onAutoApprove: (enabled: boolean) => Promise<void>; maintenance?: boolean }): ReactNode {
   const overwatch = recordOf(data['overwatch-status']);
   const insights = arrayOf(recordOf(data['overwatch-insights']).insights);
+  const pagedInsights = usePaged(insights);
   const metrics = recordOf(data.metrics);
   const queueCounts = draftCounts(draftRows(data['brain-drafts']));
   const learned = Number(overwatch.precedents ?? 0);
   const knowledgeTotal = Number(metrics.totalBugs ?? 0) + Number(metrics.totalDecisions ?? 0) + Number(metrics.totalGotchas ?? 0) + Number(metrics.totalPatterns ?? 0);
-  const automationScore = overwatch.ready === true ? (queueCounts.total === 0 ? 100 : Math.round(((queueCounts.keep + queueCounts.noise) / queueCounts.total) * 100)) : 0;
   const duplicates = arrayOf(recordOf(data['overwatch-semantic-dupes']).duplicates);
   const bugRefs = arrayOf(recordOf(data['overwatch-cross-ref-bugs']).bugRefs);
   // A full cycle returns the audit alongside its classifications, so either action can be the one that produced it.
@@ -653,278 +648,38 @@ function OverwatchPanel({ data, disabled, onRun, autoApprove, onAutoApprove }: P
       ? { tone: 'warn', title: 'Overwatch has no API key', detail: `It is set to ${String(overwatch.provider ?? 'a provider')} with ${String(overwatch.model ?? 'no model')}, but no key is stored, so drafting and auditing stay switched off.` }
       : { tone: 'good', title: 'Overwatch is ready', detail: `${String(overwatch.provider ?? '')} - ${String(overwatch.model ?? '')} - ${String(overwatch.baseUrl ?? '')}` };
 
+  if (maintenance) return (
+    <div className="cognitive1-page">
+      <section className="cognitive1-card">
+        <SectionHeading eyebrow="Overwatch operations" title="Memory quality and distillation" icon={<Activity size={16} />} />
+        <div className="cognitive1-actions">
+          <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('overwatch-audit', {}, 'Audit completed.')}>Check memory quality</UiButton>
+          <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('overwatch-semantic-dupes', {}, 'Duplicate scan completed.')}>Find duplicates</UiButton>
+          <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('overwatch-cross-ref-bugs', {}, 'Bug cross-reference completed.')}>Cross-reference bugs</UiButton>
+          <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('overwatch-distill-kernels', {}, 'Project kernels distilled.')}>Create project guides</UiButton>
+          <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('overwatch-push-to-memory', {}, 'Kernels pushed to memory.')}>Send guides to agents</UiButton>
+          <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('overwatch-link', {}, 'Related notes linked.')}>Link related notes</UiButton>
+          <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('overwatch-run', {}, 'Overwatch full cycle completed.')}>Run intelligence cycle</UiButton>
+        </div>
+      </section>
+      <div className="cognitive1-grid two">
+        <section className="cognitive1-card"><SectionHeading eyebrow="Findings" title={`Duplicate candidates (${duplicates.length})`} icon={<Archive size={16} />} /><div className="cognitive1-list compact"><Findings items={duplicates} empty={<EmptyText>No duplicate scan has run yet, or no candidates were found.</EmptyText>} render={(item) => { const pair = recordOf(item); return <div className="cognitive1-note"><strong>{Math.round(Number(pair.score ?? 0) * 100)}% alike</strong><span>{String(pair.entryA ?? '')}</span><span>{String(pair.entryB ?? '')}</span></div>; }} /></div></section>
+        <section className="cognitive1-card"><SectionHeading eyebrow="Findings" title={`Bug cross-references (${bugRefs.length})`} icon={<GitBranch size={16} />} /><div className="cognitive1-list compact"><Findings items={bugRefs} empty={<EmptyText>No bug cross-reference has run yet, or nothing was matched.</EmptyText>} render={(item) => { const ref = recordOf(item); return <div className="cognitive1-note"><strong>{Math.round(Number(ref.confidence ?? 0) * 100)}% confident</strong><span>{String(ref.bug ?? '')}</span><span>commit {String(ref.commit ?? '')}</span></div>; }} /></div></section>
+      </div>
+      <section className="cognitive1-card"><SectionHeading eyebrow="Recent activity" title={`Overwatch insights (${insights.length})`} icon={<Activity size={16} />} /><div className="cognitive1-list compact">{pagedInsights.items.map((insight, index) => <div className="cognitive1-note" key={`insight-${index}`}><strong>{String(insight.category ?? 'overwatch')} - {timestampText(insight.timestamp)}</strong><span>{String(insight.message ?? '')}</span>{Boolean(insight.detail) && <small>{String(insight.detail)}</small>}</div>)}{insights.length === 0 && <EmptyText>No Overwatch activity has been recorded since the daemon started.</EmptyText>}</div><ListPager page={pagedInsights.page} total={pagedInsights.total} onChange={pagedInsights.setPage} /></section>
+      {(Object.keys(audit).length > 0 || hasDistillation) && <section className="cognitive1-card"><SectionHeading eyebrow="Findings" title="Audit and distillation" icon={<Activity size={16} />} /><div className="cognitive1-list compact">{Object.keys(audit).length > 0 && <div className="cognitive1-note"><strong>Audit summary</strong><span>{countPhrase(knowledgeGaps.length, 'gap')}, {countPhrase(crossPatterns.length, 'cross-project pattern')} and {countPhrase(Number(audit.duplicatesFound) || 0, 'duplicate pair')}.</span></div>}<Findings items={knowledgeGaps} empty={null} render={(item) => <div className="cognitive1-note"><strong>Gap</strong><Markdown text={String(item)} /></div>} /><Findings items={crossPatterns} empty={null} render={(item) => <div className="cognitive1-note"><strong>Cross-project</strong><Markdown text={String(item)} /></div>} />{kernels.length > 0 && <div className="cognitive1-note"><strong>Kernels distilled</strong><span>{kernels.join(', ')}</span></div>}<Findings items={arrayOf(distill.skipped)} empty={null} render={(item) => <div className="cognitive1-note"><strong>Skipped {String(recordOf(item).project ?? '')}</strong><span>{String(recordOf(item).reason ?? 'no reason given')}</span></div>} /><Findings items={arrayOf(pushed.pushed)} empty={null} render={(item) => <div className="cognitive1-note"><strong>Pushed to memory</strong><span>{String(recordOf(item).project ?? '')}</span></div>} /><Findings items={arrayOf(pushed.failed)} empty={null} render={(item) => <div className="cognitive1-note"><strong>Push failed {String(recordOf(item).project ?? '')}</strong><span>{String(recordOf(item).error ?? '')}</span></div>} /></div></section>}
+    </div>
+  );
+
   return (
     <div className="cognitive1-page">
       <section className="cognitive1-command-card">
-        <div className="cognitive1-command-copy">
-          <span className={`cognitive1-live-dot ${overwatch.ready === true ? 'good' : 'warn'}`} />
-          <div>
-            <span className="eyebrow">Intelligence status</span>
-            <h3>{state.title}</h3>
-            <p>{state.detail}</p>
-          </div>
-        </div>
-        <div className="cognitive1-gauges" aria-label="C1 intelligence gauges">
-          <IntelligenceGauge label="Reviewed" value={automationScore} detail={`${queueCounts.needsHuman} need you`} />
-          <IntelligenceGauge label="Knowledge" value={Math.min(100, knowledgeTotal)} detail={`${knowledgeTotal} lessons`} />
-          <IntelligenceGauge label="Adaptation" value={Math.min(100, learned * 10)} detail={`${learned} corrections learned`} />
-        </div>
-        <label className="toggle-row cognitive1-auto-toggle">
-          <span><strong>Auto approve useful lessons</strong><small>{autoApprove ? 'On: Overwatch checks every 15 minutes while KAI runs. Uncertain drafts still wait for you.' : 'Off: Overwatch suggests; you decide in Approvals.'}</small></span>
-          <Switch checked={autoApprove} disabled={disabled || (!autoApprove && overwatch.ready !== true)} onChange={(event) => void onAutoApprove(event.target.checked)} />
-        </label>
+        <div className="cognitive1-command-copy"><span className={`cognitive1-live-dot ${overwatch.ready === true ? 'good' : 'warn'}`} /><div><span className="eyebrow">C1 health</span><h3>{state.title}</h3><p>{state.detail}</p></div></div>
+        <div className="cognitive1-gauges" aria-label="C1 counts"><Metric label="Knowledge entries" value={numberText(knowledgeTotal)} /><Metric label="Corrections learned" value={numberText(learned)} /><Metric label="Drafts needing you" value={numberText(queueCounts.needsHuman)} /></div>
+        <label className="toggle-row cognitive1-auto-toggle"><span><strong>Auto approve useful lessons</strong><small>{autoApprove ? 'On: Overwatch checks every 15 minutes while KAI runs. Uncertain drafts still wait for you.' : 'Off: Overwatch suggests; you decide in Review.'}</small></span><Switch checked={autoApprove} disabled={disabled || (!autoApprove && overwatch.ready !== true)} onChange={(event) => void onAutoApprove(event.target.checked)} /></label>
       </section>
-
-      <section className="cognitive1-card cognitive1-learning-loop">
-        <SectionHeading eyebrow="How it works" title="C1's learning loop" icon={<Brain size={16} />} />
-        <div className="cognitive1-flow">
-          <div><span>1</span><strong>Agents notice</strong><small>Useful bugs, decisions, gotchas and patterns become draft lessons.</small></div>
-          <i>→</i>
-          <div><span>2</span><strong>Overwatch judges</strong><small>It removes noise, finds duplicates and spots missing knowledge.</small></div>
-          <i>→</i>
-          <div><span>3</span><strong>You teach</strong><small>Approve, reject, or correct uncertain calls in Approvals.</small></div>
-          <i>→</i>
-          <div><span>4</span><strong>Agents improve</strong><small>Approved knowledge and your corrections guide their next task.</small></div>
-        </div>
-      </section>
-
-      <div className="cognitive1-metric-strip">
-        <Metric label="Sessions" value={numberText(metrics.totalSessions)} />
-        <Metric label="Bugs" value={numberText(metrics.totalBugs)} />
-        <Metric label="Decisions" value={numberText(metrics.totalDecisions)} />
-        <Metric label="Gotchas" value={numberText(metrics.totalGotchas)} />
-        <Metric label="Patterns" value={numberText(metrics.totalPatterns)} />
-        <Metric label="Overwatch" value={overwatch.ready === true ? 'Ready' : overwatch.enabled === true ? 'No key' : 'Off'} tone={overwatch.ready === true ? 'good' : 'warn'} />
-      </div>
-
-      <div className="cognitive1-grid two">
-        <section className="cognitive1-card">
-          <SectionHeading eyebrow="Engine" title="Overwatch status" icon={<Eye size={16} />} />
-          <div className={`cognitive1-status ${state.tone}`}>
-            <strong>{state.title}</strong>
-            <span>{state.detail}</span>
-          </div>
-          <h4 className="cognitive1-subheading">How a verdict is acted on</h4>
-          <ul className="cognitive1-rules">
-            <li><b>keep</b> waits for you to approve it under Review. Only "Let Overwatch clear the queue" below files it without asking.</li>
-            <li><b>noise</b> at or above the auto-reject threshold is deleted from the queue without asking.</li>
-            <li><b>noise</b> below it, and every <b>borderline</b>, stays in the queue for you.</li>
-          </ul>
-          <p className="cognitive1-copy">
-            The auto-reject threshold and the provider settings live under Settings, C1 Brain, AI Overwatch.
-          </p>
-          <LearningNote precedents={overwatch.precedents} />
-        </section>
-
-        <section className="cognitive1-card">
-          <SectionHeading eyebrow="Recommended action" title="Improve the brain now" icon={<Play size={16} />} />
-          <p className="cognitive1-copy"><b>Run intelligence cycle</b> reviews new drafts and audits existing memory in one pass. It finds quality problems but does not approve keep decisions for you.</p>
-          <div className="cognitive1-actions">
-            <UiButton type="button" className="primary-button" disabled={disabled} onClick={() => void onRun('overwatch-run', {}, 'Overwatch full cycle completed.')}><Play size={13} /><span>Run intelligence cycle</span></UiButton>
-            <UiButton type="button" className="secondary-button" disabled={disabled} title="Checks saved knowledge for duplicates, gaps and patterns. It does not approve or delete drafts." onClick={() => void onRun('overwatch-audit', {}, 'Audit completed.')}>Check memory quality</UiButton>
-            <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('overwatch-semantic-dupes', {}, 'Duplicate scan completed.')}>Find duplicates</UiButton>
-            <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('overwatch-cross-ref-bugs', {}, 'Bug cross-reference completed.')}>Cross-reference bugs</UiButton>
-            <UiButton type="button" className="secondary-button" disabled={disabled} title="Turns a project's scattered lessons into a short guide agents can load quickly." onClick={() => void onRun('overwatch-distill-kernels', {}, 'Project kernels distilled.')}>Create project guides</UiButton>
-            <UiButton type="button" className="secondary-button" disabled={disabled} title="Makes the new project guides available to connected agents." onClick={() => void onRun('overwatch-push-to-memory', {}, 'Kernels pushed to memory.')}>Send guides to agents</UiButton>
-            <UiButton type="button" className="secondary-button" disabled={disabled} title="Compare every note and link the ones about the same thing, which is what fills the knowledge map" onClick={() => void onRun('overwatch-link', {}, 'Related notes linked. See the result on the Memory tab.')}>Link related notes</UiButton>
-            <UiButton
-              type="button"
-              className="secondary-button danger-button"
-              disabled={disabled}
-              onClick={() => void confirmDialog({
-                title: 'Delete heuristic noise drafts?',
-                detail: 'Drafts whose titles match C1\'s noise keywords are deleted from the queue immediately, without a model call and without being filed. This cannot be undone.',
-                confirmLabel: 'Delete noise drafts',
-                destructive: true,
-              }).then((confirmed) => {
-                if (!confirmed) return;
-                void onRun('overwatch-heuristic-clean', {}, 'Heuristic noise drafts deleted.');
-              })}
-            >Delete keyword noise…</UiButton>
-          </div>
-          {/*
-            What each button does, written out rather than left in a `title`.
-
-            Every one of these ran something and then said only "… completed." at the top of the panel, so the only
-            way to know what a button had done was to hover it for a tooltip and then read a banner several cards
-            away. The list says what the action changes — and, for the ones that change nothing, that they change
-            nothing, which is the part that decides whether it is safe to press.
-          */}
-          <dl className="cognitive1-action-notes">
-            <div><dt>Run intelligence cycle</dt><dd>Reviews new drafts and audits saved memory in one pass. Findings appear below; keep decisions still wait for you.</dd></div>
-            <div><dt>Check memory quality</dt><dd>Reports duplicates, gaps and cross-project patterns. Changes nothing.</dd></div>
-            <div><dt>Find duplicates</dt><dd>Lists pairs of notes that look like the same lesson, in the card on the left. Changes nothing.</dd></div>
-            <div><dt>Cross-reference bugs</dt><dd>Matches bug notes to the commits that fixed them, in the card on the right. Changes nothing.</dd></div>
-            <div><dt>Create project guides</dt><dd>Writes a short guide per project from its saved lessons, so an agent can load what matters without reading everything.</dd></div>
-            <div><dt>Send guides to agents</dt><dd>Makes those guides available to connected agents. Nothing reaches an agent until this is pressed.</dd></div>
-            <div><dt>Link related notes</dt><dd>Links notes about the same thing, which is what draws the lines on the Memory tab.</dd></div>
-            <div><dt>Delete keyword noise…</dt><dd>Deletes saved drafts whose titles match C1's noise words, immediately and without asking a model. The only action here that removes anything — it asks first.</dd></div>
-          </dl>
-        </section>
-      </div>
-
-      <section className="cognitive1-card">
-        <SectionHeading eyebrow="Memory approval" title="Who decides what gets saved?" icon={<Archive size={16} />} />
-        <p className="cognitive1-copy">
-          For a one-time pass, Overwatch files every draft it judges <b>keep</b> into the brain,
-          <b> noise</b> at or above the auto-reject threshold is deleted, and uncertain noise and anything
-          <b> borderline</b> is annotated and left for you. The Approvals tab lets you preview and choose each draft.
-          A one-time automatic pass cannot be undone from this screen.
-        </p>
-        <div className="cognitive1-actions">
-          <UiButton
-            type="button"
-            className="secondary-button danger-button"
-            disabled={disabled || overwatch.ready !== true}
-            onClick={() => void confirmDialog({
-              title: 'Let Overwatch resolve the whole queue?',
-              detail: 'It will file everything it judges keep without asking you, delete noise at or above the auto-reject threshold, and leave uncertain noise and borderline drafts annotated for you. This runs model calls and cannot be undone.',
-              confirmLabel: 'Resolve the queue',
-              destructive: true,
-            }).then((confirmed) => {
-              if (!confirmed) return;
-              void onRun('overwatch-resolve', {}, 'Overwatch resolved the draft queue.');
-            })}
-          >Approve Overwatch's choices now…</UiButton>
-        </div>
-        {Object.keys(resolved).length > 0 && (
-          <p className="cognitive1-copy">Last resolve: {String(resolved.approved ?? 0)} filed, {String(resolved.rejected ?? 0)} deleted, {String(resolved.skipped ?? 0)} left.</p>
-        )}
-      </section>
-
-      <div className="cognitive1-grid two">
-        <section className="cognitive1-card">
-          <SectionHeading eyebrow="Findings" title={`Duplicate candidates (${duplicates.length})`} icon={<Archive size={16} />} />
-          <p className="cognitive1-copy">
-            Two saved notes that look like the same lesson, and how alike they read — <b>% alike</b> is a similarity
-            score, not a confidence. Nothing has been merged or deleted: this is a list to look down, and the useful
-            signal is a high score against two notes whose titles say the same thing in different words.
-          </p>
-          <div className="cognitive1-list compact">
-            <Findings
-              items={duplicates}
-              empty={<EmptyText>No duplicate scan has run yet, or no candidates were found.</EmptyText>}
-              render={(item, index) => {
-                const pair = recordOf(item);
-                return (
-                  <div className="cognitive1-note" key={`dupe-${index}`}>
-                    <strong>{Math.round(Number(pair.score ?? 0) * 100)}% alike</strong>
-                    <span>{String(pair.entryA ?? '')}</span>
-                    <span>{String(pair.entryB ?? '')}</span>
-                  </div>
-                );
-              }}
-            />
-          </div>
-        </section>
-
-        <section className="cognitive1-card">
-          <SectionHeading eyebrow="Findings" title={`Bug cross-references (${bugRefs.length})`} icon={<GitBranch size={16} />} />
-          <p className="cognitive1-copy">
-            A bug note matched to the commit that appears to have fixed it, so a bug that keeps coming back can be
-            traced to the change behind it. <b>% confident</b> is the matcher's own score. An empty list here usually
-            means the bug notes name no commit, not that the work is missing.
-          </p>
-          <div className="cognitive1-list compact">
-            <Findings
-              items={bugRefs}
-              empty={<EmptyText>No bug cross-reference has run yet, or nothing was matched.</EmptyText>}
-              render={(item, index) => {
-                const ref = recordOf(item);
-                return (
-                  <div className="cognitive1-note" key={`bugref-${index}`}>
-                    <strong>{Math.round(Number(ref.confidence ?? 0) * 100)}% confident</strong>
-                    <span>{String(ref.bug ?? '')}</span>
-                    <span>commit {String(ref.commit ?? '')}</span>
-                  </div>
-                );
-              }}
-            />
-          </div>
-        </section>
-      </div>
-
-      {(Object.keys(audit).length > 0 || Object.keys(distill).length > 0 || Object.keys(pushed).length > 0) && (
-        <section className="cognitive1-card">
-          <SectionHeading eyebrow="Findings" title="Audit and distillation" icon={<Activity size={16} />} />
-          {/*
-            What these two lists are, because the labels alone do not say and the entries are a model's sentences.
-
-            A gap is a lesson the brain holds once, inside one entry about something else, that would be worth an entry
-            of its own — the same mistake is likely to be made again by someone who never reads that entry. A
-            cross-project pattern is the same lesson found in two projects: it is the evidence that a gap is real
-            rather than a guess. Neither changes anything; they are candidates for you to agree with.
-          */}
-          <p className="cognitive1-copy">
-            A model read the whole brain and named two kinds of thing. A <b>gap</b> is a lesson that appears inside one
-            entry about something else, so only someone who happened to read that entry would find it. A
-            <b> cross-project</b> row is the same lesson turning up in two projects, which is the evidence a gap is
-            real rather than a guess. Nothing is written or changed by either: they are suggestions for entries you
-            might add.
-          </p>
-          <div className={hasDistillation ? 'cognitive1-grid two' : undefined}>
-            <div className="cognitive1-list compact">
-              {Object.keys(audit).length > 0 && (
-                <>
-                  <div className="cognitive1-note">
-                    <strong>What the audit found</strong>
-                    <span>{countPhrase(knowledgeGaps.length, 'gap')}, {countPhrase(crossPatterns.length, 'cross-project pattern')} and {countPhrase(Number(audit.duplicatesFound) || 0, 'duplicate pair')}.</span>
-                  </div>
-                  {knowledgeGaps.length > 0 && (
-                    <Findings
-                      items={knowledgeGaps}
-                      empty={null}
-                      render={(item, index) => (
-                        <div className="cognitive1-note" key={`gap-${index}`}>
-                          <strong>Gap</strong>
-                          <Markdown text={String(item)} />
-                        </div>
-                      )}
-                    />
-                  )}
-                  {crossPatterns.length > 0 && (
-                    <Findings
-                      items={crossPatterns}
-                      empty={null}
-                      render={(item, index) => (
-                        <div className="cognitive1-note" key={`pattern-${index}`}>
-                          <strong>Cross-project</strong>
-                          <Markdown text={String(item)} />
-                        </div>
-                      )}
-                    />
-                  )}
-                </>
-              )}
-            </div>
-            {/* Rendered only when there is something in it: an empty second column was half the card's width of
-                nothing, which is what made this section look like it had failed to load. */}
-            {hasDistillation && (
-              <div className="cognitive1-list compact">
-                {kernels.length > 0 && <div className="cognitive1-note"><strong>Kernels distilled</strong><span>{kernels.join(', ')}</span></div>}
-                {arrayOf(distill.skipped).map((item, index) => <div className="cognitive1-note" key={`skip-${index}`}><strong>Skipped {String(item.project ?? '')}</strong><span>{String(item.reason ?? 'no reason given')}</span></div>)}
-                {arrayOf(pushed.pushed).length > 0 && <div className="cognitive1-note"><strong>Pushed to memory</strong><span>{arrayOf(pushed.pushed).map((item) => String(item.project ?? '')).join(', ')}</span></div>}
-                {arrayOf(pushed.failed).map((item, index) => <div className="cognitive1-note" key={`fail-${index}`}><strong>Push failed {String(item.project ?? '')}</strong><span>{String(item.error ?? '')}</span></div>)}
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-
-      <section className="cognitive1-card">
-        <SectionHeading eyebrow="Recent activity" title={`Overwatch insights (${insights.length})`} icon={<Activity size={16} />} />
-        <p className="cognitive1-copy">C1 keeps the last hundred insights in memory only, so they clear when the daemon restarts.</p>
-        <div className="cognitive1-list compact">
-          {insights.map((insight, index) => (
-            <div className="cognitive1-note" key={`insight-${index}`}>
-              <strong>{String(insight.category ?? 'overwatch')} - {timestampText(insight.timestamp)}</strong>
-              <span>{String(insight.message ?? '')}</span>
-              {Boolean(insight.detail) && <small>{String(insight.detail)}</small>}
-            </div>
-          ))}
-          {insights.length === 0 && <EmptyText>No Overwatch activity has been recorded since the daemon started.</EmptyText>}
-        </div>
-      </section>
+      <section className="cognitive1-card cognitive1-recap"><SectionHeading eyebrow="What needs you" title="C1 status" icon={<Info size={16} />} /><div className="cognitive1-list compact">{queueCounts.needsHuman > 0 && <div className="cognitive1-note"><strong>{queueCounts.needsHuman} draft(s) need review</strong><span>Open Review to approve, reject, or hold them.</span></div>}{urgentNotesCount(data) > 0 && <div className="cognitive1-note"><strong>{urgentNotesCount(data)} urgent note(s)</strong><span>Open Review to see them.</span></div>}{queueCounts.needsHuman === 0 && urgentNotesCount(data) === 0 && <EmptyText>Nothing needs your attention right now.</EmptyText>}</div></section>
+      <section className="cognitive1-card"><SectionHeading eyebrow="Recommended action" title="Run intelligence cycle" icon={<Play size={16} />} /><p className="cognitive1-copy">Reviews new drafts and audits existing memory in one pass. Keep decisions still wait for you.</p><UiButton type="button" className="primary-button" disabled={disabled} onClick={() => void onRun('overwatch-run', {}, 'Overwatch full cycle completed.')}><Play size={13} /><span>Run intelligence cycle</span></UiButton><details className="cognitive1-about"><summary>More actions</summary><p>Resolve the draft queue or remove heuristic noise drafts.</p>{Object.keys(resolved).length > 0 && <p className="cognitive1-copy">Last resolve: {String(resolved.approved ?? 0)} filed, {String(resolved.rejected ?? 0)} deleted, {String(resolved.skipped ?? 0)} left.</p>}<div className="cognitive1-actions"><UiButton type="button" className="secondary-button danger-button" disabled={disabled || overwatch.ready !== true} onClick={() => void confirmDialog({ title: 'Let Overwatch resolve the whole queue?', detail: 'It will file keep decisions, delete high-confidence noise, and leave uncertain drafts for review. This cannot be undone.', confirmLabel: 'Resolve the queue', destructive: true }).then((confirmed) => { if (confirmed) void onRun('overwatch-resolve', {}, 'Overwatch resolved the draft queue.'); })}>Resolve queue…</UiButton><UiButton type="button" className="secondary-button danger-button" disabled={disabled} onClick={() => void confirmDialog({ title: 'Delete heuristic noise drafts?', detail: 'Drafts whose titles match C1 noise keywords are deleted immediately.', confirmLabel: 'Delete noise drafts', destructive: true }).then((confirmed) => { if (confirmed) void onRun('overwatch-heuristic-clean', {}, 'Heuristic noise drafts deleted.'); })}>Delete keyword noise…</UiButton></div></details></section>
     </div>
   );
 }
@@ -989,67 +744,94 @@ function MemoryReviewCard({ projects, disabled, onNotice }: { projects: ProjectR
   );
 }
 
-function MemoryPanel({ data, projects, disabled, onRun, onNotice, service }: PanelProps & { service: ServiceState; onNotice: (message: string) => void }): ReactNode {
-  const prunePreview = recordOf(data['brain-prune']);
-  const prunableTotal = (Number(prunePreview.handoffs ?? 0)) + (Number(prunePreview.dailyLogs ?? 0)) + (Number(prunePreview.resolvedEntries ?? 0));
-  const [pruneTitle, setPruneTitle] = useState('');
-
+function MemoryPanel({ projects, disabled, onRun, onNotice, service, preset }: PanelProps & { service: ServiceState; onNotice: (message: string) => void; preset: { query: string; type?: BrainEntryType } | null }): ReactNode {
+  const [adding, setAdding] = useState(false);
+  const [showMap, setShowMap] = useState(false);
   return (
     <div className="cognitive1-page">
-      <KnowledgeMap disabled={disabled} onNotice={onNotice} />
-      <div className="cognitive1-grid two">
-        <BrainLearnCard projects={projects} disabled={disabled} onRun={onRun} />
-        <MemoryReviewCard projects={projects} disabled={disabled} onNotice={onNotice} />
-
-        <section className="cognitive1-card">
-          <SectionHeading eyebrow="Retention" title="Prune and audit" icon={<Trash2 size={16} />} />
-          <p className="cognitive1-copy">Run a non-destructive prune preview, or delete entries matching a title after confirmation.</p>
-          <div className="cognitive1-actions">
-            <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('brain-prune', {}, 'Prune preview loaded.')}>Preview age-based prune</UiButton>
-            <UiButton
-              type="button"
-              className="secondary-button danger-button"
-              disabled={disabled || prunableTotal === 0}
-              title={prunableTotal === 0 ? 'Preview the prune first; nothing is deleted until you confirm.' : undefined}
-              onClick={() => void confirmDialog({
-                title: 'Apply age-based prune?',
-                detail: `Delete ${prunePreview.handoffs ?? 0} old handoffs, ${prunePreview.dailyLogs ?? 0} old daily logs and ${prunePreview.resolvedEntries ?? 0} resolved entries? This cannot be undone.`,
-                confirmLabel: 'Apply prune',
-                destructive: true,
-              }).then((confirmed) => {
-                if (!confirmed) return;
-                void window.kaiDesktop.cognitive1Tool({ tool: 'brain_prune', arguments: { execute: true } })
-                  .then(() => onRun('brain-prune', {}, 'Age-based prune applied.'));
-              })}
-            >Apply prune…</UiButton>
-            <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('brain-auto-learn', { source: 'manual', type: 'patterns', title: 'Manual auto-learn check', fields: { note: 'Desktop maintenance check' }, require_approval: true }, 'Auto-learn check completed.')}>Run auto-learn check</UiButton>
-          </div>
-          <div className="cognitive1-inline-form">
-            <TextField label="Exact entry title" value={pruneTitle} onChange={setPruneTitle} />
-            <UiButton
-              type="button"
-              className="secondary-button danger-button"
-              disabled={disabled || !pruneTitle.trim()}
-              onClick={() => void confirmDialog({
-                title: 'Delete matching brain entries?',
-                detail: `Delete brain entries titled "${pruneTitle.trim()}"?`,
-                confirmLabel: 'Delete entries',
-                destructive: true,
-              }).then((confirmed) => {
-                if (!confirmed) return;
-                void onRun('brain-prune', { target_title: pruneTitle.trim() }, 'Targeted brain entries deleted.');
-              })}
-            >
-              Delete matching titles
-            </UiButton>
-          </div>
-          <JsonPreview value={data['brain-prune']} />
-        </section>
+      <BrainPanel service={service} preset={preset} />
+      <div className="cognitive1-actions">
+        <UiButton type="button" className="secondary-button" aria-expanded={adding} onClick={() => setAdding((current) => !current)}>{adding ? 'Close entry form' : 'Add entry'}</UiButton>
+        <UiButton type="button" className="secondary-button" aria-expanded={showMap} onClick={() => setShowMap((current) => !current)}>{showMap ? 'Hide knowledge map' : 'Show knowledge map'}</UiButton>
       </div>
-
-      <BrainPanel service={service} />
+      {adding && <BrainLearnCard projects={projects} disabled={disabled} onRun={onRun} />}
+      {showMap && <KnowledgeMap disabled={disabled} onNotice={onNotice} />}
     </div>
   );
+}
+
+function BrainPrunePanel({ data, disabled, onRun }: PanelProps): ReactNode {
+  const prunePreview = recordOf(data['brain-prune']);
+  const prunableTotal = Number(prunePreview.handoffs ?? 0) + Number(prunePreview.dailyLogs ?? 0) + Number(prunePreview.resolvedEntries ?? 0);
+  const [pruneTitle, setPruneTitle] = useState('');
+  return (
+    <section className="cognitive1-card">
+      <SectionHeading eyebrow="Retention" title="Prune and audit" icon={<Trash2 size={16} />} />
+      <p className="cognitive1-copy">Run a non-destructive prune preview, or delete entries matching a title after confirmation.</p>
+      <div className="cognitive1-actions">
+        <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('brain-prune', {}, 'Prune preview loaded.')}>Preview age-based prune</UiButton>
+        <UiButton type="button" className="secondary-button danger-button" disabled={disabled || prunableTotal === 0} title={prunableTotal === 0 ? 'Preview the prune first; nothing is deleted until you confirm.' : undefined} onClick={() => void confirmDialog({ title: 'Apply age-based prune?', detail: `Delete ${prunePreview.handoffs ?? 0} old handoffs, ${prunePreview.dailyLogs ?? 0} old daily logs and ${prunePreview.resolvedEntries ?? 0} resolved entries? This cannot be undone.`, confirmLabel: 'Apply prune', destructive: true }).then((confirmed) => {
+          if (!confirmed) return;
+          void window.kaiDesktop.cognitive1Tool({ tool: 'brain_prune', arguments: { execute: true } }).then(() => onRun('brain-prune', {}, 'Age-based prune applied.'));
+        })}>Apply prune…</UiButton>
+      </div>
+      <div className="cognitive1-inline-form">
+        <TextField label="Exact entry title" value={pruneTitle} onChange={setPruneTitle} />
+        <UiButton type="button" className="secondary-button danger-button" disabled={disabled || !pruneTitle.trim()} onClick={() => void confirmDialog({ title: 'Delete matching brain entries?', detail: `Delete brain entries titled "${pruneTitle.trim()}"?`, confirmLabel: 'Delete entries', destructive: true }).then((confirmed) => {
+          if (confirmed) void onRun('brain-prune', { target_title: pruneTitle.trim() }, 'Targeted brain entries deleted.');
+        })}>Delete matching titles</UiButton>
+      </div>
+      <details className="cognitive1-about">
+        <summary>Advanced checks</summary>
+        <p>Manual auto-learn check used for diagnostics.</p>
+        <UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('brain-auto-learn', { source: 'manual', type: 'patterns', title: 'Manual auto-learn check', fields: { note: 'Desktop maintenance check' }, require_approval: true }, 'Auto-learn check completed.')}>Run auto-learn check</UiButton>
+        <JsonPreview value={data['brain-prune']} />
+      </details>
+    </section>
+  );
+}
+
+function MaintenancePanel({ data, projects, disabled, onRun, onInvoke, service, onOpenMemory }: PanelProps & { onInvoke: Invoke; service: ServiceState; onOpenMemory: (preset: { query: string; type?: BrainEntryType }) => void }): ReactNode {
+  return (
+    <div className="cognitive1-toolbox">
+      <details className="cognitive1-maintenance-section" open>
+        <summary>Brain sync and quality</summary>
+        <BrainPanel service={service} mode="sync" />
+        <OverwatchPanel data={data} disabled={disabled} onRun={onRun} autoApprove={false} onAutoApprove={async () => undefined} maintenance />
+        <BrainPrunePanel data={data} projects={projects} disabled={disabled} onRun={onRun} />
+      </details>
+      <details className="cognitive1-maintenance-section">
+        <summary>Project handbook</summary>
+        <BrainHandbookActions onOpenMemory={onOpenMemory} />
+      </details>
+      <details className="cognitive1-maintenance-section">
+        <summary>Agent work and repositories</summary>
+        <WorkPanel data={data} projects={projects} disabled={disabled} onRun={onRun} />
+      </details>
+      <details className="cognitive1-maintenance-section">
+        <summary>Checkpoints and exports</summary>
+        <RecoveryPanel data={data} projects={projects} disabled={disabled} onRun={onRun} />
+      </details>
+      <details className="cognitive1-maintenance-section">
+        <summary>Skills</summary>
+        <SkillsPanel data={data} projects={projects} disabled={disabled} onRun={onRun} onInvoke={onInvoke} />
+      </details>
+      <details className="cognitive1-maintenance-section">
+        <summary>Raw C1 operations and MCP tools</summary>
+        <AdvancedPanel data={data} disabled={disabled} onRun={onRun} />
+      </details>
+    </div>
+  );
+}
+
+function BrainHandbookActions({ onOpenMemory }: { onOpenMemory: (preset: { query: string; type?: BrainEntryType }) => void }): ReactNode {
+  const sections: Array<{ label: string; detail: string; preset: { query: string; type?: BrainEntryType } }> = [
+    { label: 'Architecture', detail: 'System shape and patterns', preset: { query: 'architecture', type: 'patterns' } },
+    { label: 'Security', detail: 'Trust, secrets, and access', preset: { query: 'security' } },
+    { label: 'Decisions', detail: 'What was chosen and why', preset: { query: '', type: 'decisions' } },
+    { label: 'Lessons', detail: 'Gotchas and past fixes', preset: { query: '', type: 'gotchas' } },
+  ];
+  return <section className="cognitive1-card"><SectionHeading eyebrow="Project knowledge" title="Your project handbook" icon={<BookOpen size={16} />} /><p className="cognitive1-copy">Choose a handbook section to search in Memory.</p><div className="brain-handbook-options">{sections.map((item) => <UiButton key={item.label} type="button" onClick={() => onOpenMemory(item.preset)}><strong>{item.label}</strong><small>{item.detail}</small></UiButton>)}</div></section>;
 }
 
 function BrainLearnCard({ projects, disabled, onRun }: { projects: ProjectRecord[]; disabled: boolean; onRun: PanelProps['onRun'] }): ReactNode {
@@ -1106,6 +888,12 @@ function WorkPanel({ data, projects, disabled, onRun }: PanelProps): ReactNode {
   const git = recordOf(data['git-status']);
   const repos = arrayOf(git.repos);
   const integrations = arrayOf(recordOf(data['integration-status']).projects);
+  const pagedClaims = usePaged(claims);
+  const pagedHandoffs = usePaged(handoffs);
+  const pagedTasks = usePaged(tasks);
+  const pagedReviews = usePaged(reviews);
+  const pagedRegressions = usePaged(regressions);
+  const pagedRepos = usePaged(repos);
   const [taskTitle, setTaskTitle] = useState('');
   const [taskProject, setTaskProject] = useState(projects[0]?.name ?? '');
   const [taskAgent, setTaskAgent] = useState('kai-desktop');
@@ -1119,7 +907,7 @@ function WorkPanel({ data, projects, disabled, onRun }: PanelProps): ReactNode {
         <section className="cognitive1-card">
           <SectionHeading eyebrow="Coordination" title={`Active claims (${claims.length})`} icon={<ShieldCheck size={16} />} />
           <div className="cognitive1-list compact">
-            {claims.map((claim, index) => (
+            {pagedClaims.items.map((claim, index) => (
               <div className="cognitive1-note" key={`${claim.agent ?? 'agent'}-${index}`}>
                 <strong>{String(claim.agent ?? 'unknown')}</strong>
                 <span>{String(claim.project ?? 'unknown')} - {String(claim.what ?? '')}</span>
@@ -1128,6 +916,7 @@ function WorkPanel({ data, projects, disabled, onRun }: PanelProps): ReactNode {
             ))}
             {claims.length === 0 && <EmptyText>No active claims.</EmptyText>}
           </div>
+          <ListPager page={pagedClaims.page} total={pagedClaims.total} onChange={pagedClaims.setPage} />
           <form className="cognitive1-form" onSubmit={(event) => { event.preventDefault(); void onRun('active-claim', { agent: claimAgent, project: claimProject, what: claimWhat }, 'Work claim recorded.').then(() => setClaimWhat('')); }}>
             <TextField label="Agent" value={claimAgent} onChange={setClaimAgent} />
             <ProjectPicker label="Project" value={claimProject} projects={projects} onChange={setClaimProject} />
@@ -1139,7 +928,7 @@ function WorkPanel({ data, projects, disabled, onRun }: PanelProps): ReactNode {
         <section className="cognitive1-card">
           <SectionHeading eyebrow="Inbox" title={`Pending handoffs (${handoffs.length})`} icon={<Terminal size={16} />} />
           <div className="cognitive1-list compact">
-            {handoffs.map((handoff, index) => (
+            {pagedHandoffs.items.map((handoff, index) => (
               <div className="cognitive1-note" key={`${handoff.fromAgent ?? 'from'}-${index}`}>
                 <strong>{String(handoff.fromAgent ?? 'unknown')} to {String(handoff.toAgent ?? 'any')}</strong>
                 <span>{String(handoff.project ?? '')}: {String(handoff.next ?? handoff.status ?? '')}</span>
@@ -1148,6 +937,7 @@ function WorkPanel({ data, projects, disabled, onRun }: PanelProps): ReactNode {
             ))}
             {handoffs.length === 0 && <EmptyText>No pending handoffs.</EmptyText>}
           </div>
+          <ListPager page={pagedHandoffs.page} total={pagedHandoffs.total} onChange={pagedHandoffs.setPage} />
           <div className="cognitive1-actions"><UiButton type="button" className="secondary-button" disabled={disabled} onClick={() => void onRun('handoff-suggest', { project: projects[0]?.name ?? '' }, 'Agent handoff suggestions loaded.')}>Suggest best agent</UiButton></div>
         </section>
       </div>
@@ -1155,7 +945,7 @@ function WorkPanel({ data, projects, disabled, onRun }: PanelProps): ReactNode {
       <section className="cognitive1-card">
         <SectionHeading eyebrow="Durable work" title={`Tasks (${tasks.length})`} icon={<ClipboardCheck size={16} />} />
         <div className="cognitive1-table-list">
-          {tasks.map((task, index) => (
+          {pagedTasks.items.map((task, index) => (
             <article className="cognitive1-task-row" key={`${task.title ?? 'task'}-${index}`}>
               <div><strong>{String(task.title ?? 'Untitled task')}</strong><small>{String(task.project ?? 'unknown')} - {String(task.status ?? 'open')} - {String(task.claimedBy ?? task.assignee ?? 'unassigned')}</small></div>
               <div className="cognitive1-row-actions">
@@ -1166,6 +956,7 @@ function WorkPanel({ data, projects, disabled, onRun }: PanelProps): ReactNode {
           ))}
           {tasks.length === 0 && <EmptyText>No open tasks.</EmptyText>}
         </div>
+        <ListPager page={pagedTasks.page} total={pagedTasks.total} onChange={pagedTasks.setPage} />
         <form className="cognitive1-form cognitive1-form-inline" onSubmit={(event) => { event.preventDefault(); void onRun('task-create', { title: taskTitle, project: taskProject, agent: taskAgent, assignee: 'any' }, 'Task created.').then(() => setTaskTitle('')); }}>
           <TextField label="Task title" value={taskTitle} onChange={setTaskTitle} />
           <ProjectPicker label="Project" value={taskProject} projects={projects} onChange={setTaskProject} />
@@ -1177,11 +968,13 @@ function WorkPanel({ data, projects, disabled, onRun }: PanelProps): ReactNode {
       <div className="cognitive1-grid two">
         <section className="cognitive1-card">
           <SectionHeading eyebrow="Verification" title={`Review queue (${reviews.length})`} icon={<ClipboardCheck size={16} />} />
-          <div className="cognitive1-list compact">{reviews.map((review, index) => <JsonRow key={`review-${index}`} row={review} />)}{reviews.length === 0 && <EmptyText>No pending reviews.</EmptyText>}</div>
+          <div className="cognitive1-list compact">{pagedReviews.items.map((review, index) => <JsonRow key={`review-${(pagedReviews.page - 1) * 10 + index}`} row={review} />)}{reviews.length === 0 && <EmptyText>No pending reviews.</EmptyText>}</div>
+          <ListPager page={pagedReviews.page} total={pagedReviews.total} onChange={pagedReviews.setPage} />
         </section>
         <section className="cognitive1-card">
           <SectionHeading eyebrow="Regression history" title={`Recent runs (${regressions.length})`} icon={<Activity size={16} />} />
-          <div className="cognitive1-list compact">{regressions.map((run, index) => <JsonRow key={`regression-${index}`} row={run} />)}{regressions.length === 0 && <EmptyText>No regression runs recorded.</EmptyText>}</div>
+          <div className="cognitive1-list compact">{pagedRegressions.items.map((run, index) => <JsonRow key={`regression-${(pagedRegressions.page - 1) * 10 + index}`} row={run} />)}{regressions.length === 0 && <EmptyText>No regression runs recorded.</EmptyText>}</div>
+          <ListPager page={pagedRegressions.page} total={pagedRegressions.total} onChange={pagedRegressions.setPage} />
         </section>
       </div>
 
@@ -1189,11 +982,12 @@ function WorkPanel({ data, projects, disabled, onRun }: PanelProps): ReactNode {
         <section className="cognitive1-card">
           <SectionHeading eyebrow="Repositories" title="Git monitor" icon={<GitBranch size={16} />} />
           <div className="cognitive1-list compact">
-            {repos.map((repo, index) => (
+            {pagedRepos.items.map((repo, index) => (
               <div className="cognitive1-note" key={`${repo.name ?? index}`}><strong>{String(repo.name ?? 'repository')}</strong><span>{String(repo.branch ?? 'unknown')} - {String(repo.dirty ?? 0)} changed - {String(repo.lastCommit ?? '')}</span></div>
             ))}
             {repos.length === 0 && <EmptyText>No monitored repositories.</EmptyText>}
           </div>
+          <ListPager page={pagedRepos.page} total={pagedRepos.total} onChange={pagedRepos.setPage} />
         </section>
 
         <section className="cognitive1-card">
@@ -1281,6 +1075,7 @@ function SkillsPanel({
   onInvoke,
 }: PanelProps & { onInvoke: Invoke }): ReactNode {
   const skills = arrayOf(recordOf(data.skills).skills);
+  const pagedSkills = usePaged(skills);
   const [selected, setSelected] = useState('');
   const [content, setContent] = useState('');
 
@@ -1296,7 +1091,7 @@ function SkillsPanel({
       <section className="cognitive1-card cognitive1-skill-list-card">
         <SectionHeading eyebrow="Engine skills" title={`Skills (${skills.length})`} icon={<BookOpen size={16} />} />
         <div className="cognitive1-list compact">
-          {skills.map((skill, index) => {
+          {pagedSkills.items.map((skill, index) => {
             const name = String(skill.dir ?? skill.name ?? '');
             return (
               <UiButton type="button" className={`cognitive1-skill-row ${selected === name ? 'active' : ''}`} key={`${name}-${index}`} disabled={disabled} onClick={() => void openSkill(name)}>
@@ -1307,6 +1102,7 @@ function SkillsPanel({
           })}
           {skills.length === 0 && <EmptyText>No Cognitive1 skills were found.</EmptyText>}
         </div>
+        <ListPager page={pagedSkills.page} total={pagedSkills.total} onChange={pagedSkills.setPage} />
       </section>
       <section className="cognitive1-card cognitive1-skill-editor">
         <SectionHeading eyebrow={selected || 'Select a skill'} title="Skill content" icon={<BookOpen size={16} />} />
@@ -1317,7 +1113,7 @@ function SkillsPanel({
   );
 }
 
-function AdvancedPanel({ data, disabled, onRun }: PanelProps): ReactNode {
+function AdvancedPanel({ data, disabled, onRun }: Omit<PanelProps, 'projects'>): ReactNode {
   const [operation, setOperation] = useState<Cognitive1Operation>('status');
   const [payload, setPayload] = useState('{}');
   const [invalid, setInvalid] = useState(false);
@@ -1379,18 +1175,6 @@ interface PanelProps {
 
 function SectionHeading({ eyebrow, title, icon }: { eyebrow: string; title: string; icon: ReactNode }): ReactNode {
   return <div className="cognitive1-card-heading"><div><span className="eyebrow">{eyebrow}</span><h3>{title}</h3></div>{icon}</div>;
-}
-
-function IntelligenceGauge({ label, value, detail }: { label: string; value: number; detail: string }): ReactNode {
-  const safeValue = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
-  return (
-    <div className="cognitive1-gauge">
-      <div className="cognitive1-gauge-ring" style={{ '--gauge-value': `${safeValue * 3.6}deg` } as CSSProperties}>
-        <span>{safeValue}%</span>
-      </div>
-      <div><strong>{label}</strong><small>{detail}</small></div>
-    </div>
-  );
 }
 
 function TextField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }): ReactNode {
@@ -1464,35 +1248,20 @@ function describeOutcome(result: unknown): string {
   return `completed: ${parts.join(', ')}.`;
 }
 
-/**
- * How many findings one card shows before offering the rest.
- *
- * A duplicate scan over a real brain returns dozens, and the card rendered every one of them — a wall of pairs long
- * enough that the card's own explanation was above it, the card below it was off the bottom of the screen, and the
- * count in the heading was the only thing saying how many there were.
- */
-const FINDINGS_PAGE = 10;
 
-/** A findings list that shows the first page and offers the remainder, rather than emptying the screen. */
+/** A findings list with stable ten-item paging. */
 function Findings({ items, empty, render }: {
-  items: readonly unknown[];
+  items: unknown[];
   /** Shown in place of the list. Says why it is empty, which for these lists is two different things. */
   empty: ReactNode;
   render: (item: unknown, index: number) => ReactNode;
 }): ReactNode {
-  const [page, setPage] = useState(1);
+  const paged = usePaged(items);
   if (items.length === 0) return <>{empty}</>;
-  const shown = page * FINDINGS_PAGE;
-  const visible = items.slice(0, shown);
-  const remaining = items.length - visible.length;
   return (
     <>
-      {visible.map((item, index) => render(item, index))}
-      {remaining > 0 && (
-        <UiButton type="button" className="secondary-button cognitive1-more" onClick={() => setPage((current) => current + 1)}>
-          <span>Show {Math.min(remaining, FINDINGS_PAGE)} more ({remaining} left)</span>
-        </UiButton>
-      )}
+      {paged.items.map((item, index) => render(item, (paged.page - 1) * 10 + index))}
+      <ListPager page={paged.page} total={paged.total} onChange={paged.setPage} />
     </>
   );
 }
@@ -1512,6 +1281,10 @@ function records(value: unknown, key?: string): Record<string, unknown>[] {
   const root = recordOf(value);
   const target = key ? root[key] : value;
   return arrayOf(target);
+}
+
+function urgentNotesCount(data: PanelProps['data']): number {
+  return records(data['urgent-list'], 'urgentNotes').length;
 }
 
 function arrayOf(value: unknown): Record<string, unknown>[] {

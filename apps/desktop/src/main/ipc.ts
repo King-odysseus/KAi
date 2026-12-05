@@ -197,6 +197,7 @@ import type { ProjectStateStore } from './project-state-store';
 import type { ArchitectLoop } from './architect-loop';
 import type { ArchitectReadiness, RoleTarget } from '@kai/contracts';
 import { FileRefusalMemory, MirrorFailureMemory, syncBrainToMirror } from './brain-mirror';
+import { studioProjectName } from './studio-project-name';
 import type { BrainMirrorOutcome } from '@kai/contracts';
 import { modelBelongsToOtherAgent } from '@kai/contracts';
 import { composeRunLesson, type RunLessonInput } from './run-learning';
@@ -449,8 +450,19 @@ export function projectBrainAccess(context: IpcContext): BrainAccess {
       try {
         const resolution = await resolve(projectRoot);
         const answer = (await context.cognitive1.operation({
-          operation: 'brain-learn',
-          payload: { title: entry.title, type: entry.type, project: resolution.name, agent: 'kai', note: entry.note, ...(entry.why ? { why: entry.why } : {}), ...(entry.how ? { how: entry.how } : {}), ...(entry.tags ? { tags: entry.tags } : {}) },
+          // A draft, not memory: what a model decides to keep is read by every later run, so the user (or Overwatch,
+          // when auto-approve is on) sees it first.
+          operation: 'brain-auto-learn',
+          payload: {
+            source: 'manual',
+            require_approval: true,
+            title: entry.title,
+            type: entry.type,
+            project: resolution.name,
+            agent: 'kai',
+            fields: { note: entry.note, ...(entry.why ? { why: entry.why } : {}), ...(entry.how ? { how: entry.how } : {}) },
+            ...(entry.tags ? { tags: entry.tags.split(',').map((tag) => tag.trim()).filter(Boolean) } : {}),
+          },
         })) as { ok?: boolean; rejected?: boolean; reason?: string } | null;
         if (answer?.rejected || answer?.ok === false) return { ok: false, reason: `The brain turned this entry away: ${answer.reason || 'it did not pass the quality gate'}. Make it more specific and try again.` };
         return { ok: true };
@@ -2447,6 +2459,8 @@ export async function runConversationAgent(
   // minutes before the agent is even asked to start. See `MemoryBudget`.
   const memoryBudget = new MemoryBudget();
   const memoryEvents: PersistedEvent[] = [];
+  // Kept on the run record, so runs that had memory behind them can be compared with runs that did not.
+  let memoriesGiven: number | undefined;
   if (executionMode === 'api') {
     // The brain's own spelling of the project, when it answers in time; the local name either way. Nothing after this
     // depends on which it was.
@@ -2722,7 +2736,10 @@ export async function runConversationAgent(
         memoryBudget,
         // What was recalled, said on the run. The event type has existed all along and was never emitted, so a run
         // gave no sign of whether it had memory behind it — including when it had none because the brain was slow.
-        (summary) => memoryEvents.push(memoryEvent(conversation.id, request.agent, 'recall', summary)),
+        (summary, count) => {
+          memoriesGiven = count;
+          memoryEvents.push(memoryEvent(conversation.id, request.agent, 'recall', summary));
+        },
         buildTaskRun ? (request.focusedContext ? BUILD_PLAN_MAP_CHARACTERS : BUILD_TASK_MAP_CHARACTERS) : coachRepoMapMaxCharacters,
         ownModelRun || buildTaskRun,
         buildTaskRun,
@@ -2744,7 +2761,7 @@ export async function runConversationAgent(
         // session already has it.
         !resumeSessionId,
         undefined,
-        undefined,
+        (_summary, count) => { memoriesGiven = count; },
         coachRepoMapMaxCharacters,
       );
   // A direct API run holds the brain tools, so it is told what they are for: the Architect keeps decisions there and a
@@ -3273,6 +3290,7 @@ ${BRAIN_TOOLS_GUIDANCE}`
           ? 'local'
           : request.route === 'direct' ? 'cloud' : settings.gatewayOwnHardware ? 'local' : 'unknown',
       ...(runModel ? { model: runModel } : {}),
+      ...(memoriesGiven === undefined ? {} : { memoriesGiven }),
       outcome,
       verification,
       changes,
@@ -3716,7 +3734,7 @@ async function buildConversationContext(
   includeRepoMap = false,
   budget?: MemoryBudget,
   /** Told what recall did, so the run can say it. Optional: the context preview has nobody to tell. */
-  onRecall?: (summary: string) => void,
+  onRecall?: (summary: string, memories: number) => void,
   repoMapMaxCharacters?: number,
   /** For a model on the person's own hardware: only the files this request names, with large ones as outlines. */
   lean = false,
@@ -3730,7 +3748,7 @@ async function buildConversationContext(
     ? SKIPPED_MEMORY_NOTE
     : recall.memories.length === 0
       ? 'The brain had no memories to hand for this run.'
-      : `Used ${recall.memories.length} recalled ${recall.memories.length === 1 ? 'memory' : 'memories'} for this run.`);
+      : `Used ${recall.memories.length} recalled ${recall.memories.length === 1 ? 'memory' : 'memories'} for this run.`, recall.memories.length);
   const filesInPlay = [...new Set([...changedFilePaths(conversation), ...selectedPaths])];
   // What KAI's own runs already did here, chosen by the files this one is about. Read from the scores every scored
   // run writes, so it works with the brain stopped and never leaves the machine.
@@ -5154,10 +5172,6 @@ export async function ensureStudioDesktopProject(
   await context.projects.upsert(project);
   await broadcastSharedState(context);
   return project;
-}
-
-function studioProjectName(state: { goal: string; idea: string }): string {
-  return (state.goal.trim() || state.idea.trim() || 'Studio project').slice(0, 80);
 }
 
 async function pathExists(candidate: string): Promise<boolean> {
