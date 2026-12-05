@@ -3112,7 +3112,7 @@ export function App(): ReactNode {
       case 'settings':
         return (
           <SettingsView
-            activeProject={activeProject ? { id: activeProject.id, name: activeProject.name } : null}
+            activeProject={activeProject ? { id: activeProject.id, name: activeProject.name, path: activeProject.path } : null}
             projectTeam={projectPreferences?.agentTeam ?? null}
             onSaveProjectTeam={(team) => saveProjectTeam(team)}
             projectAutomation={projectPreferences?.automation ?? null}

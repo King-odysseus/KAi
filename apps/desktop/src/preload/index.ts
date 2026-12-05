@@ -391,6 +391,7 @@ const bridge: KaiDesktopBridge = {
   directApiCapability: () => ipcRenderer.invoke('agents:api-capability', {}),
   listProviderModels: (request) => ipcRenderer.invoke('providers:list-models', request),
   probeModel: (request) => ipcRenderer.invoke('providers:probe-model', request),
+  gatewayFeedback: (request) => ipcRenderer.invoke('gateway:feedback', request),
   testWebSearch: (request) => ipcRenderer.invoke('web-search:test', request),
   listConnectorCatalog: () => ipcRenderer.invoke('catalog:list', {}),
   installConnector: (id) => ipcRenderer.invoke('catalog:install', { id }),

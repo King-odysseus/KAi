@@ -157,6 +157,8 @@ import type { LearningBudgetGuard, LearningUsageStore } from './learning-usage';
 import { listProviderModels, mergeLocalModels } from './provider-models';
 import { probeModel } from './model-probe';
 import { modelFetch, fetchWithHeaderTimeout } from './model-transport';
+import { inGatewayProject } from './gateway-request';
+import { sendGatewayFeedback } from './gateway-feedback';
 import { resolveGatewayAddress, type GatewayAddress } from './gateway-address';
 import { testSearchSource } from './web-search';
 import { branchedConversation, rewoundConversation } from './conversation-branching';
@@ -478,7 +480,14 @@ export function registerIpc(context: IpcContext): IpcRegistry {
       // Validated before it is tracked: input that cannot be parsed never reached a handler body, so timing it
       // as an outstanding call would be reporting a call that does not exist.
       const input = parseIpcInput(channel, rawInput);
-      return trackIpcCall(channel, () => handler(input, request));
+      // Which project a model request made by this call belongs to. Looked up only if one goes to the gateway.
+      const folder = async (): Promise<string | undefined> => {
+        const named = (input as { projectId?: unknown } | undefined)?.projectId;
+        const projectId = typeof named === 'string' ? named
+          : request.session ? request.session.projectId : (await context.settings.load()).activeProjectId;
+        return projectId ? (await context.projects.list()).find((item) => item.id === projectId)?.path : undefined;
+      };
+      return trackIpcCall(channel, () => inGatewayProject(folder, () => handler(input, request)));
     });
   };
 
@@ -552,6 +561,7 @@ export function registerIpc(context: IpcContext): IpcRegistry {
       : modelFetch(url, init, { ...options, host: modelHost, statusRoot: gateway.statusRoot, apiKey });
     return probeModel(request, { ...gateway, provider: request.provider, model: request.model, host: modelHost, ...(apiKey ? { apiKey } : {}) }, fetchModel);
   });
+  handle(context, 'gateway:feedback', async (input) => sendGatewayFeedback(input, await context.settings.load(), (id) => context.credentials.get(id)));
   handle(context, 'catalog:list', async () => listConnectorCatalog());
   handle(context, 'catalog:install', async ({ id }) => {
     const server = connectorServer(id);
@@ -3203,6 +3213,7 @@ ${BRAIN_TOOLS_GUIDANCE}`
     ...(execution.generatedImages?.length ? { generatedImages: execution.generatedImages } : {}),
     ...(awaitingAnswer ? { awaitingAnswer: true } : {}),
     ...(toolDigest ? { toolDigest } : {}),
+    ...(execution.gatewayRequestId ? { gatewayRequestId: execution.gatewayRequestId } : {}),
   });
   conversation.events.push(...execution.events.map((event) => (
     event.type !== 'text.delta' && eventOffsets.has(event.id) ? { ...event, textOffset: eventOffsets.get(event.id)! } : event

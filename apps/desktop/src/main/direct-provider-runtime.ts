@@ -73,6 +73,7 @@ import { CloudSupervisionObserver, safeSupervisionExcerpt, type RuntimeSupervisi
 import { buildCommandRisk } from './build-safety';
 import { ARCHITECT_STUCK_SENTINEL } from '@kai/contracts';
 import { probeToolCalling } from './model-probe';
+import { GATEWAY_REQUEST_ID_HEADER, inGatewayProject } from './gateway-request';
 
 /** KAI's terminal tools, by the names an MCP tool is given here. */
 const TERMINAL_TOOL = /^mcp_kai[-_]terminal_/;
@@ -1250,6 +1251,11 @@ export class DesktopDirectProviderRuntime {
   }
 
   async run(...args: Parameters<DesktopDirectProviderRuntime['runLoop']>): Promise<AgentExecutionResult> {
+    // Every model request this run makes belongs to the project it is working in.
+    return inGatewayProject(args[1], () => this.runSupervised(...args));
+  }
+
+  private async runSupervised(...args: Parameters<DesktopDirectProviderRuntime['runLoop']>): Promise<AgentExecutionResult> {
     const supervisor = args[8];
     if (!supervisor) return this.runLoop(...args);
     // A look is saved with the run, not only shown while it happens, so it can be read and compared afterwards.
@@ -1835,6 +1841,8 @@ export class DesktopDirectProviderRuntime {
     let firstTextMs: number | undefined;
     let providerDurationMs = 0;
     let actualModel: string | undefined;
+    /** The gateway's id for the latest reply, which is what a thumbs up or down on this turn refers to. */
+    let gatewayRequestId: string | undefined;
     const performanceStartedAt = Date.now();
     const timeline: import('@kai/contracts').ProviderRequestTimeline = {};
     let aborted = false;
@@ -1932,6 +1940,7 @@ export class DesktopDirectProviderRuntime {
           toolRounds > 0 && !previousToolStepFailed && (request.reasoning === 'none' || request.reasoning === 'low') ? request.reasoning : undefined,
         );
         timeline.httpResponseReceivedAt ??= nowIso();
+        gatewayRequestId = response.headers.get(GATEWAY_REQUEST_ID_HEADER) ?? undefined;
         emit(lifecycleEvent(request, 'running', 'Connected; waiting for model output.', 'waiting'));
         if (!response.body) throw new Error('The provider returned no streaming response body.');
 
@@ -2285,6 +2294,7 @@ export class DesktopDirectProviderRuntime {
       outputAgent: request.agent,
       events,
       error,
+      ...(gatewayRequestId && !failed && !aborted ? { gatewayRequestId } : {}),
       performance: {
         ...(actualModel ? { actualModel } : {}),
         ...(firstResponseMs === undefined ? {} : { firstResponseMs }),

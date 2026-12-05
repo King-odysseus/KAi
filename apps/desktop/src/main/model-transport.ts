@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import type { ModelHost } from '@kai/contracts';
+import { GATEWAY_REQUEST_ID_HEADER, isChatCompletions, withGatewayFields } from './gateway-request';
 
 export interface ModelWaitStatus {
   state: 'queued' | 'running' | 'busy' | 'queue-full';
@@ -123,7 +124,8 @@ export async function modelFetch(url: string, init: ModelRequestInit, options: M
   if (options.host === 'cloud') return fetchWithHeaderTimeout(url, init);
   const timing: ModelTiming = { ...DEFAULT_MODEL_TIMING, ...options.timing };
   if (options.host === 'this-computer') return fetchFromThisComputer(url, init, timing);
-  return fetchFromOwnHardware(url, init, options, timing);
+  // Own hardware is the person's gateway: the only place its extra fields are sent.
+  return fetchFromOwnHardware(url, await withGatewayFields(url, init), options, timing);
 }
 
 async function fetchFromThisComputer(url: string, init: ModelRequestInit, timing: ModelTiming): Promise<Response> {
@@ -163,7 +165,8 @@ async function fetchFromOwnHardware(
 
   for (;;) {
     throwIfAborted(init.signal);
-    const requestId = options.statusRoot ? `kai-${randomUUID()}` : undefined;
+    // A new id for every send. Chat requests carry one through the away address too, so an answer can be rated.
+    const requestId = options.statusRoot || isChatCompletions(url) ? `kai-${randomUUID()}` : undefined;
     const giveUp = new AbortController();
     const settled = new AbortController();
     const startedAt = Date.now();
@@ -254,6 +257,7 @@ async function fetchFromOwnHardware(
       continue;
     }
     if (reported) report({ state: 'running' });
+    if (requestId) response.headers.set(GATEWAY_REQUEST_ID_HEADER, requestId);
     return response;
   }
 }

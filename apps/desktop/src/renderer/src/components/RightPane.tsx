@@ -17,6 +17,7 @@ import { ContextPanel } from './Workspace';
 import { BuildProgressPanel } from './BuildProgressPanel';
 import { TabBar } from './ui/TabBar';
 import { UiButton } from './UiButton';
+import { GatewayFeedback } from './GatewayFeedback';
 import { Markdown } from './Markdown';
 import { Composer, ComposerInput, ComposerSend, ComposerStop, ComposerToolbar } from './ui/Composer';
 import { parseLeadIdeaProposal, type LeadIdeaProposal } from './lead-idea-proposal';
@@ -319,6 +320,7 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
             {turn.role === 'assistant' ? parseLeadIdeaProposal(turn.text)
               ? <LeadIdeaProposalCard proposal={parseLeadIdeaProposal(turn.text)!} onReview={onReviewIdea} onChange={(message) => setMessage(message)} />
               : <Markdown text={stripLeadEdit(leadExplanationFromReply(turn.text).replace(/LEAD_RESULT_REVIEW\s*\n[\s\S]*?\nEND_LEAD_RESULT_REVIEW/g, ''))} /> : conversation?.leadGeneratedTurns?.some((item) => item.id === turn.id) ? <details><summary>{conversation.leadGeneratedTurns.find((item) => item.id === turn.id)!.label}</summary><Markdown text={turn.text} /></details> : <p>{turn.text}</p>}
+            {turn.role === 'assistant' && turn.gatewayRequestId && <GatewayFeedback requestId={turn.gatewayRequestId} />}
             {conversation?.leadEditProposals?.filter((proposal) => proposal.turnId === turn.id).map((proposal) => <LeadEditCard key={proposal.id} proposal={proposal} disabled={running || (conversation.leadAccess ?? 'read-only') === 'read-only'} onDecide={onDecideEdit} />)}
             {turn.role === 'assistant' && !hasLeadEdit(turn.text) && !parseLeadIdeaProposal(turn.text) && leadTaskFromReply(turn.text) && <LeadTaskCard task={leadTaskFromReply(turn.text)!} builderEnabled={builderEnabled} onSend={onSendToBuilder} onChange={setMessage} mode={conversation?.leadRecoveryTurnIds?.includes(turn.id) ? leadHandoffMode(conversation) === 'discuss' ? 'discuss' : 'ask' : leadHandoffMode(conversation)} canStart={!running && Boolean(runnableLeadTask(conversation!, turn.id))} sent={conversation?.leadDispatchedTurnIds?.includes(turn.id)} held={Boolean(leadOpenQuestion(turn.text)) && turn.id === conversation?.turns.at(-1)?.id} onStart={onStartBuilder ? () => onStartBuilder(turn.id) : undefined} />}
             {conversation && <LeadRunLinks leadId={conversation.id} turns={conversation.turns} turnId={turn.id} conversations={builderConversations} target={selection.target} reviewerTarget={conversation.leadDeliverySettings?.reviewer ?? null} inventory={inventory} running={running} onOpen={onOpenBuilder} onReview={onReviewBuilder} onRecovery={unavailableReason ? undefined : (builder, handoff, target) => onAsk(leadRecoveryPrompt(builder, handoff), target)} />}

@@ -14399,3 +14399,9 @@ button.tool-call-head:hover strong { color: var(--mint); }
 .bwm-build-options > div { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: 100%; color: var(--text-muted); font-size: 11px; }
 .bwm-doing { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bwm-time { flex: 0 0 auto; }
+
+/* Thumbs up or down on an answer from the person's own gateway. */
+.gateway-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+.gateway-feedback .message-action { margin-left: 0; }
+.gateway-feedback .message-action[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.gateway-feedback form { flex: 1 1 240px; }

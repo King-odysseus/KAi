@@ -11,7 +11,7 @@ import { ProjectAutomation } from './AutomationSettings';
 import { SaveToBrainDialog } from './SaveToBrain';
 import { changedGroups, SETTINGS_GROUP_NAMES, updateForGroups, type SettingsGroup } from './settings-groups';
 import { ThemeColors } from './ThemeColors';
-import { ACCESS_LEVELS, capabilityBundleSchema, CLI_MODEL_SUGGESTIONS, cliApiKeyCredentialId, DIRECT_PROVIDER_ORDER, EXPERIENCE_PROFILES, experienceProfile, KAI_TERMINAL_MCP_SERVER_ID, KAI_WINDOW_MCP_SERVER_ID, OPENPENCIL_MCP_SERVER_ID, PLAYWRIGHT_MCP_SERVER_ID, WORK_LEVELS, WORK_LEVEL_LABEL, THEME_MODES, WEB_SEARCH_SOURCES, WEB_SEARCH_SOURCE_LABEL, directProviderPreset, isLocalProvider, localProviderGuide, nativeSearchProvider, pickLocalModel, searchCredentialId, gatewayContextFor, modelProbeGate } from '@kai/contracts';
+import { ACCESS_LEVELS, GATEWAY_EFFORTS, capabilityBundleSchema, CLI_MODEL_SUGGESTIONS, cliApiKeyCredentialId, DIRECT_PROVIDER_ORDER, EXPERIENCE_PROFILES, experienceProfile, KAI_TERMINAL_MCP_SERVER_ID, KAI_WINDOW_MCP_SERVER_ID, OPENPENCIL_MCP_SERVER_ID, PLAYWRIGHT_MCP_SERVER_ID, WORK_LEVELS, WORK_LEVEL_LABEL, THEME_MODES, WEB_SEARCH_SOURCES, WEB_SEARCH_SOURCE_LABEL, directProviderPreset, isLocalProvider, localProviderGuide, nativeSearchProvider, pickLocalModel, searchCredentialId, gatewayContextFor, modelProbeGate } from '@kai/contracts';
 import type { AgentConfigImportPreview, AppSettings, ConnectorCatalogEntry, MemoryImprovementSuggestion, ProjectAutomation as ProjectAutomationSettings, ConfigBackup, CredentialStatus, DataLocation, LogEntry, ModelProbeInput, ModelProbeResult, ProviderModelCatalog, ServiceState, SettingsUpdate, WebSearchTestResult } from '@kai/contracts';
 import { confirmDialog } from './AppDialog';
 import { ModelField } from './ModelField';
@@ -70,7 +70,7 @@ const SERVICE_STATES: Record<ServiceState['status'], string> = {
   not_configured: 'Off',
 };
 
-export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, projectAutomation, onSaveProjectAutomation, settings, credentialStatus, dataLocations, logs, busy, services, onSave, onImportBrain, onSaveCredential, onClearCredential, onListProviderModels, onProbeModel, onListBackups, onCreateBackup, onRestoreBackup, onDeleteBackup, onControlService, destination }: { activeProject: { id: string; name: string } | null; projectTeam: AppSettings['agentTeam'] | null; onSaveProjectTeam: (team: AppSettings['agentTeam'] | null) => Promise<boolean>; projectAutomation: ProjectAutomationSettings | null; onSaveProjectAutomation: (automation: ProjectAutomationSettings | null) => Promise<boolean>; settings: AppSettings; credentialStatus: CredentialStatus; dataLocations: DataLocation[]; logs: LogEntry[]; busy: boolean; services: ServiceState[]; onSave: (update: SettingsUpdate) => Promise<boolean>; onImportBrain: () => void; onSaveCredential: (id: string, value: string) => Promise<boolean>; onClearCredential: (id: string) => Promise<boolean>; onListProviderModels: (request: { provider: AppSettings['directApi']['provider']; baseUrl: string; credentialId: string }) => Promise<ProviderModelCatalog>; onProbeModel: (request: ModelProbeInput) => Promise<ModelProbeResult>; onListBackups: () => Promise<ConfigBackup[]>; onCreateBackup: (name?: string) => Promise<ConfigBackup>; onRestoreBackup: (id: string) => Promise<void>; onDeleteBackup: (id: string) => Promise<void>; onControlService: (kind: 'cognitive1' | 'universalProxy', action: 'start' | 'restart') => void; destination?: { category: SettingsCategoryId; nonce: number } | null }): ReactNode {
+export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, projectAutomation, onSaveProjectAutomation, settings, credentialStatus, dataLocations, logs, busy, services, onSave, onImportBrain, onSaveCredential, onClearCredential, onListProviderModels, onProbeModel, onListBackups, onCreateBackup, onRestoreBackup, onDeleteBackup, onControlService, destination }: { activeProject: { id: string; name: string; path?: string } | null; projectTeam: AppSettings['agentTeam'] | null; onSaveProjectTeam: (team: AppSettings['agentTeam'] | null) => Promise<boolean>; projectAutomation: ProjectAutomationSettings | null; onSaveProjectAutomation: (automation: ProjectAutomationSettings | null) => Promise<boolean>; settings: AppSettings; credentialStatus: CredentialStatus; dataLocations: DataLocation[]; logs: LogEntry[]; busy: boolean; services: ServiceState[]; onSave: (update: SettingsUpdate) => Promise<boolean>; onImportBrain: () => void; onSaveCredential: (id: string, value: string) => Promise<boolean>; onClearCredential: (id: string) => Promise<boolean>; onListProviderModels: (request: { provider: AppSettings['directApi']['provider']; baseUrl: string; credentialId: string }) => Promise<ProviderModelCatalog>; onProbeModel: (request: ModelProbeInput) => Promise<ModelProbeResult>; onListBackups: () => Promise<ConfigBackup[]>; onCreateBackup: (name?: string) => Promise<ConfigBackup>; onRestoreBackup: (id: string) => Promise<void>; onDeleteBackup: (id: string) => Promise<void>; onControlService: (kind: 'cognitive1' | 'universalProxy', action: 'start' | 'restart') => void; destination?: { category: SettingsCategoryId; nonce: number } | null }): ReactNode {
   const [draft, setDraft] = useState(settings);
   const [credentialId, setCredentialId] = useState('provider.openai');
   const [credentialValue, setCredentialValue] = useState('');
@@ -1131,6 +1131,23 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
                 <span>Home gateway address</span>
                 <UiTextInput aria-label="Home gateway address" value={draft.gatewayHomeUrl ?? ''} placeholder="http://192.168.1.20:8000/v1" onChange={(event) => setDraft({ ...draft, gatewayHomeUrl: event.currentTarget.value.trim() || null })} />
               </label>
+              <SelectField
+                label="Thinking effort"
+                value={draft.gatewayEffort}
+                options={GATEWAY_EFFORTS.map((value) => ({ value, label: GATEWAY_EFFORT_LABEL[value] }))}
+                onChange={(value) => setDraft({ ...draft, gatewayEffort: value as AppSettings['gatewayEffort'] })}
+              />
+              {activeProject?.path && <TextField
+                label={`Gateway project name for ${activeProject.name} (blank uses the repository folder name)`}
+                value={draft.gatewayProjectNames[activeProject.path] ?? ''}
+                onChange={(name) => {
+                  const names = { ...draft.gatewayProjectNames };
+                  if (name.trim()) names[activeProject.path!] = name.slice(0, 100);
+                  else delete names[activeProject.path!];
+                  setDraft({ ...draft, gatewayProjectNames: names });
+                }}
+              />}
+              <p className="settings-note span-two">Auto thinks fully on a new task, after a failed step or a loop, and lightly on routine steps. It is the recommended choice for agent runs. While this gateway is in use, the composer's effort choice is not sent to it.</p>
               <p className="settings-note span-two">Learning Tutor and Prompt Guide keep their own provider settings. To move a helper to this hardware, select OpenAI-compatible and gateway/general in that helper’s settings. Its cloud provider remains available to select again.</p>
             </>}
             {cardSave('directApi', 'Save gateway settings', ['directApi'])}
@@ -1793,6 +1810,10 @@ type SelectOption = string | { value: string; label: string };
 function NotificationToggle({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (value: boolean) => void }): ReactNode {
   return <label className="toggle-row"><span><strong>{label}</strong><small>{hint}</small></span><Switch checked={checked} onChange={(event) => onChange(event.target.checked)} /></label>;
 }
+
+const GATEWAY_EFFORT_LABEL: Record<AppSettings['gatewayEffort'], string> = {
+  default: 'Gateway default', auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High', max: 'Max',
+};
 
 function SelectField({ label, value, options, onChange }: { label: string; value: string; options: SelectOption[]; onChange: (value: string) => void }): ReactNode {
   return <label className="field"><span>{label}</span><Select value={value} onChange={(event) => onChange(event.target.value)}>{options.map((option) => {

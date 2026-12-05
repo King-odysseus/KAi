@@ -378,6 +378,10 @@ export const DEFAULT_DESKTOP_SHORTCUTS: Readonly<Record<string, string>> = {
   'shortcuts': 'Ctrl+/',
 };
 
+/** How hard the person's own gateway model should think. `default` leaves it to the gateway. */
+export const GATEWAY_EFFORTS = ['default', 'auto', 'low', 'medium', 'high', 'max'] as const;
+export type GatewayEffort = (typeof GATEWAY_EFFORTS)[number];
+
 export const appSettingsV1Schema = z
   .object({
     schemaVersion: schemaVersionSchema,
@@ -411,6 +415,10 @@ export const appSettingsV1Schema = z
     gatewayAwayUrl: z.string().url().max(500).refine((url) => !/:1234(?:\/|$)/.test(url), 'LM Studio port 1234 is not a gateway address.').nullable().default(null),
     gatewayCredentialId: z.string().min(1).max(200).nullable().default(null),
     gatewayHomeUrl: z.string().url().max(500).refine((url) => !/:1234(?:\/|$)/.test(url), 'LM Studio port 1234 is not a gateway address.').nullable().default(null),
+    // Sent only to the person's own gateway. `default` sends no effort field, so the gateway decides.
+    gatewayEffort: z.enum(GATEWAY_EFFORTS).default('default'),
+    // Folder path to the project name the gateway should use for it; without one the repository folder's name is used.
+    gatewayProjectNames: z.record(z.string().min(1).max(1_000), z.string().min(1).max(100)).default({}),
     directApi: directApiSettingsSchema,
     // Web search and URL fetching are separate from the model connection: any model can use an external source.
     webSearch: webSearchSettingsSchema.default({}),
@@ -502,6 +510,8 @@ export const conversationTurnSchema = z
      * only; absent when the turn made no tool calls.
      */
     toolDigest: z.string().optional(),
+    /** Set on a finished answer from the person's own gateway: the id a thumbs up or down refers to. */
+    gatewayRequestId: z.string().min(1).max(200).optional(),
     /**
      * Set on an assistant turn whose own words end in a genuine question to the user (see `awaitsTheUser` in
      * `main/direct-provider-runtime.ts`). The run already ended by the time this is set — a CLI process has
@@ -702,6 +712,8 @@ export function createDefaultSettings(): AppSettings {
     experienceLevel: 'beginner',
     theme: 'code',
     activeProjectId: null,
+    gatewayEffort: 'default',
+    gatewayProjectNames: {},
     projectOrder: [],
     windowBounds: null,
     logRetentionEntries: 2000,

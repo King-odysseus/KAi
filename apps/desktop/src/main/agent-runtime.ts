@@ -129,6 +129,8 @@ export interface AgentExecutionResult {
   signInRequired?: boolean;
   /** Number of provider output/thinking cut-offs resumed during this run. */
   replyCutoffs?: number;
+  /** The person's gateway's id for the final reply of a finished run, so it can be rated. */
+  gatewayRequestId?: string;
   /** Timing and token metadata only. Never contains prompts or generated text. */
   performance?: {
     actualModel?: string;

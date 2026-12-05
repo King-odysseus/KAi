@@ -31,6 +31,7 @@ export * from './learning';
 export * from './migrations';
 export * from './model-tiers';
 export * from './model-host';
+export * from './gateway';
 export * from './model-probe';
 export * from './local-first';
 export * from './build-with-me';

@@ -157,6 +157,7 @@ import { Toggle } from './ui/Toggle';
 import { UiButton } from './UiButton';
 import { Textarea } from 'flowbite-react';
 import { UiTextInput } from './UiTextInput';
+import { GatewayFeedback } from './GatewayFeedback';
 import { parseComposerCommand, soundsLikeBigJob } from './composer-commands';
 export interface WorkspaceSendOptions {
   goal?: NormalizedGoalInput;
@@ -2809,6 +2810,7 @@ const MessageTurn = memo(function MessageTurn({ turn, brainReady, onSaveToBrain,
           <UiButton type="button" className="message-action" title="Keep this prompt as a recipe in the task picker" aria-label="Save this prompt as a recipe" onClick={() => onSaveRecipe(turn.id)}><BookmarkPlus size={12} /><span>Save as recipe</span></UiButton>
         </>
       ) : undefined} />}
+      {turn.role === 'assistant' && partLast && turn.gatewayRequestId && <GatewayFeedback requestId={turn.gatewayRequestId} />}
       {awaitingAnswer && partLast && <AnswerBox onAnswer={onAnswer} />}
     </article>
   );

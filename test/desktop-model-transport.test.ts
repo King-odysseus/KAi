@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createDefaultSettings, type AgentRunRequest } from '../packages/contracts/src';
 import { DesktopDirectProviderRuntime, streamIdleTimeout } from '../apps/desktop/src/main/direct-provider-runtime';
+import { configureGatewayRequests } from '../apps/desktop/src/main/gateway-request';
 import { modelFetch, ModelHostError, type ModelFetchOptions, type ModelTiming, type ModelWaitStatus } from '../apps/desktop/src/main/model-transport';
 
 const servers: http.Server[] = [];
@@ -97,13 +98,14 @@ describe('model transport: the person\'s own hardware', () => {
     expect(statuses.map((status) => `${status.state}:${status.position ?? ''}`)).toEqual(['queued:2', 'queued:1', 'running:']);
   });
 
-  it('says the Mac may be busy when there is no status route, without adding a request id', async () => {
+  it('says the Mac may be busy when there is no status route, still naming the request', async () => {
     const statuses: ModelWaitStatus[] = [];
     const server = await gateway((response, seen, index) => { setTimeout(() => ok(response, seen, index), 60); });
     await (await post(server.url, { onStatus: (status) => statuses.push(status) })).text();
 
     expect(server.sends).toHaveLength(1);
-    expect(server.sends[0]!.body).not.toHaveProperty('gateway_request_id');
+    // The id is what a thumbs up or down refers to, so it is sent through the away address too.
+    expect(server.sends[0]!.body?.gateway_request_id).toMatch(/^kai-/);
     expect(statuses[0]?.detail).toMatch(/may be busy/);
   });
 
@@ -332,6 +334,32 @@ describe('model transport: the agent loop', () => {
     folders.push(folder);
     return folder;
   }
+
+  it('names the project and effort, and hands back the id of the finished answer', async () => {
+    const settings = createDefaultSettings();
+    settings.gatewayEffort = 'auto';
+    configureGatewayRequests(async () => settings);
+    const server = await gateway((response) => {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Hello.' }, finish_reason: 'stop' }] })}
+
+data: [DONE]
+
+`);
+    });
+    const folder = project();
+    try {
+      const result = await runtimeFor(`${server.root}/v1`).run(request, folder);
+
+      expect(result.status).toBe('completed');
+      const last = server.sends.at(-1)!.body!;
+      expect(last).toMatchObject({ gateway_project: path.basename(folder), gateway_effort: 'auto' });
+      expect(last).not.toHaveProperty('reasoning_effort');
+      expect(result.gatewayRequestId).toBe(last.gateway_request_id);
+    } finally {
+      configureGatewayRequests(undefined);
+    }
+  });
 
   it('uses the resolved address and adds no retries of its own to a busy Mac', async () => {
     const server = await gateway((response) => json(response, 503, { error: { message: 'already swapping heavily' } }));

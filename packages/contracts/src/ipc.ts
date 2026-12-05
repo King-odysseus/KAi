@@ -7,6 +7,7 @@ import { leadEditInputSchema, leadEditDecisionSchema } from './lead-edits';
 import { composerQueueAddInputSchema, composerQueueClaimInputSchema, composerQueueConversationInputSchema, composerQueueHoldInputSchema, composerQueueSchema, composerQueueUpdateInputSchema, type ComposerQueue, type QueuedPrompt } from './composer-queue';
 import { promptPresetDeleteInputSchema, promptPresetSaveInputSchema, type PromptPresetList } from './prompt-presets';
 import { autoModelSettingsSchema } from './model-tiers';
+import { gatewayFeedbackInputSchema, type GatewayFeedbackInput, type GatewayFeedbackResult } from './gateway';
 import { modelProbeInputSchema, modelProbeResultSchema, type ModelProbeInput, type ModelProbeResult } from './model-probe';
 import {
   interviewAnswerInputSchema,
@@ -295,6 +296,7 @@ import {
   proxyServiceSettingsSchema,
   learningTutorSettingsSchema,
   experienceCaptureSettingsSchema,
+  GATEWAY_EFFORTS,
 } from './domain';
 import { webSearchSettingsSchema, webSearchSourceSchema, webSearchTestResultSchema, type WebSearchSource, type WebSearchTestResult } from './web-search';
 import { connectorCatalogEntrySchema, connectorInstallInputSchema, type ConnectorCatalogEntry } from './catalog';
@@ -499,6 +501,7 @@ export const ipcChannels = [
   'settings:update',
   'providers:list-models',
   'providers:probe-model',
+  'gateway:feedback',
   'web-search:test',
   'catalog:list',
   'catalog:install',
@@ -888,6 +891,9 @@ export const ipcInputSchemas = {
       logRetentionEntries: z.number().int().min(100).max(100_000).optional(),
       diagnosticsEnabled: z.boolean().optional(),
       gatewayOwnHardware: z.boolean().optional(),
+      gatewayEffort: z.enum(GATEWAY_EFFORTS).optional(),
+      // The whole map is sent, so clearing a name removes it.
+      gatewayProjectNames: z.record(z.string().min(1).max(1_000), z.string().min(1).max(100)).optional(),
       localFirst: z.boolean().optional(),
       localFirstHelperChoices: z.array(z.enum(['learningTutor', 'promptGuide'])).optional(),
       // The whole map is sent, so clearing a model's override removes it.
@@ -955,6 +961,7 @@ export const ipcInputSchemas = {
     })
     .strict(),
   'providers:probe-model': modelProbeInputSchema,
+  'gateway:feedback': gatewayFeedbackInputSchema,
   'web-search:test': z
     .object({
       source: webSearchSourceSchema,
@@ -1565,6 +1572,8 @@ export interface SettingsUpdate {
   mcpServers?: AppSettings['mcpServers'];
   directApi?: Partial<AppSettings['directApi']>;
   gatewayOwnHardware?: AppSettings['gatewayOwnHardware'];
+  gatewayEffort?: AppSettings['gatewayEffort'];
+  gatewayProjectNames?: AppSettings['gatewayProjectNames'];
   localFirst?: AppSettings['localFirst'];
   localFirstHelperChoices?: AppSettings['localFirstHelperChoices'];
   gatewayAwayUrl?: AppSettings['gatewayAwayUrl'];
@@ -2074,6 +2083,7 @@ export interface KaiDesktopBridge {
   directApiCapability(): Promise<IpcResponse<DirectApiCapability>>;
   listProviderModels(request: { provider: AppSettings['directApi']['provider']; baseUrl: string; credentialId: string }): Promise<IpcResponse<ProviderModelCatalog>>;
   probeModel(request: ModelProbeInput): Promise<IpcResponse<ModelProbeResult>>;
+  gatewayFeedback(request: GatewayFeedbackInput): Promise<IpcResponse<GatewayFeedbackResult>>;
   testWebSearch(request: { source: WebSearchSource; endpoint: string; credentialId: string }): Promise<IpcResponse<WebSearchTestResult>>;
   listConnectorCatalog(): Promise<IpcResponse<ConnectorCatalogEntry[]>>;
   installConnector(id: string): Promise<IpcResponse<McpServerSettings>>;

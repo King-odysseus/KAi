@@ -30,6 +30,7 @@ import { chatCompletionsUrl, DesktopDirectProviderRuntime } from './direct-provi
 import { DesktopAppCheck } from './app-check';
 import { resolveGatewayAddress } from './gateway-address';
 import { askVision, VISION_MODEL, visionConnection } from './vision-route';
+import { configureGatewayRequests, withGatewayFields } from './gateway-request';
 import { DesktopExecutionRules } from './execution-rules';
 import { listStylesheets } from './stylesheet-guard';
 import { DesktopMcpRuntime } from './mcp-runtime';
@@ -444,6 +445,7 @@ async function startApplication(): Promise<void> {
   const logger = new RedactedLogger(new RotatingLogSink(paths.logs));
   const buildIdentifier = await identifyBuild(app.getVersion());
   const settings = new SettingsService(paths.settings, fileSystem);
+  configureGatewayRequests(() => settings.load());
   const projects = new ProjectStore(paths.projects, fileSystem);
   const preferences = new ProjectPreferenceStore(paths.preferences, fileSystem);
   const teamRecord = new TeamRecordStore(path.join(paths.root, 'team-record.json'), fileSystem);
@@ -1390,7 +1392,7 @@ async function startApplication(): Promise<void> {
       const apiKey = connection ? await credentials.get(connection.credentialId) : undefined;
       if (!connection || !apiKey) return null;
       const address = await resolveGatewayAddress(connection, current, apiKey);
-      return { model: VISION_MODEL, answer: await askVision({ url: chatCompletionsUrl(address.baseUrl), apiKey }, question, images) };
+      return { model: VISION_MODEL, answer: await askVision({ url: chatCompletionsUrl(address.baseUrl), apiKey }, question, images, { fetch: async (url, init = {}) => fetch(url, await withGatewayFields(String(url), init)) }) };
     },
     sleep: checkRuntime.sleep,
   });
