@@ -34,6 +34,60 @@ export class RunScoreStore {
   }
 }
 
+/** Aggregate only timing and usage metadata; prompts, responses, paths, and project names are never included. */
+export function performanceReport(scores: readonly RunScore[]): string {
+  const measured = scores.filter((score) => score.firstResponseMs !== undefined
+    || score.firstTextMs !== undefined || score.providerDurationMs !== undefined);
+  const groups = new Map<string, RunScore[]>();
+  for (const score of measured) {
+    const model = score.providerModel ?? score.model ?? 'Model not reported';
+    const host = score.modelHost ?? 'unknown';
+    const key = `${model}\0${host}`;
+    groups.set(key, [...(groups.get(key) ?? []), score]);
+  }
+  const lines = [
+    '## Response speed and usage',
+    '',
+    `Runs with response timing: ${measured.length} of ${scores.length}.`,
+    '',
+    '| Model | Host | Samples | Median first model activity | Median first visible text | Median provider time | Median input tokens | Median output tokens | Effective output tok/s* |',
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+  ];
+  const formatMs = (values: Array<number | undefined>): string => {
+    const valuesOnly = values.filter((value): value is number => value !== undefined);
+    return valuesOnly.length ? `${Math.round(median(valuesOnly))} ms` : '—';
+  };
+  const formatTokens = (values: Array<number | undefined>): string => {
+    const valuesOnly = values.filter((value): value is number => value !== undefined);
+    return valuesOnly.length ? String(Math.round(median(valuesOnly))) : '—';
+  };
+  const formatRate = (group: readonly RunScore[]): string => {
+    const values = group.flatMap((row) => row.outputTokens !== undefined && row.providerDurationMs !== undefined && row.providerDurationMs > 0
+      ? [row.outputTokens * 1_000 / row.providerDurationMs]
+      : []);
+    return values.length ? median(values).toFixed(1) : '—';
+  };
+  for (const [key, group] of [...groups.entries()].sort((left, right) => right[1].length - left[1].length)) {
+    const [model, host] = key.split('\0');
+    lines.push(`| ${escapeTable(model ?? 'Model not reported')} | ${host} | ${group.length} | ${formatMs(group.map((row) => row.firstResponseMs))} | ${formatMs(group.map((row) => row.firstTextMs))} | ${formatMs(group.map((row) => row.providerDurationMs))} | ${formatTokens(group.map((row) => row.inputTokens))} | ${formatTokens(group.map((row) => row.outputTokens))} | ${formatRate(group)} |`);
+  }
+  if (!measured.length) lines.push('| No timing data yet | — | 0 | — | — | — | — | — | — |');
+  lines.push('',
+    '“First model activity” is the first streamed text, reasoning, or tool event in a provider request. “First visible text” is measured from KAI sending the run. Provider time sums API request and stream time, excluding tool work and automatic checks. *Effective output tok/s divides reported output tokens by provider time, so it includes prompt processing and waiting; it is not pure decode speed. Older records do not contain these measurements.',
+  );
+  return lines.join('\n');
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+}
+
+function escapeTable(value: string): string {
+  return value.replace(/[|\r\n]/g, ' ');
+}
+
 /** A run counts as clean when it finished, and neither its checks nor a fix round said otherwise. */
 export function isCleanRun(score: RunScore): boolean {
   // Missing verification is not evidence of success. Only explicit passing checks qualify.

@@ -1810,6 +1810,11 @@ export class DesktopDirectProviderRuntime {
     const errors: string[] = [];
     let inputTokens: number | undefined;
     let outputTokens: number | undefined;
+    let firstResponseMs: number | undefined;
+    let firstTextMs: number | undefined;
+    let providerDurationMs = 0;
+    let actualModel: string | undefined;
+    const performanceStartedAt = Date.now();
     let aborted = false;
     let toolRounds = 0;
     // DeepSeek's cap on tool rounds per request is far lower than the generic limit, so its runs work in blocks:
@@ -1887,7 +1892,8 @@ export class DesktopDirectProviderRuntime {
         if (providerRound === 0 && isLocalProvider(capability.provider)) {
           emit(lifecycleEvent(request, 'starting', `Waiting for the gateway to prepare model ${capability.model}. It will load the model when needed.`));
         }
-        let askedAt: number | undefined = Date.now();
+        const requestStartedAt = Date.now();
+        let askedAt: number | undefined = requestStartedAt;
         const response = await this.requestChatCompletionsResponse(
           request,
           capability,
@@ -1909,6 +1915,8 @@ export class DesktopDirectProviderRuntime {
           } catch {
             continue;
           }
+          const responseModel = stringValue(value.model);
+          if (responseModel) actualModel = responseModel.slice(0, 200);
           const streamError = providerEventError(value);
           if (streamError) roundProviderError = streamError;
           const usage = asRecord(value.usage);
@@ -1922,7 +1930,9 @@ export class DesktopDirectProviderRuntime {
           const choice = firstRecord(value.choices);
           const delta = asRecord(choice?.delta);
           if (askedAt !== undefined && (delta?.content || delta?.reasoning_content || delta?.tool_calls)) {
-            runMeasures?.firstWord(Date.now() - askedAt);
+            const elapsed = Date.now() - askedAt;
+            runMeasures?.firstWord(elapsed);
+            firstResponseMs ??= elapsed;
             askedAt = undefined;
           }
           // DeepSeek's own reasoning stream. None of it is shown — it is the model working — but its presence still
@@ -1932,6 +1942,7 @@ export class DesktopDirectProviderRuntime {
           if (reasoning && thought?.feed(reasoning) !== undefined) { looped = roundText.length; loopKind = 'hidden reasoning'; break; }
           const deltaText = chatContentText(delta?.content);
           if (deltaText) {
+            firstTextMs ??= Date.now() - performanceStartedAt;
             // Text from an earlier round would otherwise run straight into this one ("...the files.I will...").
             if (!roundText && outputParts.length > 0 && !/\s$/.test(outputParts.join('').slice(-1))) {
               outputParts.push('\n\n');
@@ -1952,6 +1963,8 @@ export class DesktopDirectProviderRuntime {
           // Ran out of room mid-turn rather than finishing, so it has to be resumed instead of treated as the end.
           if (choice?.finish_reason === 'length') truncated = true;
         }
+
+        providerDurationMs += Date.now() - requestStartedAt;
 
         if (looped !== undefined) {
           // Closing the reply is what stops the model producing it.
@@ -2229,6 +2242,14 @@ export class DesktopDirectProviderRuntime {
       outputAgent: request.agent,
       events,
       error,
+      performance: {
+        ...(actualModel ? { actualModel } : {}),
+        ...(firstResponseMs === undefined ? {} : { firstResponseMs }),
+        ...(firstTextMs === undefined ? {} : { firstTextMs }),
+        ...(providerDurationMs ? { providerDurationMs } : {}),
+        ...(inputTokens === undefined ? {} : { inputTokens }),
+        ...(outputTokens === undefined ? {} : { outputTokens }),
+      },
     };
   }
 

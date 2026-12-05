@@ -128,6 +128,15 @@ export interface AgentExecutionResult {
   signInRequired?: boolean;
   /** Number of provider output/thinking cut-offs resumed during this run. */
   replyCutoffs?: number;
+  /** Timing and token metadata only. Never contains prompts or generated text. */
+  performance?: {
+    actualModel?: string;
+    firstResponseMs?: number;
+    firstTextMs?: number;
+    providerDurationMs?: number;
+    inputTokens?: number;
+    outputTokens?: number;
+  };
 }
 
 interface ProcessChunk {

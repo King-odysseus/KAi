@@ -172,7 +172,7 @@ import { compactionTarget, type RunTarget } from './compaction-target';
 import { fullAccessGrants } from './full-access';
 import { buildGuard } from './build-guard';
 import type { DesktopEvals } from './evals';
-import { escalatedLevel, summarizeScores, type RunScoreStore } from './run-scores';
+import { escalatedLevel, performanceReport, summarizeScores, type RunScoreStore } from './run-scores';
 import { makeAgentExperience, type AgentExperienceStore } from './experience-store';
 import { suggestMemoryImprovements } from './experience-suggestions';
 import type { DesktopScheduler, ScheduledRunOutcome } from './scheduler';
@@ -1640,7 +1640,7 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     return context.changeReviewer.reviewFiles(reviewRequest ?? '', files, mode);
   });
   handle(context, 'experiences:count', async () => (await context.experiences.list()).length);
-  handle(context, 'experiences:report', async () => context.experiences.learningReport());
+  handle(context, 'experiences:report', async () => `${await context.experiences.learningReport()}\n\n${performanceReport(await context.runScores.list())}`);
   handle(context, 'experiences:training-export', async (_input, request) => {
     const records = await context.experiences.trainingExamples();
     const count = records ? records.split('\n').filter(Boolean).length : 0;
@@ -1939,12 +1939,17 @@ export async function runInteractiveAgent(
   }
   const cancelled = stop.signal.aborted || outcome.result.cancelled === true;
   if (!cancelled) {
+    const performance = outcome.result.performance;
+    const scoreModel = await modelOfRun(context, request);
+    const scoreConnection = request.apiConnection ?? settings.directApi;
     await context.runScores.add({
       at: new Date().toISOString(),
       projectId: project.id,
       agent: request.agent,
       execution: request.execution ?? 'cli',
-      ...(await modelOfRun(context, request)),
+      ...scoreModel,
+      ...(performance?.actualModel ? { providerModel: performance.actualModel } : {}),
+      ...(request.execution === 'api' ? { provider: scoreConnection.provider, modelHost: modelHostOf(scoreConnection, settings) } : {}),
       level: request.effort ?? classifyWork(request.prompt).level,
       completed: outcome.result.status === 'completed',
       checkPassed: outcome.checkPassed,
@@ -1955,6 +1960,11 @@ export async function runInteractiveAgent(
         ? { files: changedPathsOf(outcome.result.conversation).slice(0, 100) }
         : {}),
       durationMs: Date.now() - startedAt,
+      ...(performance?.firstResponseMs === undefined ? {} : { firstResponseMs: performance.firstResponseMs }),
+      ...(performance?.firstTextMs === undefined ? {} : { firstTextMs: performance.firstTextMs }),
+      ...(performance?.providerDurationMs === undefined ? {} : { providerDurationMs: performance.providerDurationMs }),
+      ...(performance?.inputTokens === undefined ? {} : { inputTokens: performance.inputTokens }),
+      ...(performance?.outputTokens === undefined ? {} : { outputTokens: performance.outputTokens }),
       ...(outcome.result.costUsd !== undefined ? { costUsd: outcome.result.costUsd } : {}),
     }).catch(() => undefined);
   }
@@ -2452,8 +2462,13 @@ export async function runConversationAgent(
   const providerDiffAt = new Map<string, number>();
   const lastLiveDiffText = new Map<string, string>();
   const generatedDiffIds = new Set<string>();
+  let modelDispatchAt = 0;
+  let firstVisibleTextMs: number | undefined;
   const emit = (original: AgentRunEvent['event']): void => {
     let event = original;
+    if (modelDispatchAt > 0 && firstVisibleTextMs === undefined && event.type === 'text.delta' && event.channel === 'assistant') {
+      firstVisibleTextMs = Date.now() - modelDispatchAt;
+    }
     if (event.type === 'cost.update' && typeof event.amountUsd === 'number') builderMeasuredCostUsd += event.amountUsd;
     if (event.type === 'text.delta') {
       // Rule 47: no long dashes in output. Held here as well as asked for, because a model forgets it mid-run.
@@ -2940,6 +2955,7 @@ ${BRAIN_TOOLS_GUIDANCE}`
         emit({ schemaVersion: 1, id: `evt_${crypto.randomUUID()}`, taskId: conversation.id, timestamp: new Date().toISOString(), agent: request.agent, type: 'notice', message: `Cloud supervision is unavailable because ${eligibility.reason}.` });
       }
     }
+    modelDispatchAt = Date.now();
     execution = executionMode === 'api'
       ? await context.directApi.run(
           executionRequest,
@@ -3019,6 +3035,10 @@ ${BRAIN_TOOLS_GUIDANCE}`
         chipContext.imagePaths,
       ));
     }
+    execution.performance = {
+      ...execution.performance,
+      ...(firstVisibleTextMs === undefined ? {} : { firstTextMs: firstVisibleTextMs }),
+    };
     if (fileFollow) execution.events.push(...await fileFollow.stop());
     await Promise.all([...liveDiffRefreshes, ...liveDiffTasks.values()]);
     execution.events.push(...liveDiffEvents);
@@ -3289,6 +3309,7 @@ ${BRAIN_TOOLS_GUIDANCE}`
     ...(cancelled ? { cancelled: true } : {}),
     ...('signInRequired' in execution && execution.signInRequired ? { signInRequired: true } : {}),
     ...(runCost !== undefined ? { costUsd: runCost } : {}),
+    ...(execution.performance ? { performance: execution.performance } : {}),
     // A crew counts these per card and splits a card that keeps looping.
     ...('replyCutoffs' in execution && execution.replyCutoffs ? { replyCutoffs: Math.min(20, execution.replyCutoffs) } : {}),
   };

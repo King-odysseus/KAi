@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { permissionRulesSchema } from './permission-rules';
 import { apiConnectionSchema } from './architect';
-import { agentIdSchema, routeModeSchema } from './primitives';
+import { agentIdSchema, providerIdSchema, routeModeSchema } from './primitives';
 
 /**
  * Per-project automation. It lives with the user's project preferences (never in the repository), so a cloned
@@ -207,6 +207,9 @@ export const runScoreSchema = z
     agent: agentIdSchema,
     execution: z.enum(['cli', 'api']),
     model: z.string().optional(),
+    providerModel: z.string().trim().min(1).max(200).optional(),
+    provider: providerIdSchema.optional(),
+    modelHost: z.enum(['this-computer', 'own-hardware', 'cloud']).optional(),
     level: z.enum(['light', 'standard', 'heavy']),
     completed: z.boolean(),
     /** Null when no check ran. */
@@ -220,6 +223,14 @@ export const runScoreSchema = z
      */
     files: z.array(z.string().min(1).max(1_024)).max(100).optional(),
     durationMs: z.number().nonnegative(),
+    /** First streamed model activity, recorded in milliseconds when the provider exposed it. */
+    firstResponseMs: z.number().int().nonnegative().optional(),
+    /** First user-visible text from submit, recorded in milliseconds. */
+    firstTextMs: z.number().int().nonnegative().optional(),
+    /** Sum of API request/stream durations, excluding tools and local automation checks. */
+    providerDurationMs: z.number().int().nonnegative().optional(),
+    inputTokens: z.number().int().nonnegative().optional(),
+    outputTokens: z.number().int().nonnegative().optional(),
     costUsd: z.number().nonnegative().optional(),
   })
   .strict();

@@ -272,6 +272,15 @@ export const agentRunResultSchema = z
     costUsd: z.number().nonnegative().optional(),
     /** Number of provider output/thinking cut-offs resumed during this run. */
     replyCutoffs: z.number().int().min(0).max(20).optional(),
+    /** Privacy-safe timing and usage metadata; never contains prompt or response text. */
+    performance: z.object({
+      actualModel: z.string().trim().min(1).max(200).optional(),
+      firstResponseMs: z.number().int().nonnegative().optional(),
+      firstTextMs: z.number().int().nonnegative().optional(),
+      providerDurationMs: z.number().int().nonnegative().optional(),
+      inputTokens: z.number().int().nonnegative().optional(),
+      outputTokens: z.number().int().nonnegative().optional(),
+    }).strict().optional(),
   })
   .strict();
 
