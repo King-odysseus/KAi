@@ -7,6 +7,7 @@ import { persistedEventV1Schema } from './events';
 import { type AgentId, agentIdSchema, autonomyModeSchema, executionModeSchema, providerIdSchema, routeModeSchema } from './primitives';
 import { goalInputSchema } from './workbench';
 import { permissionRulesSchema } from './permission-rules';
+import { providerRequestTimelineSchema, type ProviderRequestTimeline } from './request-timeline';
 
 export const agentCapabilitySchema = z
   .object({
@@ -87,7 +88,7 @@ export function helperLimitOf(choice: HelperChoice | undefined): number | null {
   return choice === 'off' ? 0 : Number(choice);
 }
 /** Thinking effort, in the words the CLIs themselves use. */
-export const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const REASONING_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export const reasoningEffortSchema = z.enum(REASONING_EFFORTS);
 export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;
 
@@ -233,12 +234,14 @@ export const CLI_EFFORT_LEVELS: Record<AgentId, readonly ReasoningEffort[]> = {
 };
 
 export const REASONING_LABEL: Record<ReasoningEffort, string> = {
+  none: 'None',
   low: 'Light',
   medium: 'Balanced',
   high: 'Deep',
   xhigh: 'Very deep',
   max: 'Maximum',
 };
+
 
 /** True when `effort` is something this agent's CLI accepts. */
 export function effortFitsAgent(agent: AgentId, effort: string | undefined): effort is ReasoningEffort {
@@ -280,6 +283,7 @@ export const agentRunResultSchema = z
       providerDurationMs: z.number().int().nonnegative().optional(),
       inputTokens: z.number().int().nonnegative().optional(),
       outputTokens: z.number().int().nonnegative().optional(),
+      timeline: providerRequestTimelineSchema.optional(),
     }).strict().optional(),
   })
   .strict();

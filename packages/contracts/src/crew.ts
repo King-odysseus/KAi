@@ -57,6 +57,8 @@ export const crewRoleSchema = z
     // The provider (DeepSeek, OpenAI, a local server...) when `execution` is `api`. Left out, Settings' direct API is used.
     api: apiConnectionSchema.optional(),
     model: modelNameSchema.optional(),
+    /** Direct API reasoning effort for routine tool steps. */
+    reasoning: z.enum(['none', 'low']).optional(),
     access: z.enum(['read', 'edit']),
     subAgents: crewSubAgentsSchema.default({ max: 0 }),
     instructions: z.string().max(2_000).default(''),

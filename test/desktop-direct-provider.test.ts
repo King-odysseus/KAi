@@ -466,6 +466,74 @@ describe('desktop direct provider runtime', () => {
 
     expect(result).toMatchObject({ status: 'completed', output: 'DeepSeek ready.' });
     expect(requests[0]).toMatchObject({ path: '/v1/chat/completions', body: { model: 'deepseek-reasoner' } });
+    expect(result).toMatchObject({
+      performance: {
+        timeline: {
+          requestSentAt: expect.any(String),
+          httpResponseReceivedAt: expect.any(String),
+          firstStreamEventAt: expect.any(String),
+          firstReasoningContentAt: expect.any(String),
+          firstVisibleAnswerAt: expect.any(String),
+          completedAt: expect.any(String),
+        },
+      },
+    });
+    expect(result.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'agent.lifecycle', stage: 'reasoning' }),
+      expect.objectContaining({ type: 'agent.lifecycle', stage: 'writing' }),
+    ]));
+  });
+
+  it('keeps the first Chat Completions request at full effort and lowers successful routine tool steps', async () => {
+    await writeFile(path.join(isolatedProjectRoot, 'notes.txt'), 'Useful context.\n');
+    const requests: Array<Record<string, unknown>> = [];
+    const server = http.createServer((request, response) => {
+      let raw = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk) => { raw += chunk; });
+      request.on('end', () => {
+        requests.push(JSON.parse(raw) as Record<string, unknown>);
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        if (requests.length === 1) {
+          const call = { index: 0, id: 'read-note', type: 'function', function: { name: 'read_file', arguments: '{"path":"notes.txt"}' } };
+          response.end(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`);
+        } else response.end('data: {"choices":[{"delta":{"content":"Read it."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      });
+    });
+    const baseUrl = await listen(server);
+    const runtime = new DesktopDirectProviderRuntime(settingsPort(chatProviderSettings(baseUrl, 'deepseek', 'deepseek-chat')), credentialPort('provider.deepseek', 'test'));
+    const result = await runtime.run({ ...runRequest(), reasoning: 'low' }, isolatedProjectRoot);
+
+    expect(result.output).toBe('Read it.');
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toHaveProperty('reasoning_effort');
+    expect(requests[1]).toMatchObject({ reasoning_effort: 'low' });
+    expect(result.performance?.timeline?.firstToolCallAt).toEqual(expect.any(String));
+    expect((requests[1]!.messages as Array<Record<string, unknown>>).some((message) => message.tool_call_id === 'read-note')).toBe(true);
+  });
+
+  it('uses full effort after a failed routine tool step', async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    const server = http.createServer((request, response) => {
+      let raw = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk) => { raw += chunk; });
+      request.on('end', () => {
+        requests.push(JSON.parse(raw) as Record<string, unknown>);
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        if (requests.length === 1) {
+          const call = { index: 0, id: 'read-missing', type: 'function', function: { name: 'read_file', arguments: '{"path":"missing.txt"}' } };
+          response.end(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`);
+        } else response.end('data: {"choices":[{"delta":{"content":"The file is missing."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      });
+    });
+    const baseUrl = await listen(server);
+    const runtime = new DesktopDirectProviderRuntime(settingsPort(chatProviderSettings(baseUrl, 'deepseek', 'deepseek-chat')), credentialPort('provider.deepseek', 'test'));
+    await runtime.run({ ...runRequest(), reasoning: 'none' }, isolatedProjectRoot);
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toHaveProperty('reasoning_effort');
+    expect(requests[1]).not.toHaveProperty('reasoning_effort');
   });
 
   it('keeps a DeepSeek run going past its per-request tool limit instead of handing the task back', async () => {

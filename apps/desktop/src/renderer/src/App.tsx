@@ -249,6 +249,7 @@ function loadDefaultHelperChoice(): HelperChoice {
 }
 
 function reasoningFor(agent: AgentId, execution: ExecutionMode, reasoning: string | undefined): ReasoningEffort | '' {
+  if (execution === 'api') return reasoning === 'none' || reasoning === 'low' ? reasoning : '';
   return execution === 'cli' && effortFitsAgent(agent, reasoning) ? reasoning : '';
 }
 
@@ -3293,7 +3294,7 @@ export function App(): ReactNode {
                 updateComposerSelection({ style });
               }}
               selectedReasoning={selectedWorkspaceReasoning}
-              reasoningLevels={executionMode === 'cli' ? CLI_EFFORT_LEVELS[selectedAgent] : []}
+              reasoningLevels={executionMode === 'api' ? ['none', 'low'] : CLI_EFFORT_LEVELS[selectedAgent]}
               onSelectReasoning={(reasoning) => updateComposerSelection({ reasoning })}
               interruptedRuns={interruptedRuns}
               onOpenRecovery={() => openOperations('recovery')}

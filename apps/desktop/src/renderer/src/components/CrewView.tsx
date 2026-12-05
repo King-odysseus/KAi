@@ -679,7 +679,15 @@ function describeEvent(event: PersistedEvent): string | null {
     case 'file.edit.applied': return `Edited ${baseName(event.filePath)}`;
     case 'file.change': return `${event.action === 'created' ? 'Created' : event.action === 'deleted' ? 'Deleted' : 'Edited'} ${baseName(event.path)}`;
     case 'text.delta': return event.channel === 'assistant' ? 'Writing its reply' : null;
-    case 'agent.lifecycle': return event.status === 'starting' ? 'Starting the agent' : null;
+    case 'agent.lifecycle': {
+      if (event.stage === 'connecting') return 'Connecting to model';
+      if (event.stage === 'waiting') return event.detail?.startsWith('Waiting for your hardware:') ? event.detail : 'Waiting for model output';
+      if (event.stage === 'reasoning') return 'Reasoning';
+      if (event.stage === 'writing') return 'Writing an answer';
+      if (event.stage === 'tool') return 'Calling a tool';
+      if (event.stage === 'completed') return 'Completed';
+      return event.status === 'starting' ? 'Starting the agent' : null;
+    }
     default: return null;
   }
 }
@@ -995,6 +1003,7 @@ function CrewTab({ directApi, config, readOnly, capabilityOf, agentCapabilities,
                   </Select>
                 </label>
                 <ModelField labelClassName="workflow-field crew-field-wide" label="Model" disabled={readOnly} value={role.model ?? ''} models={choice === 'api' ? directProviderPreset(apiTarget.api!.provider).models : CLI_MODEL_SUGGESTIONS[role.agent]} emptyLabel={choice === 'api' ? 'Default for this provider' : 'Default for this agent'} onChange={(value) => onRole(role.id, { model: value.trim() || undefined })} />
+                {choice === 'api' && <label className="workflow-field"><span>Reasoning</span><Select disabled={readOnly} value={role.reasoning ?? 'default'} onChange={(event) => onRole(role.id, { reasoning: event.target.value === 'default' ? undefined : event.target.value as 'none' | 'low' })}><option value="default">Provider default</option><option value="none">None for routine tool steps</option><option value="low">Low for routine tool steps</option></Select></label>}
               </div>
               <div className="crew-subagents">
                 <span><strong>Sub-agents</strong><small>{role.subAgents.max === 0 ? 'Works alone' : `Up to ${role.subAgents.max} helpers on a task`}</small></span>

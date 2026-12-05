@@ -736,7 +736,7 @@ function hostOf(capability: DirectApiCapability): ModelHost | undefined {
 }
 
 function waitMessage(capability: DirectApiCapability, status: ModelWaitStatus): string {
-  if (status.state === 'running') return `${capability.model} has started on this request.`;
+  if (status.state === 'running') return status.detail || `${capability.model} has started on this request.`;
   // Every waiting message starts the same way, which is how the screen tells waiting from working.
   if (status.state === 'queued') {
     const place = status.position !== undefined ? `queue position ${status.position}.` : '';
@@ -822,7 +822,7 @@ export class DesktopDirectProviderRuntime {
       ...(capability.statusRoot ? { statusRoot: capability.statusRoot } : {}),
       ...(this.options.modelTiming ? { timing: this.options.modelTiming } : {}),
       // A run waiting its turn is a running run: the screen reads the wait from this event while it is the latest.
-      onStatus: (status) => emit(lifecycleEvent(request, status.state === 'running' ? 'starting' : 'running', waitMessage(capability, status))),
+      onStatus: (status) => emit(lifecycleEvent(request, 'running', waitMessage(capability, status), gatewayStage(status))),
     });
     // The person's own hardware queues requests itself, and one can wait hours: it must not hold a pacing slot that a
     // cloud run is waiting for.
@@ -1499,6 +1499,7 @@ export class DesktopDirectProviderRuntime {
     const generatedImages = new Map<string, string>();
     const errors: string[] = [];
     let previousResponseId = resumeResponseId;
+    const timeline: import('@kai/contracts').ProviderRequestTimeline = {};
     let inputTokens: number | undefined;
     let outputTokens: number | undefined;
     let aborted = false;
@@ -1541,6 +1542,8 @@ export class DesktopDirectProviderRuntime {
         let roundText = '';
         let roundProviderError: string | undefined;
 
+        timeline.requestSentAt ??= nowIso();
+        emit(lifecycleEvent(request, 'running', `Connecting to ${capability.displayName}.`, 'connecting'));
         const response = await this.requestProviderResponse(
           request,
           capability,
@@ -1553,9 +1556,12 @@ export class DesktopDirectProviderRuntime {
           !forceFinalAnswer,
           availableBuiltinTools(toolRuntime, request),
         );
+        timeline.httpResponseReceivedAt ??= nowIso();
+        emit(lifecycleEvent(request, 'running', 'Connected; waiting for model output.', 'waiting'));
         if (!response.body) throw new Error('The provider returned no streaming response body.');
 
         for await (const streamEvent of readSseEvents(response.body, streamIdleTimeout(capability))) {
+          timeline.firstStreamEventAt ??= nowIso();
           if (streamEvent.data === '[DONE]') break;
           let value: Record<string, unknown>;
           try {
@@ -1565,24 +1571,36 @@ export class DesktopDirectProviderRuntime {
           }
 
           const type = streamEvent.event || stringValue(value.type) || '';
+          if ((type.includes('reasoning') || type.includes('analysis')) && (value.delta || value.text)) {
+            timeline.firstReasoningContentAt ??= nowIso();
+            emit(lifecycleEvent(request, 'running', 'The model is reasoning.', 'reasoning'));
+          }
           if (type === 'response.created') {
             previousResponseId = responseIdFrom(value) ?? previousResponseId;
             continue;
           }
           if (type === 'response.output_item.added' || type === 'response.output_item.done') {
             const item = asRecord(value.item);
+            if (stringValue(item?.type) === 'function_call') {
+              timeline.firstToolCallAt ??= nowIso();
+              emit(lifecycleEvent(request, 'running', 'Calling a tool.', 'tool'));
+            }
             rememberToolCall(pendingToolCalls, item);
             const image = generatedImageFromOutputItem(item);
             if (image) generatedImages.set(image.id, image.dataUrl);
             continue;
           }
           if (type === 'response.function_call_arguments.delta' || type === 'response.function_call_arguments.done') {
+            timeline.firstToolCallAt ??= nowIso();
+            emit(lifecycleEvent(request, 'running', 'Calling a tool.', 'tool'));
             rememberToolArguments(pendingToolCalls, value);
             continue;
           }
           if (type === 'response.output_text.delta') {
             const delta = stringValue(value.delta);
             if (delta) {
+              timeline.firstVisibleAnswerAt ??= nowIso();
+              emit(lifecycleEvent(request, 'running', 'Writing an answer.', 'writing'));
               const shown = (roundText ? '' : roundBreak(outputParts)) + delta;
               roundText += delta;
               outputParts.push(shown);
@@ -1746,11 +1764,13 @@ export class DesktopDirectProviderRuntime {
         recoverable: true,
       });
     }
+    timeline.completedAt ??= nowIso();
     emit(
       lifecycleEvent(
         request,
         aborted ? 'cancelled' : failed ? 'failed' : 'completed',
         aborted ? `${capability.displayName} stopped before it finished.` : failed ? error || `${capability.displayName} failed.` : `${capability.displayName} completed.`,
+        aborted || failed ? undefined : 'completed',
       ),
     );
 
@@ -1761,6 +1781,7 @@ export class DesktopDirectProviderRuntime {
       ...(generatedImages.size > 0 ? { generatedImages: [...generatedImages.values()].slice(0, 6).map((dataUrl, index) => ({ name: `Generated image ${index + 1}.png`, dataUrl })) } : {}),
       outputAgent: request.agent,
       events,
+      performance: { timeline },
       sessionId: previousResponseId,
       error,
     };
@@ -1815,8 +1836,10 @@ export class DesktopDirectProviderRuntime {
     let providerDurationMs = 0;
     let actualModel: string | undefined;
     const performanceStartedAt = Date.now();
+    const timeline: import('@kai/contracts').ProviderRequestTimeline = {};
     let aborted = false;
     let toolRounds = 0;
+    let previousToolStepFailed = false;
     // DeepSeek's cap on tool rounds per request is far lower than the generic limit, so its runs work in blocks:
     // after each block the history is compacted and the run carries on in a fresh request.
     const deepSeek = isDeepSeekCapability(capability);
@@ -1894,6 +1917,8 @@ export class DesktopDirectProviderRuntime {
         }
         const requestStartedAt = Date.now();
         let askedAt: number | undefined = requestStartedAt;
+        timeline.requestSentAt ??= nowIso();
+        emit(lifecycleEvent(request, 'running', `Connecting to ${capability.displayName}.`, 'connecting'));
         const response = await this.requestChatCompletionsResponse(
           request,
           capability,
@@ -1904,10 +1929,14 @@ export class DesktopDirectProviderRuntime {
           emit,
           !forceFinalAnswer,
           availableBuiltinTools(toolRuntime, request),
+          toolRounds > 0 && !previousToolStepFailed && (request.reasoning === 'none' || request.reasoning === 'low') ? request.reasoning : undefined,
         );
+        timeline.httpResponseReceivedAt ??= nowIso();
+        emit(lifecycleEvent(request, 'running', 'Connected; waiting for model output.', 'waiting'));
         if (!response.body) throw new Error('The provider returned no streaming response body.');
 
         for await (const streamEvent of readSseEvents(response.body, streamIdleTimeout(capability))) {
+          timeline.firstStreamEventAt ??= nowIso();
           if (streamEvent.data === '[DONE]') break;
           let value: Record<string, unknown>;
           try {
@@ -1938,11 +1967,17 @@ export class DesktopDirectProviderRuntime {
           // DeepSeek's own reasoning stream. None of it is shown — it is the model working — but its presence still
           // means the turn produced something, so a turn that only reasoned is not mistaken for an empty reply.
           const reasoning = stringValue(delta?.reasoning_content);
-          if (reasoning) roundThinking = true;
+          if (reasoning) {
+            roundThinking = true;
+            timeline.firstReasoningContentAt ??= nowIso();
+            if (!roundText) emit(lifecycleEvent(request, 'running', 'The model is reasoning.', 'reasoning'));
+          }
           if (reasoning && thought?.feed(reasoning) !== undefined) { looped = roundText.length; loopKind = 'hidden reasoning'; break; }
           const deltaText = chatContentText(delta?.content);
           if (deltaText) {
+            timeline.firstVisibleAnswerAt ??= nowIso();
             firstTextMs ??= Date.now() - performanceStartedAt;
+            if (!roundText) emit(lifecycleEvent(request, 'running', 'Writing an answer.', 'writing'));
             // Text from an earlier round would otherwise run straight into this one ("...the files.I will...").
             if (!roundText && outputParts.length > 0 && !/\s$/.test(outputParts.join('').slice(-1))) {
               outputParts.push('\n\n');
@@ -1954,7 +1989,12 @@ export class DesktopDirectProviderRuntime {
             looped = spoken?.feed(deltaText);
             if (looped !== undefined) { loopKind = 'visible text'; break; }
           }
-          for (const toolCall of chatToolDeltas(delta?.tool_calls)) {
+          const toolDeltas = chatToolDeltas(delta?.tool_calls);
+          if (toolDeltas.length) {
+            timeline.firstToolCallAt ??= nowIso();
+            emit(lifecycleEvent(request, 'running', 'Calling a tool.', 'tool'));
+          }
+          for (const toolCall of toolDeltas) {
             rememberChatToolCall(pendingToolCalls, toolCall);
           }
           if (choice?.finish_reason === 'error') {
@@ -2118,6 +2158,7 @@ export class DesktopDirectProviderRuntime {
           messages.push(result);
         }
         if (visualParts.length) messages.push({ role: 'user', content: visualParts });
+        previousToolStepFailed = (toolResults as ChatMessage[]).some((result) => typeof result.content === 'string' && toolResultFailed(result.content));
         segmentRounds += 1;
         const leadNeedsAnswer = isLeadRun(request) && (toolRuntime.guard.wrapUpRequested || toolRounds >= totalToolRoundLimit || segmentRounds >= segmentLimit || (!memory && shouldCompactRun(messages, segmentStart, compactAt, lastContextTokens, fixedTokens())));
         if (!forceFinalAnswer && leadNeedsAnswer) {
@@ -2226,10 +2267,12 @@ export class DesktopDirectProviderRuntime {
         recoverable: true,
       });
     }
+    timeline.completedAt ??= nowIso();
     emit(lifecycleEvent(
       request,
       aborted ? 'cancelled' : failed ? 'failed' : 'completed',
       aborted ? `${capability.displayName} stopped before it finished.` : failed ? error || `${capability.displayName} failed.` : `${capability.displayName} completed.`,
+      aborted || failed ? undefined : 'completed',
     ));
     const measured = runMeasures?.summary();
     if (measured) emit(noticeEvent(request, measured));
@@ -2249,6 +2292,7 @@ export class DesktopDirectProviderRuntime {
         ...(providerDurationMs ? { providerDurationMs } : {}),
         ...(inputTokens === undefined ? {} : { inputTokens }),
         ...(outputTokens === undefined ? {} : { outputTokens }),
+        timeline,
       },
     };
   }
@@ -2956,6 +3000,7 @@ export class DesktopDirectProviderRuntime {
     emit: (event: PersistedEvent) => void,
     includeTools = true,
     builtinToolDefinitions: readonly unknown[] = projectToolDefinitions,
+    routineReasoningEffort?: 'none' | 'low',
   ): Promise<Response> {
     const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
     const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
@@ -2974,6 +3019,7 @@ export class DesktopDirectProviderRuntime {
             messages,
             stream: true,
             stream_options: { include_usage: true },
+            ...(routineReasoningEffort ? { reasoning_effort: routineReasoningEffort } : {}),
             ...(includeTools
               ? { tools: chatToolDefinitions(providerToolsFor(request, [...builtinToolDefinitions, ...externalToolDefinitions])), tool_choice: 'auto' }
               : {}),
@@ -4827,6 +4873,7 @@ function lifecycleEvent(
   request: AgentRunRequest,
   status: 'starting' | 'running' | 'completed' | 'failed' | 'cancelled',
   detail: string,
+  stage?: 'connecting' | 'waiting' | 'reasoning' | 'writing' | 'tool' | 'completed',
 ): PersistedEvent {
   return {
     schemaVersion: 1,
@@ -4837,7 +4884,16 @@ function lifecycleEvent(
     type: 'agent.lifecycle',
     status,
     detail,
+    ...(stage ? { stage } : {}),
   };
+}
+
+function gatewayStage(status: ModelWaitStatus): 'waiting' | 'reasoning' | 'writing' | 'tool' {
+  const stage = status.stage?.toLowerCase() ?? '';
+  if (/reason|think/.test(stage)) return 'reasoning';
+  if (/write|answer|generate/.test(stage)) return 'writing';
+  if (/tool|function|call/.test(stage)) return 'tool';
+  return 'waiting';
 }
 
 function eventId(): string {

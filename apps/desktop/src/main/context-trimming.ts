@@ -8,7 +8,7 @@ export const TRIM_TRIGGER_CHARS = 100_000;
 export const TRIM_TARGET_CHARS = 50_000;
 export const KEEP_RECENT_RESULTS = 8;
 const MIN_TRIMMABLE_CHARS = 600;
-const PREVIEW_CHARS = 140;
+const PREVIEW_CHARS = 220;
 
 /** One tool result inside a provider's message list, with a way to read its size and replace its text. */
 interface ResultSlot {
@@ -22,7 +22,14 @@ export function trimNote(length: number, preview: string): string {
 }
 
 function previewOf(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().slice(0, PREVIEW_CHARS);
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const paths = lines.filter((line) => /(?:^|\s)(?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?[\w@.-]+(?:[\\/][\w@.-]+)+\.[\w.-]+/.test(line));
+  const findings = lines.filter((line) => /\b(error|failed|failure|warning|exit code|assert|expected|received|exception|traceback|passed|failed tests?)\b/i.test(line));
+  const opening = lines.slice(0, 2);
+  const ending = lines.slice(-2);
+  const chosen = [...new Set([...opening, ...paths.slice(0, 3), ...findings.slice(0, 3), ...ending])];
+  const summary = chosen.map((line) => line.replace(/\s+/g, ' ').slice(0, PREVIEW_CHARS)).join(' | ');
+  return summary.length <= 900 ? summary : `${summary.slice(0, 897)}…`;
 }
 
 /** Trims the oldest results among `slots` (in order) and returns how many were replaced. */

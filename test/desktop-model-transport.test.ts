@@ -232,7 +232,7 @@ describe('model transport: the person\'s own hardware', () => {
 
   it('reads the gateway\'s own status words, and shows no position of 0', async () => {
     const statuses: ModelWaitStatus[] = [];
-    const words = [{ status: 'queued', position: 2, detail: '' }, { status: 'preparing', position: 0, detail: '' }, { status: 'running', position: 0, detail: 'Generating.' }, { status: 'done', position: 0 }];
+    const words = [{ status: 'queued', position: 2, stage: 'queued', detail: '' }, { status: 'preparing', position: 0, stage: 'loading-model', detail: '' }, { status: 'running', position: 0, stage: 'reasoning', detail: 'Generating.' }, { status: 'done', position: 0 }];
     const server = await gateway(
       (response, seen, index) => { setTimeout(() => ok(response, seen, index), 150); },
       (response, _seen, index) => json(response, 200, words[Math.min(index, words.length - 1)]),
@@ -240,9 +240,9 @@ describe('model transport: the person\'s own hardware', () => {
     await (await post(server.url, { statusRoot: server.root, onStatus: (status) => statuses.push(status) })).text();
 
     expect(statuses.slice(0, 3)).toEqual([
-      { state: 'queued', position: 2 },
-      { state: 'queued', detail: 'Preparing the model.' },
-      { state: 'running', detail: 'Generating.' },
+      { state: 'queued', position: 2, stage: 'queued' },
+      { state: 'queued', detail: 'Preparing the model.', stage: 'loading-model' },
+      { state: 'running', detail: 'Generating.', stage: 'reasoning' },
     ]);
     expect(statuses.every((status) => !String(status.detail ?? '').includes('done'))).toBe(true);
   });

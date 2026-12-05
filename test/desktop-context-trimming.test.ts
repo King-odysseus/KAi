@@ -43,6 +43,19 @@ describe('trimming old tool results', () => {
     expect(JSON.stringify(messages)).toBe(snapshot);
   });
 
+  it('keeps a tool call id, file path, and useful error excerpt in an older trimmed result', () => {
+    const messages = [
+      { role: 'assistant', content: null, tool_calls: [{ id: 'call-keep-17', type: 'function', function: { name: 'run_command', arguments: '{"command":"npm test"}' } }] },
+      { role: 'tool', tool_call_id: 'call-keep-17', content: `Read src/features/checkout.ts\n${'ordinary output '.repeat(8_000)}\nError: expected status 200 but received 500\nFinal hint: missing checkout route` },
+      ...Array.from({ length: 12 }, (_, index) => ({ role: 'tool', tool_call_id: `call-${index}`, content: big(`older-${index}`) })),
+    ];
+    expect(trimChatToolResults(messages)).toBeGreaterThan(0);
+    expect(messages[1]!.tool_call_id).toBe('call-keep-17');
+    expect(messages[1]!.content).toContain('src/features/checkout.ts');
+    expect(messages[1]!.content).toContain('Error: expected status 200 but received 500');
+    expect(messages[1]!.content).toContain('Final hint: missing checkout route');
+  });
+
   it('trims Anthropic tool_result blocks and Gemini functionResponse parts', () => {
     const anthropic = Array.from({ length: 20 }, (_, index) => ({
       role: 'user',

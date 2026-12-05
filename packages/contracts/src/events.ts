@@ -163,6 +163,7 @@ export const agentLifecycleEventSchema = eventBaseSchema.extend({
   type: z.literal('agent.lifecycle'),
   status: z.enum(['starting', 'running', 'paused', 'completed', 'failed', 'cancelled', 'interrupted']),
   detail: z.string().optional(),
+  stage: z.enum(['connecting', 'waiting', 'reasoning', 'writing', 'tool', 'completed']).optional(),
 });
 
 export const rawFallbackEventSchema = eventBaseSchema.extend({

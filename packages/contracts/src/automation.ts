@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { permissionRulesSchema } from './permission-rules';
 import { apiConnectionSchema } from './architect';
 import { agentIdSchema, providerIdSchema, routeModeSchema } from './primitives';
+import { providerRequestTimelineSchema } from './request-timeline';
 
 /**
  * Per-project automation. It lives with the user's project preferences (never in the repository), so a cloned
@@ -231,6 +232,8 @@ export const runScoreSchema = z
     providerDurationMs: z.number().int().nonnegative().optional(),
     inputTokens: z.number().int().nonnegative().optional(),
     outputTokens: z.number().int().nonnegative().optional(),
+    /** Local provider request/stream timestamps captured by KAI; absent for older records and CLI runs. */
+    requestTimeline: providerRequestTimelineSchema.optional(),
     costUsd: z.number().nonnegative().optional(),
   })
   .strict();

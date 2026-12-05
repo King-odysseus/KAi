@@ -12,6 +12,7 @@ import type {
   PermissionKey,
   PermissionRule,
   PersistedEvent,
+  ProviderRequestTimeline,
 } from '@kai/contracts';
 import { CLI_API_KEY_ENV, effortFitsAgent } from '@kai/contracts';
 import { buildGuard } from './build-guard';
@@ -136,6 +137,7 @@ export interface AgentExecutionResult {
     providerDurationMs?: number;
     inputTokens?: number;
     outputTokens?: number;
+    timeline?: ProviderRequestTimeline;
   };
 }
 

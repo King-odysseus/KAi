@@ -1965,6 +1965,7 @@ export async function runInteractiveAgent(
       ...(performance?.providerDurationMs === undefined ? {} : { providerDurationMs: performance.providerDurationMs }),
       ...(performance?.inputTokens === undefined ? {} : { inputTokens: performance.inputTokens }),
       ...(performance?.outputTokens === undefined ? {} : { outputTokens: performance.outputTokens }),
+      ...(performance?.timeline ? { requestTimeline: performance.timeline } : {}),
       ...(outcome.result.costUsd !== undefined ? { costUsd: outcome.result.costUsd } : {}),
     }).catch(() => undefined);
   }

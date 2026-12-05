@@ -14,6 +14,8 @@ import type { ModelHost } from '@kai/contracts';
 
 export interface ModelWaitStatus {
   state: 'queued' | 'running' | 'busy' | 'queue-full';
+  /** Exact gateway stage when its authenticated status route supplies one. */
+  stage?: string;
   position?: number;
   detail?: string;
 }
@@ -147,7 +149,7 @@ async function fetchFromOwnHardware(
 ): Promise<Response> {
   let reported = '';
   const report = (status: ModelWaitStatus): void => {
-    const key = `${status.state}|${status.position ?? ''}`;
+    const key = `${status.state}|${status.position ?? ''}|${status.stage ?? ''}|${status.detail ?? ''}`;
     if (key === reported) return;
     reported = key;
     options.onStatus?.(status);
@@ -375,6 +377,7 @@ function bodyStream(message: http.IncomingMessage): ReadableStream<Uint8Array> {
 
 interface QueueRecord {
   state: ModelWaitStatus['state'] | 'done' | 'failed' | 'unknown';
+  stage?: string;
   position?: number;
   detail?: string;
   /** The gateway's own word for the state, shown when KAI does not recognise it. */
@@ -399,7 +402,7 @@ async function readStatus(
     });
     if (response.status === 404) return 'missing';
     if (!response.ok) return 'unreachable';
-    const value = await response.json() as { status?: unknown; detail?: unknown; position?: unknown };
+    const value = await response.json() as { status?: unknown; stage?: unknown; detail?: unknown; position?: unknown };
     const status = typeof value.status === 'string' ? value.status.toLowerCase() : '';
     // The gateway's words: queued, preparing, running, done, failed, cancelled. Anything else is shown as it is.
     const state: QueueRecord['state'] = status === 'failed' || status === 'cancelled' ? 'failed'
@@ -410,11 +413,13 @@ async function readStatus(
             : 'unknown';
     // A position is given only to a queued request; elsewhere the gateway sends 0.
     const position = typeof value.position === 'number' && value.position > 0 ? value.position : undefined;
+    const stage = typeof value.stage === 'string' && value.stage ? value.stage.slice(0, 80) : undefined;
     const detail = typeof value.detail === 'string' && value.detail ? value.detail.slice(0, 300)
       : status === 'preparing' ? 'Preparing the model.' : undefined;
     return {
       state,
       status: status.slice(0, 40),
+      ...(stage ? { stage } : {}),
       ...(position !== undefined ? { position } : {}),
       ...(detail ? { detail } : {}),
     };
@@ -464,12 +469,14 @@ async function watchQueue(
     if (record.state === 'queued' || record.state === 'running') {
       report({
         state: record.state,
+        ...(record.stage ? { stage: record.stage } : {}),
         ...(record.position !== undefined ? { position: record.position } : {}),
         ...(record.detail ? { detail: record.detail } : {}),
       });
     } else if (record.state === 'unknown') {
       report({
         state: 'queued',
+        ...(record.stage ? { stage: record.stage } : {}),
         ...(record.position !== undefined ? { position: record.position } : {}),
         detail: `The Mac reports "${record.status || 'no status'}"${record.detail ? `: ${record.detail}` : ''}. Still waiting; press Stop if this goes on.`,
       });
