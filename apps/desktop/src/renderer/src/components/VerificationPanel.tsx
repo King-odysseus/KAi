@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { FileVerificationState, ProjectRecord, VerificationOverview } from '@kai/contracts';
 import { relativeTime, unwrap } from '../types';
 import { confirmDialog } from './AppDialog';
+import { ListPager, usePaged } from './ListPager';
 import { UiButton } from './UiButton';
 import { UiTextInput } from './UiTextInput';
 
@@ -23,6 +24,10 @@ export function VerificationPanel({ activeProject }: { activeProject: ProjectRec
   const [command, setCommand] = useState('');
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const files = usePaged(overview?.files ?? []);
+  const history = usePaged(overview?.history ?? []);
+  const setFilesPage = files.setPage;
+  const setHistoryPage = history.setPage;
 
   const refresh = useCallback(async () => {
     if (!projectId) return;
@@ -38,8 +43,10 @@ export function VerificationPanel({ activeProject }: { activeProject: ProjectRec
   useEffect(() => {
     setOverview(null);
     setCommand('');
+    setFilesPage(1);
+    setHistoryPage(1);
     void refresh();
-  }, [refresh]);
+  }, [refresh, setFilesPage, setHistoryPage]);
 
   async function run(): Promise<void> {
     if (!projectId || !command.trim()) return;
@@ -51,6 +58,7 @@ export function VerificationPanel({ activeProject }: { activeProject: ProjectRec
     setRunning(true);
     try {
       unwrap(await window.kaiDesktop.runVerification(projectId, command.trim()));
+      history.setPage(1);
       await refresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'The check could not be run.');
@@ -97,9 +105,10 @@ export function VerificationPanel({ activeProject }: { activeProject: ProjectRec
         {overview.files.length === 0 ? <div className="empty-list">No changed files</div> : (
           <table className="ops-table">
             <thead><tr><th>File</th><th>Status</th></tr></thead>
-            <tbody>{overview.files.map((file) => <tr key={file.path}><td className="truncate" title={file.path}>{file.path}</td><td><VerificationBadge status={file.status} /></td></tr>)}</tbody>
+            <tbody>{files.items.map((file) => <tr key={file.path}><td className="truncate" title={file.path}>{file.path}</td><td><VerificationBadge status={file.status} /></td></tr>)}</tbody>
           </table>
         )}
+        <ListPager page={files.page} total={files.total} onChange={files.setPage} />
       </section>
 
       <section className="settings-section">
@@ -107,7 +116,7 @@ export function VerificationPanel({ activeProject }: { activeProject: ProjectRec
         {overview.history.length === 0 ? <div className="empty-list">No checks yet</div> : (
           <table className="ops-table">
             <thead><tr><th>Result</th><th>Command</th><th>Tests</th><th>When</th></tr></thead>
-            <tbody>{overview.history.slice(0, 15).map((item) => (
+            <tbody>{history.items.map((item) => (
               <tr key={item.id}>
                 <td>{item.passed ? 'Passed' : 'Failed'}</td>
                 <td className="truncate" title={[item.command, item.taskOutcome ? `Goal: ${item.taskOutcome}` : ''].filter(Boolean).join('\n')}>
@@ -120,6 +129,7 @@ export function VerificationPanel({ activeProject }: { activeProject: ProjectRec
             ))}</tbody>
           </table>
         )}
+        <ListPager page={history.page} total={history.total} onChange={history.setPage} />
       </section>
     </div>
   );

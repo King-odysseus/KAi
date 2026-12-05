@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { RecoveryRecap, RecoveryRecord, RecoveryResume } from '@kai/contracts';
 import { relativeTime, unwrap } from '../types';
 import { confirmDialog } from './AppDialog';
+import { ListPager, usePaged } from './ListPager';
 import { UiButton } from './UiButton';
 
 export function RecoveryPanel({ onResume, onChanged }: { onResume: (resume: RecoveryResume) => Promise<void>; onChanged: () => void }): ReactNode {
@@ -11,6 +12,7 @@ export function RecoveryPanel({ onResume, onChanged }: { onResume: (resume: Reco
   const [recap, setRecap] = useState<RecoveryRecap | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [working, setWorking] = useState<string | null>(null);
+  const runs = usePaged(records);
 
   const refresh = useCallback(async () => {
     try {
@@ -69,7 +71,7 @@ export function RecoveryPanel({ onResume, onChanged }: { onResume: (resume: Reco
           })}><Trash2 size={14} /><span>Discard all</span></UiButton>
         </div>
       )}
-      {records.map((record) => (
+      {runs.items.map((record) => (
         <section key={record.conversationId} className="settings-section ops-card">
           <div className="ops-card-head">
             <strong className="truncate">{record.title || record.conversationId}</strong>
@@ -103,6 +105,7 @@ export function RecoveryPanel({ onResume, onChanged }: { onResume: (resume: Reco
           )}
         </section>
       ))}
+      <ListPager page={runs.page} total={runs.total} onChange={runs.setPage} />
     </div>
   );
 }

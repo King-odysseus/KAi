@@ -15,6 +15,7 @@ import {
 } from '@kai/contracts';
 import { unwrap } from '../types';
 import { SaveToBrainDialog } from './SaveToBrain';
+import { ListPager, PAGE_SIZE } from './ListPager';
 import { Pill } from './Pill';
 import { UiButton } from './UiButton';
 import { usePersistentChoice } from '../persistent-choice';
@@ -44,14 +45,6 @@ const COLUMNS: Array<{ id: TaskColumn; label: string }> = [
 ];
 
 const AGENT_NAME = 'kai-desktop';
-const PAGE_SIZE = 10;
-
-function ListPager({ page, total, onChange }: { page: number; total: number; onChange: (page: number) => void }): ReactNode {
-  const count = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  if (total <= PAGE_SIZE) return null;
-  return <div className="list-pagination" aria-label="List pages"><span>Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)} of {total}</span><div><UiButton type="button" className="secondary-button" disabled={page <= 1} onClick={() => onChange(page - 1)}>Previous</UiButton><span>Page {page} of {count}</span><UiButton type="button" className="secondary-button" disabled={page >= count} onClick={() => onChange(page + 1)}>Next</UiButton></div></div>;
-}
-
 async function operation(name: Parameters<typeof window.kaiDesktop.cognitive1Operation>[0]['operation'], payload: Record<string, unknown> = {}): Promise<unknown> {
   return unwrap(await window.kaiDesktop.cognitive1Operation({ operation: name, payload }));
 }

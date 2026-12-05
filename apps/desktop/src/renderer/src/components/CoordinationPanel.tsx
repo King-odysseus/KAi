@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { CoordinationOverview, UrgentNote } from '@kai/contracts';
 import { unwrap } from '../types';
 import { confirmDialog } from './AppDialog';
+import { ListPager, usePaged } from './ListPager';
 import { UiButton } from './UiButton';
 import { UiTextInput } from './UiTextInput';
 
@@ -53,6 +54,8 @@ export function CoordinationPanel(): ReactNode {
   const { overview, error, refresh } = useCoordination(REFRESH_MS);
   const [form, setForm] = useState({ project: 'global', what: '', do: '', do_not: '', until: '' });
   const [message, setMessage] = useState<string | null>(null);
+  const claims = usePaged(overview?.claims ?? []);
+  const urgent = usePaged(overview?.urgent ?? []);
 
   async function run(action: () => Promise<void>, done: string): Promise<void> {
     try {
@@ -79,7 +82,7 @@ export function CoordinationPanel(): ReactNode {
           <table className="ops-table">
             <thead><tr><th>Agent</th><th>Project</th><th>Doing</th><th>Files</th><th /></tr></thead>
             <tbody>
-              {overview.claims.map((claim) => (
+              {claims.items.map((claim) => (
                 <tr key={`${claim.agent}-${claim.project}-${claim.time}`}>
                   <td>{claim.agent}</td>
                   <td>{claim.project}</td>
@@ -104,16 +107,18 @@ export function CoordinationPanel(): ReactNode {
             </tbody>
           </table>
         )}
+        <ListPager page={claims.page} total={claims.total} onChange={claims.setPage} />
       </section>
 
       <section className="settings-section">
         <div className="section-title"><span>Urgent warnings</span></div>
-        {overview.urgent.length === 0 ? <div className="empty-list">No urgent warnings</div> : overview.urgent.map((note: UrgentNote, index) => (
+        {overview.urgent.length === 0 ? <div className="empty-list">No urgent warnings</div> : urgent.items.map((note: UrgentNote, index) => (
           <div key={`${note.project}-${index}`} className="ops-card-head">
             <span><strong>{note.project}</strong> — {note.what}{note.do ? ` · Do: ${note.do}` : ''}{note.doNot ? ` · Do not: ${note.doNot}` : ''}{note.until ? ` · Until: ${note.until}` : ''}</span>
             <UiButton type="button" className="secondary-button" onClick={() => void run(() => clearUrgent(note.project), `Cleared the warning for ${note.project}.`)}>Clear</UiButton>
           </div>
         ))}
+        <ListPager page={urgent.page} total={urgent.total} onChange={urgent.setPage} />
         <div className="field-grid">
           <label className="field"><span>Project (or global)</span><UiTextInput value={form.project} onChange={(event) => setForm({ ...form, project: event.target.value })} /></label>
           <label className="field"><span>What is wrong</span><UiTextInput value={form.what} onChange={(event) => setForm({ ...form, what: event.target.value })} /></label>
