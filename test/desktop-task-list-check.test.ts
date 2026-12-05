@@ -57,7 +57,7 @@ describe('reviseTasksPrompt', () => {
     expect(prompt).toContain('Wide task');
     expect(prompt).toContain('It names too many files.');
     expect(prompt).toContain('{"tasks":[]}');
-    expect(prompt).toContain('splitting big tasks into several small tasks');
+    expect(prompt).toContain('split broad tasks into the smallest independently checkable steps');
     expect(prompt).toContain('Do not read the project or add scope');
     expect(prompt).toContain('BUILD_REPLY');
     expect(prompt).toContain('END_BUILD_REPLY');

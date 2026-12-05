@@ -5,8 +5,8 @@ import { ipcInputSchemas } from '../packages/contracts/src/ipc';
 import { claudeDisallowedTools } from '../apps/desktop/src/main/agent-runtime';
 import { isWorkspaceConversation, scopeConversationRequest } from '../apps/desktop/src/main/conversation-scope';
 
-const lead = { id: 'lead', projectId: 'project-a', updatedAt: '2026-11-27', archived: false, origin: { kind: 'lead', projectId: 'project-a' } } as ConversationRecord;
-const builder = { id: 'builder', projectId: 'project-a', updatedAt: '2026-11-26', archived: false } as ConversationRecord;
+const lead = { id: 'lead', title: 'Lead', projectId: 'project-a', updatedAt: '2026-11-27', archived: false, origin: { kind: 'lead', projectId: 'project-a' } } as ConversationRecord;
+const builder = { id: 'builder', title: 'Add a booking form', projectId: 'project-a', updatedAt: '2026-11-26', archived: false } as ConversationRecord;
 
 describe('Lead and Builder conversation boundaries', () => {
   it('accepts the Lead identity at creation while retaining older create requests', () => {

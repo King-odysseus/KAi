@@ -7,6 +7,8 @@ import type { ParallelSession } from '../apps/desktop/src/main/parallel-session'
 import { parsePlan, planPrompt, reviewPrompt } from '../apps/desktop/src/main/crew-prompts';
 import { askTaskSpend, awayEligible, guideCrewRun, helperChoiceFor, parseReview, setAway } from '../apps/desktop/src/main/crew-engine';
 
+/** How the fake Lead recognises being asked to split a card that kept being cut off. */
+const SPLIT_ASK = 'The local builder was cut off repeatedly';
 const PLAN = JSON.stringify({
   tasks: [
     { id: 'schema', title: 'Log schema', role: 'builder', description: 'Tables', acceptance: ['Migrations run'], dependsOn: [] },
@@ -79,7 +81,7 @@ function fixture(script: Script = {}, patch: Partial<CrewConfig> = {}) {
       const cost = script.costPerCall ?? 0;
       const reply = (output: string, status: 'completed' | 'failed' = 'completed', error?: string): AgentRunResult =>
         ({ conversation: {} as never, status, output, ...(error ? { error } : {}), costUsd: cost });
-      if (request.prompt.includes('Split only the oversized local-builder cards')) return reply(pick(script.split, splits++, '{"tasks":[]}'));
+      if (request.prompt.includes(SPLIT_ASK)) return reply(pick(script.split, splits++, '{"tasks":[]}'));
       if (request.prompt.includes('You are the Lead of a small crew')) return reply(pick(script.plan, plans++, PLAN));
       if (request.prompt.includes('You are the security reviewer')) return reply(pick(script.security, securities++, '{"verdict":"accept"}'));
       if (request.prompt.includes('You are the reviewer.')) return reply('{"verdict":"accept"}');
@@ -167,7 +169,7 @@ describe('crew runner', () => {
     expect(run.feed.some((entry) => entry.text.includes('not counted as a failed attempt'))).toBe(true);
     const builder = f.requests.find((request) => request.displayText === 'Build: Large task');
     expect(builder?.maxReplyCutoffs).toBe(4);
-    const splitRequest = f.requests.find((request) => request.prompt.includes('Split only the oversized local-builder cards'));
+    const splitRequest = f.requests.find((request) => request.prompt.includes(SPLIT_ASK));
     expect(splitRequest?.prompt).toContain('src/parser.ts');
     expect(splitRequest?.prompt).toContain('person');
   });
@@ -213,17 +215,17 @@ describe('crew runner', () => {
     const started = await f.runner.start({ projectId: 'p1', goal: 'Build sample log', config: localConfig }, 1);
     const run = await runToIdle(f.runner, started.id);
     expect(run.tasks.every((task) => task.splitAfterLoop)).toBe(true);
-    expect(f.requests.filter((request) => request.prompt.includes('Split only the oversized local-builder cards'))).toHaveLength(1);
+    expect(f.requests.filter((request) => request.prompt.includes(SPLIT_ASK))).toHaveLength(1);
   });
 
-  it('keeps the card and uses normal failure handling when the Lead cannot make two replacements', async () => {
+  it('asks once more, then keeps the card when the Lead cannot make two replacements', async () => {
     const f = fixture({ buildCutoffs: 4, split: ['{"tasks":[{"id":"work-part-1","title":"Only one","role":"builder","description":"Change only: src/a.ts; finish it.","acceptance":["Done."],"dependsOn":[]}]}'], plan: [JSON.stringify({ tasks: [{ id: 'work', title: 'Work', role: 'builder', description: 'Change only: src/work.ts; work.', acceptance: ['Done.'], dependsOn: [] }] })] });
     const localConfig = crewConfigSchema.parse({ ...f.config, roles: f.config.roles.map((role) => role.id === 'builder' ? { ...role, execution: 'api', api: { provider: 'ollama', model: 'qwen3-coder' } } : role) });
     const started = await f.runner.start({ projectId: 'p1', goal: 'Build sample log', config: localConfig }, 1);
     const run = await runToIdle(f.runner, started.id);
     expect(run.tasks.some((task) => task.id === 'work')).toBe(true);
     expect(run.tasks.find((task) => task.id === 'work')?.splitAfterLoop).toBe(true);
-    expect(f.requests.filter((request) => request.prompt.includes('Split only the oversized local-builder cards'))).toHaveLength(1);
+    expect(f.requests.filter((request) => request.prompt.includes(SPLIT_ASK))).toHaveLength(2);
     expect(f.requests.filter((request) => request.displayText === 'Build: Work').length).toBeGreaterThan(1);
   });
 
@@ -234,7 +236,7 @@ describe('crew runner', () => {
     const builder = f.requests.find((request) => request.displayText === 'Build: Log schema');
     expect(builder?.maxReplyCutoffs).toBeUndefined();
     expect(run.tasks[0]).toMatchObject({ replyCutoffs: 0, splitAfterLoop: false });
-    expect(f.requests.some((request) => request.prompt.includes('Split only the oversized local-builder cards'))).toBe(false);
+    expect(f.requests.some((request) => request.prompt.includes(SPLIT_ASK))).toBe(false);
     const legacy = crewRunSchema.parse({ ...run, tasks: run.tasks.map(({ replyCutoffs: _count, splitAfterLoop: _split, ...task }) => task) });
     expect(legacy.tasks[0]).toMatchObject({ replyCutoffs: 0, splitAfterLoop: false });
   });

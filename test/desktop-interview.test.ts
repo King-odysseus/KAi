@@ -7,6 +7,10 @@ import { briefMarkdown, buildInterviewPrompt, DesktopInterview, YOUR_CALL, parse
 import { SpecStore, specHistoryPath } from '../apps/desktop/src/main/spec-store';
 
 const NOW = '2026-09-28T12:00:00.000Z';
+/** Asked by KAI itself before any of the model's questions. */
+const PRIORITY = 'What matters most for the first version of this project?';
+/** Stands for the model's reply to the opening turn, whose questions give way to the priority one. */
+const OPENING = JSON.stringify({ goal: 'Build it.', assumptions: [], questions: [] });
 let root = '';
 
 beforeEach(() => {
@@ -31,6 +35,12 @@ function state(overrides: Partial<InterviewState> = {}): InterviewState {
     updatedAt: NOW,
     ...overrides,
   });
+}
+
+/** Starts an interview and skips the opening priority question, so the model's questions are what follows. */
+async function begin(interview: DesktopInterview, input: Parameters<DesktopInterview['start']>[0]): Promise<InterviewState> {
+  await interview.start(input);
+  return interview.answer({ projectId: input.projectId, answers: [] });
 }
 
 describe('finished interview recap', () => {
@@ -100,15 +110,15 @@ describe('topic coverage', () => {
     const topics = Object.fromEntries(Object.keys(INTERVIEW_TOPICS).map((key) => [key, { status: 'assumed', source: 'idea' }])) as InterviewState['topics'];
     topics.design = { status: 'open', source: 'not stated' };
     const interview = new DesktopInterview(ports({}, [JSON.stringify({ goal: 'Build a booking web app.', assumptions: [], topics, questions: [] })]));
-    const started = await interview.start({ projectId: 'p1', idea: 'A booking web app.' });
+    const started = await begin(interview, { projectId: 'p1', idea: 'A booking web app.' });
     expect(started.status).toBe('asking');
-    expect(started.rounds[0]?.questions[0]).toContain('visual style');
+    expect(started.rounds[1]?.questions[0]).toContain('visual style');
   });
 
   it('allows assumed topics and includes their sources in the brief coverage table', async () => {
     const topics = Object.fromEntries(Object.keys(INTERVIEW_TOPICS).map((key) => [key, { status: 'assumed', source: 'assumed: simplest fit' }])) as InterviewState['topics'];
     const interview = new DesktopInterview(ports({}, [JSON.stringify({ goal: 'Build a booking web app.', assumptions: [], topics, questions: [] })]));
-    const reviewed = await interview.start({ projectId: 'p1', idea: 'A booking web app.' });
+    const reviewed = await begin(interview, { projectId: 'p1', idea: 'A booking web app.' });
     expect(reviewed.status).toBe('reviewing');
     const brief = briefMarkdown(reviewed, NOW);
     expect(brief).toContain('## Coverage');
@@ -153,22 +163,22 @@ describe('which topics matter for this project', () => {
 
   it('neither asks about a gap marked not needed nor forces an open topic marked not needed', async () => {
     const interview = new DesktopInterview(ports({}, [reply(assumed({ payments: { status: 'open', source: 'not discussed' } }))], idea([{ topic: 'payments', importance: 'skip', reason: 'No billing.' }])));
-    const started = await interview.start({ projectId: 'p1', idea: 'An internal tool.' });
+    const started = await begin(interview, { projectId: 'p1', idea: 'An internal tool.' });
     expect(started.status).toBe('reviewing');
-    expect(started.rounds[0]?.questions ?? []).toEqual([]);
+    expect(started.rounds.slice(1)).toEqual([]);
     expect(started.importance.payments).toMatchObject({ level: 'skip', reason: 'No billing.' });
   });
 
   it('forces an open topic the model marked as needing a decision, including a newer topic', async () => {
     const interview = new DesktopInterview(ports({}, [reply(assumed({ security: { status: 'open', source: 'not discussed' } }))], idea([{ topic: 'security', importance: 'must', reason: 'It holds customer records.' }], [])));
-    const started = await interview.start({ projectId: 'p1', idea: 'A records app.' });
+    const started = await begin(interview, { projectId: 'p1', idea: 'A records app.' });
     expect(started.status).toBe('asking');
-    expect(started.rounds[0]?.questions[0]).toContain('How private');
+    expect(started.rounds[1]?.questions[0]).toContain('How private');
   });
 
   it('does not force the newer topics for an interview that was never weighed', async () => {
     const interview = new DesktopInterview(ports({}, [reply(assumed({ security: { status: 'open', source: 'not discussed' } }))], idea([], [])));
-    const started = await interview.start({ projectId: 'p1', idea: 'A records app.' });
+    const started = await begin(interview, { projectId: 'p1', idea: 'A records app.' });
     expect(started.status).toBe('reviewing');
   });
 
@@ -198,13 +208,13 @@ describe('which topics matter for this project', () => {
 });
 
 describe('idea read before the interview', () => {
-  it('asks about a gap from a detailed idea before asking about already stated scope', async () => {
+  it('records the gaps in a detailed idea and asks the model’s question after the priority one', async () => {
     const read = JSON.stringify({ summary: 'A barber booking service with online accounts, bookings and a defined visual style.', stated: ['users', 'data', 'stack', 'hosting', 'design', 'acceptance'], gaps: ['payments', 'integrations', 'auth'] });
     const interview = new DesktopInterview(ports({}, [JSON.stringify({ goal: 'Build a booking app.', assumptions: [], questions: [{ question: 'What are your payment options?', options: [] }] })], read));
-    const started = await interview.start({ projectId: 'p1', idea: 'A detailed multi-page idea describing customer roles, stored bookings, online payments to be decided, brand colours and many more requirements.' });
+    const started = await begin(interview, { projectId: 'p1', idea: 'A detailed multi-page idea describing customer roles, stored bookings, online payments to be decided, brand colours and many more requirements.' });
     expect(started.ideaStated).toContain('design');
     expect(started.ideaGaps).toEqual(['payments', 'integrations', 'auth']);
-    expect(started.rounds[0]?.questions[0]).toContain('payments');
+    expect(started.rounds[1]?.questions[0]).toBe('What are your payment options?');
   });
 
   it('keeps the normal first question for a short idea and uses a compact summary later', () => {
@@ -244,7 +254,7 @@ describe('resuming an interrupted interview', () => {
     const resumed = await interview.resume({ projectId: 'p1' });
     expect(resumed.pending).toBeNull();
     expect(resumed.pendingError).toBeNull();
-    expect(resumed.rounds[0]?.questions).toEqual(['Who books?']);
+    expect(resumed.rounds[0]?.questions).toEqual([PRIORITY]);
   });
 
   it('keeps the answers when the next questions fail, and resumes without asking for them again', async () => {
@@ -252,17 +262,17 @@ describe('resuming an interrupted interview', () => {
     broken.on = false;
     const store = memoryStore();
     const interview = new DesktopInterview(ports({ requester, store }));
-    await interview.start({ projectId: 'p1', idea: 'A booking site for a barber shop.' });
+    await begin(interview, { projectId: 'p1', idea: 'A booking site for a barber shop.' });
 
     broken.on = true;
     const answered = await interview.answer({ projectId: 'p1', answers: [{ question: 'Who books?', answer: 'Customers.' }] });
     expect(answered.pending).toBe('next');
-    expect(store.current?.rounds[0]?.answers[0]?.answer).toBe('Customers.');
+    expect(store.current?.rounds[1]?.answers[0]?.answer).toBe('Customers.');
 
     broken.on = false;
     const resumed = await interview.resume({ projectId: 'p1' });
     expect(resumed.pending).toBeNull();
-    expect(resumed.rounds[0]?.answers[0]?.answer).toBe('Customers.');
+    expect(resumed.rounds[1]?.answers[0]?.answer).toBe('Customers.');
   });
 
   it('seeds the topic map from the idea read', async () => {
@@ -292,13 +302,14 @@ describe('long interview answers', () => {
     const longAnswer = 'A detailed pasted plan covering users, workflows, design, storage and a chosen stack. '.repeat(12).trim();
     const prompts: Array<{ schemaName: string; user: string }> = [];
     const requester = requesterOf([
+      OPENING,
       JSON.stringify({ goal: 'Build a booking app.', assumptions: [], questions: ['What should the project do?'] }),
       JSON.stringify({ goal: 'Build a booking app.', assumptions: [], questions: ['Who manages it?'] }),
     ], undefined, JSON.stringify({ summaries: [{ question: 'What should the project do?', summary: 'A barber booking app with customer accounts, saved appointments and a branded look.', topics: ['stack', 'design'] }] }), (schemaName, user) => prompts.push({ schemaName, user }));
     const interview = new DesktopInterview(ports({ requester }));
-    const started = await interview.start({ projectId: 'p1', idea: 'A booking site.' });
+    const started = await begin(interview, { projectId: 'p1', idea: 'A booking site.' });
     const next = await interview.answer({ projectId: 'p1', answers: [{ question: 'What should the project do?', answer: longAnswer }] });
-    const storedAnswer = next.rounds[0]?.answers[0];
+    const storedAnswer = next.rounds[1]?.answers[0];
     expect(storedAnswer?.answer).toBe(longAnswer);
     expect(storedAnswer?.summary).toContain('barber booking app');
     expect(next.topics.stack).toEqual({ status: 'decided', source: 'answer 1' });
@@ -359,9 +370,9 @@ describe('local stack recommendations', () => {
     store.list = () => Promise.resolve(history);
     const read = JSON.stringify({ summary: 'A booking application.', stated: [], gaps: ['stack'] });
     const interview = new DesktopInterview(ports({ store }, [JSON.stringify({ goal: 'Build an app.', assumptions: [], questions: [] })], read));
-    const started = await interview.start({ projectId: 'new-project', idea: 'An application.' });
-    expect(started.rounds[0]?.options[0]?.[0]).toContain('Django + PostgreSQL on Railway');
-    expect(started.rounds[0]?.options[0]?.[0]).toContain('recommended');
+    const started = await begin(interview, { projectId: 'new-project', idea: 'An application.' });
+    expect(started.rounds[1]?.options[0]?.[0]).toContain('Django + PostgreSQL on Railway');
+    expect(started.rounds[1]?.options[0]?.[0]).toContain('recommended');
   });
 });
 
@@ -465,13 +476,20 @@ describe('Project Studio interview', () => {
       assumptions: [{ text: 'Card payments only', risk: 'medium', status: 'assumed' }],
       questions: ['How many chairs?', 'Who cancels a booking?', 'How many chairs?'],
     })]));
-    const started = await interview.start({ projectId: 'p1', idea: 'A booking site for a barber shop.' });
+    const started = await begin(interview, { projectId: 'p1', idea: 'A booking site for a barber shop.' });
     expect(started.status).toBe('asking');
     expect(started.goal).toMatch(/deposits/);
     expect(started.assumptions).toEqual([{ text: 'Card payments only', risk: 'medium', status: 'assumed' }]);
     // Each model call asks one question, so the next one can react to the answer before it.
-    expect(started.rounds[0]?.questions).toEqual(['How many chairs?']);
+    expect(started.rounds[1]?.questions).toEqual(['How many chairs?']);
     expect(interviewOpenQuestions(started)).toHaveLength(1);
+  });
+
+  it('opens by asking what matters most, whatever the model wanted to ask first', async () => {
+    const interview = new DesktopInterview(ports({}, [JSON.stringify({ goal: 'Take deposits.', assumptions: [], questions: ['Which database?'] })]));
+    const started = await interview.start({ projectId: 'p1', idea: 'A booking site for a barber shop.' });
+    expect(started.rounds[0]?.questions).toEqual([PRIORITY]);
+    expect(started.rounds[0]?.options[0]?.[0]).toBe('Help customers complete the main task easily');
   });
 
   it('keeps a new plan independent unless a folder is explicitly linked', async () => {
@@ -516,21 +534,23 @@ describe('Project Studio interview', () => {
 
   it('keeps an already-answered question out of the next round', async () => {
     const interview = new DesktopInterview(ports({}, [
+      OPENING,
       JSON.stringify({ goal: 'Take deposits.', assumptions: [], questions: ['How many chairs?'] }),
       JSON.stringify({ goal: 'Take deposits.', assumptions: [], questions: ['How many chairs?', 'Who cancels?'] }),
     ]));
-    await interview.start({ projectId: 'p1', idea: 'Booking site.' });
+    await begin(interview, { projectId: 'p1', idea: 'Booking site.' });
     const answered = await interview.answer({ projectId: 'p1', answers: [{ question: 'How many chairs?', answer: 'Two' }] });
-    expect(answered.rounds[1]?.questions).toEqual(['Who cancels?']);
+    expect(answered.rounds[2]?.questions).toEqual(['Who cancels?']);
   });
 
   it('waits for review confirmation before writing the brief when the model has nothing left to ask', async () => {
     const memory = memoryStore();
     const interview = new DesktopInterview(ports({ store: memory }, [
+      OPENING,
       JSON.stringify({ goal: 'Take deposits.', assumptions: ['Two chairs'], questions: ['How many chairs?'] }),
       JSON.stringify({ goal: 'Take deposits.', assumptions: ['Two chairs'], questions: [] }),
     ]));
-    await interview.start({ projectId: 'p1', idea: 'Booking site in Next.js with a light colour palette.' });
+    await begin(interview, { projectId: 'p1', idea: 'Booking site in Next.js with a light colour palette.' });
     const review = await interview.answer({ projectId: 'p1', answers: [{ question: 'How many chairs?', answer: 'Two' }] });
     expect(review.status).toBe('reviewing');
     expect(review.briefPath).toBeNull();
@@ -575,8 +595,8 @@ describe('Project Studio interview', () => {
       questions: [`Question ${index + 1} a`, `Question ${index + 1} b`, `Question ${index + 1} c`, `Question ${index + 1} d`],
     }));
     const interview = new DesktopInterview(ports({}, replies));
-    let current = await interview.start({ projectId: 'p1', idea: 'Booking site.' });
-    expect(current.rounds[0]?.questions).toEqual(['Question 1 a']);
+    let current = await begin(interview, { projectId: 'p1', idea: 'Booking site.' });
+    expect(current.rounds[1]?.questions).toEqual(['Question 2 a']);
     while (current.status === 'asking') current = await interview.answer({ projectId: 'p1', answers: [] });
     expect(current.rounds.flatMap((round) => round.questions)).toHaveLength(STUDIO_MAX_QUESTIONS);
   });
@@ -590,41 +610,43 @@ describe('Project Studio interview', () => {
         'Who pays the deposit?',
       ],
     })]));
-    const state = await interview.start({ projectId: 'p1', idea: 'Booking site.' });
-    expect(state.rounds[0]?.questions).toEqual(['Which platform?']);
-    expect(state.rounds[0]?.options).toEqual([['React PWA', 'Web app', 'Desktop app']]);
+    const state = await begin(interview, { projectId: 'p1', idea: 'Booking site.' });
+    expect(state.rounds[1]?.questions).toEqual(['Which platform?']);
+    expect(state.rounds[1]?.options).toEqual([['React PWA', 'Web app', 'Desktop app']]);
   });
 
   it('rewrites an answer and asks again from there, dropping the rounds that followed it', async () => {
     const replies = [
+      OPENING,
       JSON.stringify({ goal: 'Goal one', assumptions: [], questions: ['Which platform?'] }),
       JSON.stringify({ goal: 'Goal two', assumptions: [], questions: ['Who pays?'] }),
       JSON.stringify({ goal: 'Goal three', assumptions: [], questions: ['Which currency?'] }),
       JSON.stringify({ goal: 'Goal four', assumptions: [], questions: ['How do you take payment?'] }),
     ];
     const interview = new DesktopInterview(ports({}, replies));
-    let current = await interview.start({ projectId: 'p1', idea: 'Booking site.' });
+    let current = await begin(interview, { projectId: 'p1', idea: 'Booking site.' });
     current = await interview.answer({ projectId: 'p1', answers: [{ question: 'Which platform?', answer: 'A web app' }] });
     current = await interview.answer({ projectId: 'p1', answers: [{ question: 'Who pays?', answer: 'The salon' }] });
-    expect(current.rounds.flatMap((round) => round.questions)).toEqual(['Which platform?', 'Who pays?', 'Which currency?']);
+    expect(current.rounds.flatMap((round) => round.questions)).toEqual([PRIORITY, 'Which platform?', 'Who pays?', 'Which currency?']);
 
     current = await interview.correct({ projectId: 'p1', question: 'Which platform?', answer: 'A native phone app' });
 
     // The corrected answer stands, and the questions chosen from the old one are gone rather than left arguing
     // with it. The model asks again from the corrected point.
-    expect(current.rounds[0]?.answers).toEqual([{ question: 'Which platform?', answer: 'A native phone app' }]);
-    expect(current.rounds.flatMap((round) => round.questions)).toEqual(['Which platform?', 'How do you take payment?']);
+    expect(current.rounds[1]?.answers).toEqual([{ question: 'Which platform?', answer: 'A native phone app' }]);
+    expect(current.rounds.flatMap((round) => round.questions)).toEqual([PRIORITY, 'Which platform?', 'How do you take payment?']);
     expect(current.goal).toBe('Goal four');
   });
 
   it('discards no answered question when the most recent answer is the one corrected', async () => {
     const replies = [
+      OPENING,
       JSON.stringify({ goal: 'Goal one', assumptions: [], questions: ['Which platform?'] }),
       JSON.stringify({ goal: 'Goal two', assumptions: [], questions: ['Who pays?'] }),
       JSON.stringify({ goal: 'Goal three', assumptions: [], questions: ['Who pays, then?'] }),
     ];
     const interview = new DesktopInterview(ports({}, replies));
-    await interview.start({ projectId: 'p1', idea: 'Booking site.' });
+    await begin(interview, { projectId: 'p1', idea: 'Booking site.' });
     await interview.answer({ projectId: 'p1', answers: [{ question: 'Which platform?', answer: 'A web app' }] });
 
     const current = await interview.correct({ projectId: 'p1', question: 'Which platform?', answer: 'A native app' });
@@ -857,9 +879,9 @@ describe('Project Studio interview', () => {
     const interview = new DesktopInterview(ports({ store: memoryStore() }, [
       JSON.stringify({ goal: 'A booking site.', assumptions: ['Web app'], questions: [] }),
     ]));
-    const state = await interview.start({ projectId: 'p2', idea: 'Booking site for a salon.' });
+    const state = await begin(interview, { projectId: 'p2', idea: 'Booking site for a salon.' });
     expect(state.status).toBe('asking');
-    expect(state.rounds[0].questions[0]).toMatch(/built with/i);
+    expect(state.rounds[1]!.questions[0]).toMatch(/built with/i);
   });
 });
 
