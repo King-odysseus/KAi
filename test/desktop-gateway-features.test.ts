@@ -83,8 +83,10 @@ describe('gateway feedback', () => {
     expect(feedbackUrl('https://gateway.test')).toBe('https://gateway.test/v1/gateway/feedback');
   });
 
-  it('is quiet when runs are not recorded and says why when the gateway refuses', async () => {
-    expect(await send(404, { error: 'No such run.' })).toEqual({ state: 'ignored' });
+  it('gives a reason when the rating is not kept, and the gateway\'s words when it refuses', async () => {
+    expect(await send(404, { error: 'No such run.' })).toMatchObject({ state: 'ignored', status: 404, reason: expect.stringContaining('Learn from good runs') });
+    expect(await send(404, 'Not found')).toMatchObject({ reason: 'Not saved: the away gateway address has no feedback route.' });
+    expect(await send(500, {})).toMatchObject({ reason: 'Not saved: the gateway answered 500.' });
     expect(await send(409, { error: 'The run is still going.' })).toEqual({ state: 'refused', message: 'The run is still going.' });
   });
 });

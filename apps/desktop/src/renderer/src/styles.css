@@ -14403,5 +14403,7 @@ button.tool-call-head:hover strong { color: var(--mint); }
 /* Thumbs up or down on an answer from the person's own gateway. */
 .gateway-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
 .gateway-feedback .message-action { margin-left: 0; }
-.gateway-feedback .message-action[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.gateway-feedback .message-action[aria-pressed="true"] { color: var(--accent) !important; border-color: var(--accent) !important; background: color-mix(in srgb, var(--accent) 22%, transparent) !important; }
+.gateway-feedback .message-action[aria-pressed="true"] svg { fill: currentColor; }
+.gateway-feedback small { color: var(--text-muted); }
 .gateway-feedback form { flex: 1 1 240px; }

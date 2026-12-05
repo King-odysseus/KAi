@@ -561,7 +561,12 @@ export function registerIpc(context: IpcContext): IpcRegistry {
       : modelFetch(url, init, { ...options, host: modelHost, statusRoot: gateway.statusRoot, apiKey });
     return probeModel(request, { ...gateway, provider: request.provider, model: request.model, host: modelHost, ...(apiKey ? { apiKey } : {}) }, fetchModel);
   });
-  handle(context, 'gateway:feedback', async (input) => sendGatewayFeedback(input, await context.settings.load(), (id) => context.credentials.get(id)));
+  handle(context, 'gateway:feedback', async (input) => {
+    const result = await sendGatewayFeedback(input, await context.settings.load(), (id) => context.credentials.get(id));
+    // Never the key or the note: only which answer was rated and what came of it.
+    context.logger.info('internal', 'Gateway feedback', `${input.requestId} ${input.good ? 'good' : 'bad'}: ${result.state}${result.state === 'ignored' ? ` ${result.status ?? ''} ${result.reason}` : ''}`);
+    return result;
+  });
   handle(context, 'catalog:list', async () => listConnectorCatalog());
   handle(context, 'catalog:install', async ({ id }) => {
     const server = connectorServer(id);

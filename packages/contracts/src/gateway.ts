@@ -10,8 +10,11 @@ export const gatewayFeedbackInputSchema = z
   .strict();
 export type GatewayFeedbackInput = z.infer<typeof gatewayFeedbackInputSchema>;
 
-/** `ignored` covers a gateway that is not recording runs or cannot be reached: nothing to tell the person. */
+/**
+ * `ignored` is not an error: the gateway did not keep the rating. `reason` says why in one quiet line, so a click never
+ * looks like it did nothing. `status` is what the gateway answered, for the log.
+ */
 export type GatewayFeedbackResult =
   | { state: 'recorded'; outcome: 'good' | 'bad' }
-  | { state: 'ignored' }
+  | { state: 'ignored'; reason: string; status?: number }
   | { state: 'refused'; message: string };
