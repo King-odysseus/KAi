@@ -746,16 +746,18 @@ function MemoryReviewCard({ projects, disabled, onNotice }: { projects: ProjectR
 
 function MemoryPanel({ projects, disabled, onRun, onNotice, service, preset }: PanelProps & { service: ServiceState; onNotice: (message: string) => void; preset: { query: string; type?: BrainEntryType } | null }): ReactNode {
   const [adding, setAdding] = useState(false);
-  const [showMap, setShowMap] = useState(false);
+  // The map is the brain's front door, so it shows unless the person has put it away.
+  const [mapChoice, setMapChoice] = usePersistentChoice<'shown' | 'hidden'>('kai.c1.map', 'shown', ['shown', 'hidden']);
+  const showMap = mapChoice === 'shown';
   return (
     <div className="cognitive1-page">
-      <BrainPanel service={service} preset={preset} />
+      {showMap && <KnowledgeMap disabled={disabled} onNotice={onNotice} />}
       <div className="cognitive1-actions">
         <UiButton type="button" className="secondary-button" aria-expanded={adding} onClick={() => setAdding((current) => !current)}>{adding ? 'Close entry form' : 'Add entry'}</UiButton>
-        <UiButton type="button" className="secondary-button" aria-expanded={showMap} onClick={() => setShowMap((current) => !current)}>{showMap ? 'Hide knowledge map' : 'Show knowledge map'}</UiButton>
+        <UiButton type="button" className="secondary-button" aria-expanded={showMap} onClick={() => setMapChoice(showMap ? 'hidden' : 'shown')}>{showMap ? 'Hide knowledge map' : 'Show knowledge map'}</UiButton>
       </div>
       {adding && <BrainLearnCard projects={projects} disabled={disabled} onRun={onRun} />}
-      {showMap && <KnowledgeMap disabled={disabled} onNotice={onNotice} />}
+      <BrainPanel service={service} preset={preset} />
     </div>
   );
 }

@@ -3058,7 +3058,13 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 .crew-card-clamp-note { -webkit-line-clamp: 3; line-clamp: 3; }
 .crew-card-more { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--mint); font-size: 12px; cursor: pointer; }
 .crew-card-more:hover { text-decoration: underline; }
-.crew-task-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+/* Card text keeps clear of the edge and wraps inside it, however narrow the column gets. */
+.crew-board .kanban-card.crew-task { min-width: 0; gap: 6px; padding: 14px 16px; overflow-wrap: anywhere; }
+.crew-task > * { min-width: 0; max-width: 100%; }
+.crew-design-ref > svg { flex: none; }
+.crew-task-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.crew-task-foot .kai-pill, .crew-task-foot .kai-pill > span { height: auto; white-space: normal; overflow-wrap: anywhere; }
+.crew-task-foot > small { margin-left: auto; white-space: nowrap; }
 .crew-empty { color: var(--text-dim); font-size: 12px; }
 
 .crew-feed {
