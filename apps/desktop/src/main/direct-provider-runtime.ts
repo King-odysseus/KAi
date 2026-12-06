@@ -8,8 +8,10 @@ import { compactThresholdFor, modelContextFor, directProviderPreset, helperLimit
 import { localServerHint, resolveApiConnection, withGatewayProfile } from './api-connection';
 import { resolveGatewayAddress } from './gateway-address';
 import { fetchWithHeaderTimeout, modelFetch, ModelHostError, type ModelTiming, type ModelWaitStatus } from './model-transport';
-import { acquireGatewayLane, gatewayModelKey, holdGatewayLane } from './gateway-lane';
+import { acquireGatewayLane, acquireJobLane, gatewayModelKey, holdGatewayLane, type JobLane } from './gateway-lane';
 import { JobCache } from './job-context-cache';
+import { CALL_TOOL_NAME, unwrapCallTool, withJobTools } from './job-tool-selection';
+import { argumentsForHistory, describeArguments, rawArgumentsText } from './tool-arguments';
 import { capToolOutput, toolOutputLimit } from './tool-output-cap';
 import { RunMeasures } from './run-measures';
 import { LoopWatch, type LoopEvidence } from './loop-breaker';
@@ -655,6 +657,8 @@ export interface PendingToolCall {
   callId?: string;
   name?: string;
   argumentsText: string;
+  /** How the gateway sent the arguments: 'string' normally, 'object' when it sent them already parsed. */
+  argumentsKind?: string;
   /** Anthropic streams a call's arguments by the index of its content block, which counts text blocks too. */
   blockIndex?: number;
 }
@@ -1106,7 +1110,8 @@ export class DesktopDirectProviderRuntime {
     const all = this.brain ? withBrainTools(outside, projectRoot, this.brain) : outside;
     // A gateway model gets every tool from the first step: a list that grows when the model searches changes the start
     // of its prompt, and its server then reads the whole prompt again.
-    if (neverDefer) return all;
+    // It is also kept to what this job can use: the terminal, KAI's own tools and the servers the job is about.
+    if (neverDefer) return all && request ? withJobTools(all, request.prompt) : all;
     // Large sets, and every set for a local model, go behind tool_search. This has to wrap last: loading a tool adds to
     // the list handed out here, and a wrapper around it would hand the run a copy that never grows.
     return deferExternalTools(all, {
@@ -1872,7 +1877,7 @@ export class DesktopDirectProviderRuntime {
     }
     let builtinTools: readonly unknown[] = availableBuiltinTools(toolRuntime, request, !ownGateway);
     if (ownGateway) {
-      const held = this.jobTools.stable(jobToolsKey(projectRoot, request), () => ({ external: externalToolDefinitions, builtin: builtinTools }));
+      const held = this.jobTools.stableUnless(jobToolsKey(projectRoot, request), { external: externalToolDefinitions, builtin: builtinTools }, (before, now) => sameToolNames(before, now));
       externalToolDefinitions = held.external;
       builtinTools = held.builtin;
     }
@@ -1943,6 +1948,21 @@ export class DesktopDirectProviderRuntime {
     /** What the model's own hardware served from its prompt cache, when it says. */
     let cachedInputTokens: number | undefined;
 
+    // On the person's own gateway a job keeps the model from its first request to its last: another job's request in
+    // between would make the gateway read this job's prompt again. It is let go while the job waits for the person.
+    let jobLane: JobLane | undefined;
+    if (ownGateway) {
+      try {
+        jobLane = await acquireJobLane(gatewayModelKey(capability.baseUrl, capability.model), `${request.conversationId}:${randomUUID()}`, controller.signal, () => {
+          emit(lifecycleEvent(request, 'starting', 'Waiting for the gateway: another job is using it.'));
+        });
+      } catch (error) {
+        if (controller.signal.aborted) { this.activeRuns.delete(request.conversationId); return cancelledEarly(request); }
+        throw error;
+      }
+      approvals = lanePausedWhileAsking(approvals, jobLane, controller.signal);
+    }
+
     try {
       for (let providerRound = 0; providerRound < providerRoundLimit; providerRound += 1) {
         await this.waitIfPaused(request.conversationId, controller.signal);
@@ -1964,7 +1984,9 @@ export class DesktopDirectProviderRuntime {
         }
         // With a working memory, earlier messages are never rewritten: the model's hardware can then reuse what it has
         // already processed, and the space is won back in one go at the next fold.
-        const trimmedResults = memory ? 0 : trimChatToolResults(messages);
+        // Trimming old tool results rewrites earlier messages on every round, so on the person's own gateway only the
+        // single fold at the window limit (which keeps everything before the task as it was) is allowed to.
+        const trimmedResults = memory || ownGateway ? 0 : trimChatToolResults(messages);
         if (trimmedResults > 0) emit(lifecycleEvent(request, 'starting', `Trimmed ${trimmedResults} earlier tool results to keep the request small.`));
         const pendingToolCalls = new Map<number, PendingChatToolCall>();
         let roundText = '';
@@ -1997,9 +2019,11 @@ export class DesktopDirectProviderRuntime {
           externalToolDefinitions,
           controller.signal,
           emit,
-          !forceFinalAnswer,
+          // Own gateway: the wrap-up keeps the same tool list (so its prompt cache still hits) and says "no tools" in tool_choice.
+          ownGateway || !forceFinalAnswer,
           builtinTools,
           toolRounds > 0 && !previousToolStepFailed && (request.reasoning === 'none' || request.reasoning === 'low') ? request.reasoning : undefined,
+          forceFinalAnswer ? 'none' : 'auto',
         );
         timeline.httpResponseReceivedAt ??= nowIso();
         gatewayRequestId = response.headers.get(GATEWAY_REQUEST_ID_HEADER) ?? undefined;
@@ -2044,7 +2068,9 @@ export class DesktopDirectProviderRuntime {
             timeline.firstReasoningContentAt ??= nowIso();
             if (!roundText) emit(lifecycleEvent(request, 'running', 'The model is reasoning.', 'reasoning'));
           }
-          if (reasoning && thought?.feed(reasoning) !== undefined) { looped ??= roundText.length; loopKind = 'hidden reasoning'; if (cutLoops) break; }
+          // On the person's own gateway a suspected loop is never acted on: the reply is not cut, and what the model did in this
+          // round (a plan, a tool call) is kept rather than thrown away and answered with a nudge.
+          if (reasoning && thought?.feed(reasoning) !== undefined && cutLoops) { looped ??= roundText.length; loopKind = 'hidden reasoning'; break; }
           const deltaText = chatContentText(delta?.content);
           if (deltaText) {
             timeline.firstVisibleAnswerAt ??= nowIso();
@@ -2059,7 +2085,7 @@ export class DesktopDirectProviderRuntime {
             outputParts.push(deltaText);
             onEvent?.(textEvent(request, deltaText));
             const visibleLoop = spoken?.feed(deltaText);
-            if (visibleLoop !== undefined) { looped = visibleLoop; loopKind = 'visible text'; if (cutLoops) break; }
+            if (visibleLoop !== undefined && cutLoops) { looped = visibleLoop; loopKind = 'visible text'; break; }
           }
           const toolDeltas = chatToolDeltas(delta?.tool_calls);
           if (toolDeltas.length) {
@@ -2122,6 +2148,8 @@ export class DesktopDirectProviderRuntime {
         const toolCalls = [...pendingToolCalls.values()]
           .sort((left, right) => left.index - right.index)
           .filter((call) => call.name);
+        // A wrap-up that still names a tool is answered with the words it gave; the tool is not run.
+        if (forceFinalAnswer && ownGateway && !isLeadRun(request)) toolCalls.length = 0;
         if (forceFinalAnswer && isLeadRun(request) && toolCalls.length) {
           errors.push('Lead ignored the request to finish and called tools after inspection ended. No further tools were run; choose another model or ask for one specific next action.');
           break;
@@ -2198,6 +2226,10 @@ export class DesktopDirectProviderRuntime {
         toolRounds += 1;
         nudges = 0; // real work resets the budget: nudges are for stalls, not for the whole run
         for (const call of toolCalls) call.callId ||= `call_${randomUUID()}`;
+        for (const call of toolCalls) {
+          // A call that reaches here with no arguments is recorded with how the gateway sent them, so a blanked history can be traced.
+          if (!call.argumentsText.trim()) emit(lifecycleEvent(request, 'running', `${call.name || 'A tool'} was called with no arguments (the gateway sent them as ${call.argumentsKind ?? 'nothing'}).`));
+        }
         messages.push({
           role: 'assistant',
           content: roundText || null,
@@ -2206,7 +2238,7 @@ export class DesktopDirectProviderRuntime {
           tool_calls: toolCalls.map((call) => ({
             id: call.callId || `call_${randomUUID()}`,
             type: 'function',
-            function: { name: call.name || 'unknown', arguments: call.argumentsText || '{}' },
+            function: { name: call.name || 'unknown', arguments: argumentsForHistory(call.argumentsText) },
           })),
         });
         const toolResults = await executeToolCalls(
@@ -2296,6 +2328,7 @@ export class DesktopDirectProviderRuntime {
       aborted = controller.signal.aborted;
       if (!aborted) errors.push(error instanceof Error ? error.message : String(error));
     } finally {
+      jobLane?.finish();
       this.activeRuns.delete(request.conversationId);
     }
 
@@ -3076,6 +3109,7 @@ export class DesktopDirectProviderRuntime {
     includeTools = true,
     builtinToolDefinitions: readonly unknown[] = projectToolDefinitions,
     routineReasoningEffort?: 'none' | 'low',
+    toolChoice: 'auto' | 'none' = 'auto',
   ): Promise<Response> {
     const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
     const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
@@ -3096,7 +3130,7 @@ export class DesktopDirectProviderRuntime {
             stream_options: { include_usage: true },
             ...(routineReasoningEffort ? { reasoning_effort: routineReasoningEffort } : {}),
             ...(includeTools
-              ? { tools: chatToolDefinitions(providerToolsFor(request, [...builtinToolDefinitions, ...externalToolDefinitions])), tool_choice: 'auto' }
+              ? { tools: chatToolDefinitions(providerToolsFor(request, [...builtinToolDefinitions, ...externalToolDefinitions])), tool_choice: toolChoice }
               : {}),
           }),
           signal,
@@ -4121,10 +4155,18 @@ async function executeToolCalls(
   for (const call of calls) {
     if (signal.aborted) throw new Error('Provider tool execution was cancelled.');
     const callId = call.callId || `call_${randomUUID()}`;
-    const name = call.name || 'unknown';
+    let name = call.name || 'unknown';
     let argumentsValue: unknown;
     try {
       argumentsValue = preparedArguments(name, parseToolArguments(call.argumentsText));
+      // call_tool runs another tool by name. From here on it is that tool, so its own access rules, build guard and
+      // approval apply exactly as if the model had called it directly.
+      if (name === CALL_TOOL_NAME) {
+        const target = unwrapCallTool(argumentsValue);
+        if ('error' in target) throw new Error(target.error);
+        name = target.name;
+        argumentsValue = preparedArguments(name, target.arguments);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       toolRuntime.guard.noteToolOutcome(false);
@@ -4659,7 +4701,9 @@ function rememberChatToolCall(
   const existing = toolCalls.get(index) ?? { key: String(index), index, argumentsText: '' };
   existing.callId = stringValue(delta.id) ?? existing.callId;
   existing.name = stringValue(functionValue?.name) ?? existing.name;
-  const argumentDelta = stringValue(functionValue?.arguments);
+  // Some gateways send the arguments as an object rather than as text; that is kept as its JSON, not dropped to {}.
+  if (functionValue && functionValue.arguments !== undefined) existing.argumentsKind = describeArguments(functionValue.arguments).type;
+  const argumentDelta = rawArgumentsText(functionValue?.arguments);
   if (argumentDelta) existing.argumentsText += argumentDelta;
   toolCalls.set(index, existing);
 }
@@ -5010,4 +5054,28 @@ function nowIso(): string {
 /** What makes two runs the same job as far as the tools they are offered go. */
 function jobToolsKey(projectRoot: string, request: AgentRunRequest): string {
   return `${projectRoot}|${request.autonomy}|${buildGuard.rules(request.conversationId) ? 'build' : ''}|${isLeadRun(request) ? 'lead' : ''}|${request.splitRole ?? ''}`;
+}
+
+/** The same tools by name, in the same order: only then is the held list (and its exact bytes) kept for the next job. */
+function sameToolNames(before: { external: readonly unknown[]; builtin: readonly unknown[] }, now: { external: readonly unknown[]; builtin: readonly unknown[] }): boolean {
+  const names = (list: readonly unknown[]): string => list.map((tool) => {
+    const record = tool as { name?: unknown; function?: { name?: unknown } } | null;
+    return String(record?.name ?? record?.function?.name ?? '');
+  }).join('|');
+  return names(before.external) === names(now.external) && names(before.builtin) === names(now.builtin);
+}
+
+/** While a question waits for the person, the job lets the next one use the model, and queues again once it is answered. */
+function lanePausedWhileAsking(approvals: DirectApiApprovalPort | undefined, lane: JobLane, signal: AbortSignal): DirectApiApprovalPort | undefined {
+  if (!approvals) return approvals;
+  const away = async <T>(ask: () => Promise<T>): Promise<T> => {
+    lane.pause();
+    try { return await ask(); } finally { await lane.resume(signal, () => undefined); }
+  };
+  return {
+    ...(approvals.requestChoice ? { requestChoice: (approval: Parameters<NonNullable<DirectApiApprovalPort['requestChoice']>>[0]) => away(() => approvals.requestChoice!(approval)) } : {}),
+    ...(approvals.settle ? { settle: approvals.settle.bind(approvals) } : {}),
+    ...(approvals.settleChoice ? { settleChoice: approvals.settleChoice.bind(approvals) } : {}),
+    request: (approval) => away(() => approvals.request(approval)),
+  };
 }

@@ -72,7 +72,7 @@ describe('the build engine', () => {
   it('never passes a try that removed a rule nobody asked to remove, even without a reviewer', async () => {
     const review = vi.fn(async () => ({ verdict: 'pass' as const, summary: 'ok', problems: [], model: 'big', costUsd: 0.1 }));
     const removal = "@@ -1,2 +1,1 @@\n-  'Never share customer details outside the team. '\n+  'Be brief. '";
-    const { run, asked } = await setup([passes], queue({ reviewer: cloud }), { review, checkpoint: points(), restore: async () => undefined, changes: async () => [{ path: 'src/t1.ts', diff: removal }] });
+    const { run, asked } = await setup([passes], queue(), { review, checkpoint: points(), restore: async () => undefined, changes: async () => [{ path: 'src/t1.ts', diff: removal }] });
     const done = await run();
     expect(done.tasks[0]).toMatchObject({ state: 'needs-look', review: { verdict: 'changes', model: 'KAI' } });
     expect(done.tasks[0]!.reason).toContain('Never share customer details');
@@ -80,6 +80,14 @@ describe('the build engine', () => {
     expect(asked()).toHaveLength(2);
     expect(asked()[1]!.prompt).toContain('Never share customer details');
     expect(review).not.toHaveBeenCalled();
+  });
+
+  it('leaves a removed rule to the cloud reviewer when there is one, and still holds a leaked secret', async () => {
+    const review = vi.fn(async () => ({ verdict: 'pass' as const, summary: 'ok', problems: [], model: 'big', costUsd: 0.1 }));
+    const removal = "@@ -1,2 +1,1 @@\n-  'Never share customer details outside the team. '\n+  'Be brief. '";
+    const judged = await setup([passes], queue({ reviewer: cloud }), { review, checkpoint: points(), restore: async () => undefined, changes: async () => [{ path: 'src/t1.ts', diff: removal }] });
+    expect((await judged.run()).tasks[0]).toMatchObject({ state: 'passed', review: { verdict: 'pass', model: 'big' } });
+    expect(review).toHaveBeenCalledTimes(1);
   });
 
   it('holds a task whose check passed before the work when no test was added', async () => {

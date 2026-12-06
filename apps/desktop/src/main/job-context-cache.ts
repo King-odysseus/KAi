@@ -1,7 +1,9 @@
 /** A job is over when nothing in it has asked for this text for this long. */
 export const JOB_CONTEXT_IDLE_MS = 20 * 60_000;
+/** Even a busy chain of jobs gets a fresh copy this often, so recall and the repo map cannot go stale for hours. */
+export const JOB_CONTEXT_MAX_AGE_MS = 10 * 60_000;
 
-interface Held<T> { value: T; lastUsedAt: number; }
+interface Held<T> { value: T; lastUsedAt: number; createdAt: number; }
 
 /**
  * The instructions a local or gateway model is sent, kept the same for a whole job. The server only stays fast when
@@ -19,13 +21,35 @@ export class JobCache<T> {
   stable(key: string, built: () => T): T {
     const now = this.now();
     const existing = this.held.get(key);
-    if (existing && now - existing.lastUsedAt < JOB_CONTEXT_IDLE_MS) {
+    if (existing && this.live(existing, now)) {
       existing.lastUsedAt = now;
       return existing.value;
     }
-    const value = built();
-    this.held.set(key, { value, lastUsedAt: now });
-    for (const [other, entry] of this.held) if (now - entry.lastUsedAt >= JOB_CONTEXT_IDLE_MS) this.held.delete(other);
+    return this.keep(key, built(), now);
+  }
+
+  /**
+   * For things a job reads once at its start (the tool list): what is held is reused only while `fresh` still has the
+   * same shape. A server that connected since, or a tool that went away, replaces it - at the start of the next job,
+   * never inside one, because a running job holds its own copy.
+   */
+  stableUnless(key: string, fresh: T, same: (held: T, fresh: T) => boolean): T {
+    const now = this.now();
+    const existing = this.held.get(key);
+    if (existing && this.live(existing, now) && same(existing.value, fresh)) {
+      existing.lastUsedAt = now;
+      return existing.value;
+    }
+    return this.keep(key, fresh, now);
+  }
+
+  private live(entry: Held<T>, now: number): boolean {
+    return now - entry.lastUsedAt < JOB_CONTEXT_IDLE_MS && now - entry.createdAt < JOB_CONTEXT_MAX_AGE_MS;
+  }
+
+  private keep(key: string, value: T, now: number): T {
+    this.held.set(key, { value, lastUsedAt: now, createdAt: now });
+    for (const [other, entry] of this.held) if (!this.live(entry, now)) this.held.delete(other);
     return value;
   }
 

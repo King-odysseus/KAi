@@ -65,6 +65,34 @@ describe('desktop direct provider runtime', () => {
     expect(messages[toolIndex + 1]).toMatchObject({ role: 'user', content: [expect.any(Object), { type: 'image_url', image_url: { url: `data:image/png;base64,${data}` } }] });
   });
 
+  it('sends a tool call back with the arguments the gateway gave, even when it sent them as an object', async () => {
+    await writeFile(path.join(isolatedProjectRoot, 'note.txt'), 'hello');
+    const requests: Array<{ messages: Array<Record<string, unknown>> }> = [];
+    const server = http.createServer((request, response) => {
+      let raw = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk) => { raw += chunk; });
+      request.on('end', () => {
+        requests.push(JSON.parse(raw));
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const delta = requests.length === 1
+          ? { tool_calls: [{ index: 0, id: 'read-1', type: 'function', function: { name: 'read_file', arguments: { path: 'note.txt' } } }] }
+          : { content: 'Read it.' };
+        response.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: requests.length === 1 ? 'tool_calls' : 'stop' }] })}
+
+data: [DONE]
+
+`);
+      });
+    });
+    const baseUrl = await listen(server);
+    const runtime = new DesktopDirectProviderRuntime(settingsPort(chatProviderSettings(baseUrl, 'deepseek', 'deepseek-flash')), credentialPort('provider.deepseek', 'test'));
+    const result = await runtime.run(runRequest(), isolatedProjectRoot);
+    expect(result).toMatchObject({ status: 'completed', output: 'Read it.' });
+    const assistant = requests[1]!.messages.find((message) => Array.isArray(message.tool_calls)) as { tool_calls: Array<{ function: { arguments: string } }> };
+    expect(assistant.tool_calls[0]!.function.arguments).toBe('{"path":"note.txt"}');
+  });
+
   it('preserves pending Responses tool results when adding an in-run message', () => {
     const toolResult = { type: 'function_call_output', call_id: 'call-1', output: 'test passed' };
     expect(appendUserInput([toolResult], 'also check lint')).toEqual([

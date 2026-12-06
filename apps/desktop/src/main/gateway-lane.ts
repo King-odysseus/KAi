@@ -63,3 +63,90 @@ export function holdGatewayLane(response: Response, release: () => void): Respon
   });
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
+
+/**
+ * A job's hold on a model, kept from its first request to its last, so another job's requests cannot slip in between
+ * and make the gateway read its prompt again. Jobs take turns in the order they asked. A job that is only waiting for
+ * the person (an approval) can `pause()` and let the next one in, and `resume()` queues it behind them.
+ */
+export interface JobLane {
+  /** Marks one request of the job as in flight. The job already holds the lane, so this never waits. */
+  hold(): () => void;
+  /** The job is idle for now: let the next waiting job use the model. */
+  pause(): void;
+  /** Take the lane back after a pause; waits behind jobs that arrived meanwhile. */
+  resume(signal: AbortSignal, onWaiting: () => void): Promise<void>;
+  /** The job is over. Safe to call more than once. */
+  finish(): void;
+}
+
+interface JobTurn { jobId: string; signal: AbortSignal; abort: () => void; resolve: () => void; reject: (error: unknown) => void; }
+interface JobLaneState { owner?: string; queue: JobTurn[]; handles: Map<string, JobLane>; }
+const jobLanes = new Map<string, JobLaneState>();
+
+function nextJobTurn(key: string, lane: JobLaneState): void {
+  lane.owner = undefined;
+  while (lane.queue.length) {
+    const turn = lane.queue.shift()!;
+    turn.signal.removeEventListener('abort', turn.abort);
+    if (turn.signal.aborted) { turn.reject(turn.signal.reason ?? new Error('Cancelled.')); continue; }
+    lane.owner = turn.jobId;
+    turn.resolve();
+    return;
+  }
+  if (!lane.handles.size) jobLanes.delete(key);
+}
+
+function waitForJobTurn(key: string, lane: JobLaneState, jobId: string, signal: AbortSignal, onWaiting: () => void): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Cancelled.'));
+  if (lane.owner === undefined) { lane.owner = jobId; return Promise.resolve(); }
+  onWaiting();
+  return new Promise<void>((resolve, reject) => {
+    const turn: JobTurn = {
+      jobId, signal, resolve, reject,
+      abort: () => {
+        const index = lane.queue.indexOf(turn);
+        if (index >= 0) lane.queue.splice(index, 1);
+        reject(signal.reason ?? new Error('Cancelled.'));
+      },
+    };
+    lane.queue.push(turn);
+    signal.addEventListener('abort', turn.abort, { once: true });
+  });
+}
+
+export async function acquireJobLane(key: string, jobId: string, signal: AbortSignal, onWaiting: () => void): Promise<JobLane> {
+  if (signal.aborted) throw signal.reason ?? new Error('Cancelled.');
+  let lane = jobLanes.get(key);
+  if (!lane) { lane = { queue: [], handles: new Map() }; jobLanes.set(key, lane); }
+  const state = lane;
+  const known = state.handles.get(jobId);
+  if (known) { if (state.owner !== jobId) await waitForJobTurn(key, state, jobId, signal, onWaiting); return known; }
+  let finished = false;
+  const handle: JobLane = {
+    hold: () => { let released = false; return () => { released = true; void released; }; },
+    pause: () => { if (!finished && state.owner === jobId) nextJobTurn(key, state); },
+    resume: (nextSignal, nextOnWaiting) => {
+      if (finished) return Promise.reject(new Error('Job lane is finished.'));
+      if (state.owner === jobId) return Promise.resolve();
+      return waitForJobTurn(key, state, jobId, nextSignal, nextOnWaiting);
+    },
+    finish: () => {
+      if (finished) return;
+      finished = true;
+      state.handles.delete(jobId);
+      for (const turn of [...state.queue]) if (turn.jobId === jobId) { state.queue.splice(state.queue.indexOf(turn), 1); turn.signal.removeEventListener('abort', turn.abort); turn.reject(new Error('Job lane is finished.')); }
+      if (state.owner === jobId) nextJobTurn(key, state);
+      else if (!state.handles.size && state.owner === undefined && !state.queue.length) jobLanes.delete(key);
+    },
+  };
+  state.handles.set(jobId, handle);
+  try {
+    await waitForJobTurn(key, state, jobId, signal, onWaiting);
+  } catch (error) {
+    state.handles.delete(jobId);
+    if (!state.handles.size && state.owner === undefined && !state.queue.length) jobLanes.delete(key);
+    throw error;
+  }
+  return handle;
+}

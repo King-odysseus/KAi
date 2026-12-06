@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { changeConcerns, isGeneratedFile } from '../apps/desktop/src/main/change-concerns';
-import { JOB_CONTEXT_IDLE_MS, JobCache, JobContextCache } from '../apps/desktop/src/main/job-context-cache';
+import { JOB_CONTEXT_IDLE_MS, JOB_CONTEXT_MAX_AGE_MS, JobCache, JobContextCache } from '../apps/desktop/src/main/job-context-cache';
 
 describe('a job keeps one prompt and one tool list', () => {
   it('returns the first thing built for the whole job, byte for byte, however often it is asked', () => {
@@ -18,12 +18,29 @@ describe('a job keeps one prompt and one tool list', () => {
     const cache = new JobContextCache(() => clock);
     expect(cache.stable('a', () => 'one')).toBe('one');
     expect(cache.stable('b', () => 'other')).toBe('other');
-    clock += JOB_CONTEXT_IDLE_MS - 1;
+    clock += 4 * 60_000;
     expect(cache.stable('a', () => 'two')).toBe('one');
-    clock += JOB_CONTEXT_IDLE_MS - 1;
-    expect(cache.stable('a', () => 'three')).toBe('one');
     clock += JOB_CONTEXT_IDLE_MS + 1;
     expect(cache.stable('a', () => 'four')).toBe('four');
+  });
+
+  it('never keeps a copy past ten minutes, however busy, so recall and the repo map cannot go stale', () => {
+    let clock = 0;
+    const cache = new JobContextCache(() => clock);
+    expect(cache.stable('a', () => 'one')).toBe('one');
+    for (let minute = 1; minute < 10; minute += 1) { clock = minute * 60_000; expect(cache.stable('a', () => 'later')).toBe('one'); }
+    clock = JOB_CONTEXT_MAX_AGE_MS + 1;
+    expect(cache.stable('a', () => 'fresh')).toBe('fresh');
+  });
+
+  it('keeps the held tool list while the tools are the same, and takes the new one when a server has joined', () => {
+    const cache = new JobCache<string[]>(() => 0);
+    const same = (held: string[], now: string[]): boolean => held.join('|') === now.join('|');
+    const first = cache.stableUnless('p', ['read_file', 'grep'], same);
+    expect(cache.stableUnless('p', ['read_file', 'grep'], same)).toBe(first);
+    const joined = cache.stableUnless('p', ['read_file', 'grep', 'mcp_late_tool'], same);
+    expect(joined).toEqual(['read_file', 'grep', 'mcp_late_tool']);
+    expect(cache.stableUnless('p', ['read_file', 'grep', 'mcp_late_tool'], same)).toBe(joined);
   });
 });
 

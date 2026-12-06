@@ -239,9 +239,10 @@ describe('the agent loop on the person\'s own gateway', () => {
       incoming.setEncoding('utf8');
       incoming.on('data', (chunk) => { raw += chunk; });
       incoming.on('end', () => {
-        const body = JSON.parse(raw) as { tools?: unknown[] };
+        const body = JSON.parse(raw) as { tools?: unknown[]; tool_choice?: string };
         response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        if (!body.tools || round >= 40) {
+        // The wrap-up keeps the tool list and says so in tool_choice, so the gateway's prompt cache still matches.
+        if (!body.tools || body.tool_choice === 'none' || round >= 40) {
           response.end('data: {"choices":[{"delta":{"content":"Stopping."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
           return;
         }
@@ -315,26 +316,20 @@ describe('the agent loop on the person\'s own gateway', () => {
     expect(bodies[1]!.messages.find((message) => message.role === 'tool')!.content).toContain('Change the test instead');
   }, 30_000);
 
-  it('cuts off a reply that repeats itself, keeps one copy, and asks for one step', async () => {
+  it('does not cut off a reply on your own gateway because it looks repetitive; only the person stopping it does', async () => {
     const block = 'The problem in the last case is that the stand-in server answers every request with success. '.repeat(5);
-    const bodies: Array<{ messages: Array<{ role: string; content?: string }> }> = [];
-    let endlessClosed = false;
+    const bodies: unknown[] = [];
+    let cutByUs = false;
     const server = http.createServer((incoming, response) => {
       let raw = '';
       incoming.setEncoding('utf8');
       incoming.on('data', (chunk) => { raw += chunk; });
       incoming.on('end', () => {
-        bodies.push(JSON.parse(raw) as (typeof bodies)[number]);
+        bodies.push(JSON.parse(raw));
         response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        const send = (content: string) => response.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
-        if (bodies.length > 1) {
-          send('I am blocked: the stand-in needs the method.');
-          response.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
-          return;
-        }
-        // Never ends by itself: only KAI closing the reply stops it.
-        const timer = setInterval(() => send(`${block}\n\n`), 5);
-        response.on('close', () => { endlessClosed = true; clearInterval(timer); });
+        response.on('close', () => { if (!response.writableEnded) cutByUs = true; });
+        for (let copy = 0; copy < 30; copy += 1) response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `${block}\n\n` } }] })}\n\n`);
+        response.end('data: {"choices":[{"delta":{"content":"I am blocked."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
       });
     });
     servers.push(server);
@@ -345,11 +340,9 @@ describe('the agent loop on the person\'s own gateway', () => {
     const result = await runtime(`http://127.0.0.1:${address.port}/v1`, 'gateway/coding').run({ ...request, prompt: 'Fix the test.' }, project());
 
     expect(result.status).toBe('completed');
-    expect(endlessClosed).toBe(true);
-    expect(result.output.split('The problem in the last case').length - 1).toBeLessThanOrEqual(10);
-    expect(result.output).toContain('I am blocked');
-    expect(bodies[1]!.messages.at(-1)!.content).toContain('Make one tool call now');
-    expect(JSON.stringify(bodies[1]!.messages).length).toBeLessThan(40_000);
+    expect(cutByUs).toBe(false);
+    expect(bodies).toHaveLength(1);
+    expect(result.output).toContain('I am blocked.');
   }, 30_000);
 
   it('ends a run on your own hardware with one line saying how it went', async () => {
