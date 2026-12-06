@@ -624,6 +624,15 @@ export class DesktopAutoSession {
         // with the one account of the work that matters.
         const split = parseAutoSplitDirective(turn.output);
         if (split) {
+          // A task Build with me is running belongs in Build with me's own composer, with its file list, its decisions
+          // taken on its own and its progress shown there. A new tab would be an ordinary chat that knows none of
+          // that, and it asked the person about every file outside the list although the build was on its own.
+          const source = await this.ports.getConversation(conversationId).catch(() => null);
+          if (source?.origin?.kind === 'build') {
+            this.record(conversationId, owner, 'info', `The task is big, so it goes on in this conversation, one piece at a time, instead of opening a new tab: "${split.title}".`);
+            prompt = `Carry on with the rest of this task here, one piece at a time, and keep the plan up to date. What is left:\n\n${split.briefing}`;
+            continue;
+          }
           // Whether the hand-off actually happened. It used to be reported as done either way, so at the split limit
           // Auto said "Handed the rest to a new tab" while dropping the rest of the work on the floor — the one
           // message a person would read as "this is being handled".

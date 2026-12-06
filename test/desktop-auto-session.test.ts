@@ -502,6 +502,24 @@ describe('desktop auto session', () => {
     await h.session.dispose();
   });
 
+  it('keeps a Build with me task in its own conversation instead of opening a workspace tab', async () => {
+    // A tab opened for the rest was an ordinary chat: not on its own, so it asked about every file outside the list.
+    const h = harness({
+      agent: (call) => call === 1
+        ? { output: `Half done.\n${AUTO_SPLIT_SENTINEL} {"title":"Finish the parser","briefing":"Write the parser and its tests."}` }
+        : {},
+      check: (call) => call >= 2,
+    });
+    await h.ports.saveConversation({ ...(await h.ports.getConversation(CONVERSATION))!, origin: { kind: 'build', queueId: 'q1' } });
+    await start(h);
+    const final = await settled(h);
+    expect(h.openedTabs).toHaveLength(0);
+    expect(final.splitCount).toBe(0);
+    expect(h.prompts[1]).toContain('Write the parser and its tests.');
+    expect(final.log.some((entry) => entry.kind === 'split')).toBe(false);
+    await h.session.dispose();
+  });
+
   it('says it cannot split again, rather than claiming a hand-off it did not make', async () => {
     // Started already at the split limit, so this conversation is the one that cannot hand the work on. Auto used to
     // report "Handed the rest to a new tab" either way — dropping the remaining work while telling the person it was
