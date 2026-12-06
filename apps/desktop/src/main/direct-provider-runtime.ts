@@ -879,7 +879,7 @@ export class DesktopDirectProviderRuntime {
     const outputLimit = toolOutputLimit(window);
     const smallWindow = window !== undefined && window <= SMALL_WINDOW_TOKENS;
     if (host !== 'own-hardware') return { capability: { ...capability, host, outputLimit, smallWindow } };
-    const address = await (this.options.resolveGatewayAddress ?? resolveGatewayAddress)(connection, settings, apiKey);
+    const address = await (this.options.resolveGatewayAddress ?? resolveGatewayAddress)(connection, settings, apiKey, { run: true });
     const where = address.label === 'home' ? 'at its home address' : address.label === 'away' ? 'through its away address' : 'at its configured address';
     return {
       capability: { ...capability, host, outputLimit, smallWindow, baseUrl: address.baseUrl, ...(address.statusRoot ? { statusRoot: address.statusRoot } : {}) },
@@ -1889,6 +1889,9 @@ export class DesktopDirectProviderRuntime {
       onEvent?.(event);
     };
     emit(lifecycleEvent(request, 'starting', `${capability.displayName} starting.`));
+    // Which outside tools this job was given, and why: a gateway job's list is fixed at its start.
+    const chosenNote = ownGateway ? (externalPort as { chosen?: () => string | undefined } | undefined)?.chosen?.() : undefined;
+    if (chosenNote) emit(lifecycleEvent(request, 'starting', chosenNote));
 
     // `controller` is the caller's own, already registered in `activeRuns` — not re-created here.
     const messages = chatMessages(request, contextText, history);
@@ -3014,7 +3017,7 @@ export class DesktopDirectProviderRuntime {
     if (!connection) return null;
     const apiKey = await this.credentials.get(connection.credentialId);
     if (!apiKey) throw new Error(`no ${connection.credentialId} key is saved.`);
-    const address = await (this.options.resolveGatewayAddress ?? resolveGatewayAddress)(connection, settings, apiKey);
+    const address = await (this.options.resolveGatewayAddress ?? resolveGatewayAddress)(connection, settings, apiKey, { run: true });
     const vision: DirectApiCapability & ModelRoute = {
       ...capability,
       provider: connection.provider,

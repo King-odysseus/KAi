@@ -24,14 +24,17 @@ const FALLBACK_CORE = 20;
 /** The terminal and the tools KAI itself adds (history, brain) are part of every coding job. */
 const ALWAYS = /^mcp[-_]kai[-_](?:terminal|project)[-_]/;
 
-/** What each known server is for, in the words a job would use. */
+/**
+ * What each known server is for, in the words a job would use. These are deliberately narrow: a plain word such as
+ * "window", "click", "icon" or "design" turns up in ordinary coding tasks, and one match brings in a whole server.
+ */
 const TOPICS: Record<string, RegExp> = {
-  'playwright-browser': /\b(browser|playwright|web ?page|website|web ?site|screenshot|click|e2e|end-to-end|localhost|dev server)\b/i,
-  'open-pencil': /\b(design|figma|pencil|mock-?up|wireframe|canvas|artboard)\b/i,
-  vectorcraft: /\b(vector|svg|logo|icon|illustration)\b/i,
-  effectcraft: /\b(effects?|animation|animate|motion|particles?|shader)\b/i,
-  blender: /\b(blender|3d|mesh)\b/i,
-  'kai-window': /\b(window|desktop app|ui automation|screenshot)\b/i,
+  'playwright-browser': /\b(playwright|e2e|end-to-end|headless|browser (?:test|tests|automation|window)|(?:in|with|using) (?:the |a )?browser|open (?:the )?(?:page|site|url) in)\b/i,
+  'open-pencil': /\b(open-?pencil|figma|mock-?up|wireframe|artboard|ui design|design (?:the|a|an) (?:screen|page|ui|layout))\b/i,
+  vectorcraft: /\b(vectorcraft|svg|vector (?:art|graphic|graphics|illustration)|draw (?:a|an|the) (?:logo|icon|illustration))\b/i,
+  effectcraft: /\b(effectcraft|particles?|shaders?|motion graphics?|visual effects?)\b/i,
+  blender: /\b(blender|3d (?:model|scene|render)|\.blend)\b/i,
+  'kai-window': /\b(kai-window|ui automation|screenshot of (?:the )?(?:app|window|screen)|click (?:on )?(?:the )?(?:app|window))\b/i,
 };
 
 export function toolNameOf(tool: unknown): string {
@@ -44,10 +47,17 @@ export function serverOfTool(name: string): string | undefined {
   return /^mcp[-_]([^_]+)_/.exec(name)?.[1];
 }
 
-export function serverIsRelevant(server: string, prompt: string): boolean {
+/** The words in the prompt that made this server relevant, or undefined when none did. */
+export function whyRelevant(server: string, prompt: string): string | undefined {
   const text = prompt.toLowerCase();
-  if (text.includes(server.toLowerCase()) || text.includes(server.toLowerCase().replace(/[-_]/g, ' '))) return true;
-  return TOPICS[server]?.test(prompt) ?? false;
+  const name = server.toLowerCase();
+  if (text.includes(name)) return name;
+  if (text.includes(name.replace(/[-_]/g, ' '))) return name.replace(/[-_]/g, ' ');
+  return TOPICS[server]?.exec(prompt)?.[0];
+}
+
+export function serverIsRelevant(server: string, prompt: string): boolean {
+  return whyRelevant(server, prompt) !== undefined;
 }
 
 /** The tool's name without its `mcp_<server>_` front. */
@@ -81,6 +91,21 @@ export function selectJobTools<T>(tools: readonly T[], prompt: string): T[] {
     if (!relevant.get(server)) return false;
     return core.get(server)?.has(name) ?? true;
   });
+}
+
+/** One line saying which servers are in this job's list, and for the others-in-list, the words that matched. */
+export function describeChoice(all: readonly unknown[], picked: readonly unknown[], prompt: string): string {
+  const total = new Map<string, number>();
+  const offered = new Map<string, number>();
+  for (const tool of all) { const server = serverOfTool(toolNameOf(tool)); if (server) total.set(server, (total.get(server) ?? 0) + 1); }
+  for (const tool of picked) { const server = serverOfTool(toolNameOf(tool)); if (server) offered.set(server, (offered.get(server) ?? 0) + 1); }
+  const parts = [...total].map(([server, count]) => {
+    const have = offered.get(server) ?? 0;
+    if (!have) return `${server}: left out (${count} tools; nothing in the task is about it)`;
+    if (ALWAYS.test(`mcp_${server}_`)) return `${server}: always in (${have})`;
+    return `${server}: ${have} of ${count} in, because the task says "${whyRelevant(server, prompt) ?? 'it'}"`;
+  });
+  return `Tools for this job: ${picked.length} outside tools plus find_tools and call_tool. ${parts.join('; ')}.`;
 }
 
 const findToolsDefinition = {
@@ -124,9 +149,16 @@ export function findToolsText(tools: readonly unknown[], query: string, limit = 
 }
 
 /** The same outside tools, offered as this job's short list plus find_tools and call_tool. Calls still reach every tool. */
-export function withJobTools(port: ExternalToolPort, prompt: string): ExternalToolPort {
+export function withJobTools(port: ExternalToolPort, prompt: string): ExternalToolPort & { chosen(): string | undefined } {
+  let note: string | undefined;
   return {
-    definitions: async () => [...selectJobTools(await port.definitions(), prompt), findToolsDefinition, callToolDefinition],
+    chosen: () => note,
+    definitions: async () => {
+      const all = await port.definitions();
+      const picked = selectJobTools(all, prompt);
+      note = describeChoice(all, picked, prompt);
+      return [...picked, findToolsDefinition, callToolDefinition];
+    },
     policy: (name, autonomy) => name === FIND_TOOLS_NAME ? { decision: 'allow' } : port.policy(name, autonomy),
     execute: async (name, input, signal) => {
       if (name === FIND_TOOLS_NAME) {

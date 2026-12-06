@@ -22,6 +22,24 @@ export function resetGatewayAddressCache(): void {
   checked.clear();
   inFlight.clear();
   verified.clear();
+  remember = undefined;
+  mayCheck = () => true;
+}
+
+let remember: ((addresses: string[]) => void) | undefined;
+/** Whether a check that nothing is waiting on may go out now. Runs are never held back by it. */
+let mayCheck: () => boolean = () => true;
+let observe: ((note: string) => void) | undefined;
+
+/**
+ * The addresses that have answered as the gateway before, kept across restarts so the key goes to them from the first
+ * check on, and who may ask while KAI has nothing open. The address is stored, never the key.
+ */
+export function configureGatewayAddress(options: { verified?: readonly string[]; remember?: (addresses: string[]) => void; mayCheck?: () => boolean; observe?: (note: string) => void }): void {
+  if (options.observe) observe = options.observe;
+  for (const address of options.verified ?? []) verified.add(address);
+  if (options.remember) remember = options.remember;
+  if (options.mayCheck) mayCheck = options.mayCheck;
 }
 
 /** Prefer the Mac gateway at home; use the configured relay when home cannot be reached. */
@@ -29,6 +47,8 @@ export async function resolveGatewayAddress(
   connection: ApiConnection,
   settings: AppSettings,
   apiKey?: string,
+  /** `run: true` is a model request that needs the answer now; anything else is a screen or helper asking. */
+  options: { run?: boolean } = {},
 ): Promise<GatewayAddress> {
   const ownHardware = connection.provider === 'openai-compatible' && modelHostOf(connection, settings) === 'own-hardware';
   const configured = ownHardware
@@ -43,6 +63,8 @@ export async function resolveGatewayAddress(
   const key = `${homeBase}|${configured}`;
   const recent = checked.get(key);
   if (recent && Date.now() - recent.at < recent.ttl) return recent.address;
+  // With no window open and no run asking, the last answer stands: nothing is asked of the gateway for its own sake.
+  if (recent && !options.run && !mayCheck()) return recent.address;
   const pending = inFlight.get(key);
   if (pending) return pending;
   const started = checkHome(homeBase, configured, apiKey)
@@ -62,6 +84,7 @@ async function checkHome(homeBase: string, configured: string, apiKey: string | 
   // way, later checks send the key, so they are not a stream of refused requests in the gateway's log.
   const withKey = verified.has(homeBase) && Boolean(apiKey) && apiKey !== LOCAL_PROVIDER_PLACEHOLDER_KEY;
   const headers: Record<string, string> = withKey ? { Authorization: `Bearer ${apiKey}` } : {};
+  observe?.(`Gateway home check ${homeBase}: ${withKey ? 'with the key' : verified.has(homeBase) ? 'without a key (none given)' : 'without a key (first contact)'}`);
   try {
     const response = await fetch(`${homeBase}/models`, {
       method: 'GET',
@@ -82,7 +105,7 @@ async function checkHome(homeBase: string, configured: string, apiKey: string | 
       });
       const queueBody = await queueCheck.text();
       const hasStatusRoutes = (queueCheck.status === 401 && /authentication credentials were not provided/i.test(queueBody)) || (withKey && queueCheck.ok);
-      verified.add(homeBase);
+      if (!verified.has(homeBase)) { verified.add(homeBase); remember?.([...verified]); }
       return { baseUrl: homeBase, label: 'home', ...(hasStatusRoutes ? { statusRoot } : {}) };
     }
   } catch { /* A home health-check failure falls through to the existing relay. */ }

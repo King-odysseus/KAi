@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createDefaultSettings, type AgentRunRequest } from '../packages/contracts/src';
 import { DesktopDirectProviderRuntime } from '../apps/desktop/src/main/direct-provider-runtime';
 import type { ExternalToolPort } from '../apps/desktop/src/main/project-tools';
-import { selectJobTools } from '../apps/desktop/src/main/job-tool-selection';
+import { describeChoice, selectJobTools } from '../apps/desktop/src/main/job-tool-selection';
 
 const servers: http.Server[] = [];
 const folders: string[] = [];
@@ -125,8 +125,26 @@ describe('the tool list a gateway job is sent', () => {
     const tools = names.map((name) => ({ name }));
     const pick = (prompt: string) => new Set(selectJobTools(tools, prompt).map((tool) => tool.name.split('_')[1]));
     expect(pick('Fix the login bug')).toEqual(new Set(['kai-terminal']));
-    expect(pick('Check the page in the browser and take a screenshot')).toEqual(new Set(['kai-terminal', 'playwright-browser', 'kai-window']));
+    expect(pick('Check the page in the browser and take a screenshot of the app')).toEqual(new Set(['kai-terminal', 'playwright-browser', 'kai-window']));
     expect(pick('Make an SVG logo for the header')).toEqual(new Set(['kai-terminal', 'vectorcraft']));
     expect(pick('Mock up the settings screen in open-pencil')).toEqual(new Set(['kai-terminal', 'open-pencil']));
+  });
+});
+
+describe('what makes a server part of a job', () => {
+  const tools = names.map((name) => ({ name }));
+  const servers = (prompt: string) => new Set(selectJobTools(tools, prompt).map((tool) => tool.name.split('_')[1]));
+
+  it('is not set off by words that turn up in ordinary coding tasks', () => {
+    for (const prompt of [
+      'Fix the window resize bug, the click handler on the icon button, and the layout of the design tokens page',
+      'Take a screenshot of the failing test output and add an effect hook to the settings page',
+      'The website login page model should validate the 3D secure field',
+    ]) expect(servers(prompt)).toEqual(new Set(['kai-terminal']));
+  });
+
+  it('says which words brought a server in', () => {
+    expect(describeChoice(tools, selectJobTools(tools, 'Run the e2e tests'), 'Run the e2e tests')).toContain('"e2e"');
+    expect(describeChoice(tools, selectJobTools(tools, 'Fix the login bug'), 'Fix the login bug')).toContain('open-pencil: left out');
   });
 });

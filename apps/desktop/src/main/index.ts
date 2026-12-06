@@ -28,7 +28,7 @@ import { DesktopConfigBackupStore } from './backups';
 import { CredentialVault } from './credential-vault';
 import { chatCompletionsUrl, DesktopDirectProviderRuntime } from './direct-provider-runtime';
 import { DesktopAppCheck } from './app-check';
-import { resolveGatewayAddress } from './gateway-address';
+import { configureGatewayAddress, resolveGatewayAddress } from './gateway-address';
 import { askVision, VISION_MODEL, visionConnection } from './vision-route';
 import { configureGatewayRequests, withGatewayFields } from './gateway-request';
 import { DesktopExecutionRules } from './execution-rules';
@@ -443,6 +443,17 @@ async function startApplication(): Promise<void> {
   configureProjectKnowledge(path.join(paths.root, 'knowledge'));
   const fileSystem = new NodeFileSystem();
   const logger = new RedactedLogger(new RotatingLogSink(paths.logs));
+  // Gateway addresses that have answered as the gateway stay known across restarts (the address only, never the key), and
+  // an address is not asked about for its own sake while KAI has no window open. Runs always ask when they need to.
+  const verifiedGatewaysFile = path.join(paths.root, 'gateway-verified.json');
+  let knownGateways: string[] = [];
+  try { const stored: unknown = JSON.parse(await readFile(verifiedGatewaysFile, 'utf8')); if (Array.isArray(stored)) knownGateways = stored.filter((item): item is string => typeof item === 'string'); } catch { /* none yet */ }
+  configureGatewayAddress({
+    verified: knownGateways,
+    remember: (addresses) => { void writeFile(verifiedGatewaysFile, JSON.stringify(addresses), 'utf8').catch(() => undefined); },
+    mayCheck: () => BrowserWindow.getAllWindows().some((window) => !window.isDestroyed()),
+    observe: (note) => logger.info('internal', note),
+  });
   const buildIdentifier = await identifyBuild(app.getVersion());
   const settings = new SettingsService(paths.settings, fileSystem);
   configureGatewayRequests(() => settings.load());

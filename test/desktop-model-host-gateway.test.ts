@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultSettings, modelHostOf } from '../packages/contracts/src';
-import { resetGatewayAddressCache, resolveGatewayAddress } from '../apps/desktop/src/main/gateway-address';
+import { configureGatewayAddress, resetGatewayAddressCache, resolveGatewayAddress } from '../apps/desktop/src/main/gateway-address';
 
 describe('gateway ownership and addressing', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); resetGatewayAddressCache(); });
@@ -95,5 +95,46 @@ describe('gateway ownership and addressing', () => {
     vi.setSystemTime(Date.now() + 61_000);
     await resolveGatewayAddress(connection, settings, 'lm-studio');
     expect(fetch.mock.calls.every(([, init]) => !new Headers((init as RequestInit | undefined)?.headers).has('authorization'))).toBe(true);
+  });
+});
+
+describe('gateway address checks across restarts and while KAI is idle', () => {
+  afterEach(() => { vi.unstubAllGlobals(); resetGatewayAddressCache(); });
+  const base = createDefaultSettings();
+  const settings = { ...base, gatewayOwnHardware: true, gatewayHomeUrl: 'http://192.168.0.5:8000/v1', gatewayAwayUrl: 'https://relay.example/v1', directApi: { ...base.directApi, provider: 'openai-compatible' as const, baseUrl: 'https://relay.example/v1' } };
+  const connection = { provider: 'openai-compatible' as const };
+
+  it('sends the key from the first check when the address was proven before the restart', async () => {
+    const seen: Array<string | undefined> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      seen.push((init?.headers as Record<string, string> | undefined)?.Authorization);
+      return new Response('[]', { status: 200 });
+    }));
+    configureGatewayAddress({ verified: ['http://192.168.0.5:8000/v1'] });
+    await resolveGatewayAddress(connection, settings, 'real-key');
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((header) => header === 'Bearer real-key')).toBe(true);
+  });
+
+  it('remembers an address once it answers as the gateway', async () => {
+    const remembered: string[][] = [];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"detail":"Authentication credentials were not provided."}', { status: 401 })));
+    configureGatewayAddress({ remember: (addresses) => remembered.push(addresses) });
+    await resolveGatewayAddress(connection, settings, 'real-key');
+    expect(remembered.at(-1)).toEqual(['http://192.168.0.5:8000/v1']);
+  });
+
+  it('asks nothing of the gateway for its own sake when no window is open, but a run still may', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => new Response('{"detail":"Authentication credentials were not provided."}', { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+    configureGatewayAddress({ mayCheck: () => false });
+    await resolveGatewayAddress(connection, settings, 'k');
+    const first = fetchMock.mock.calls.length;
+    vi.advanceTimersByTime(10 * 60_000);
+    await resolveGatewayAddress(connection, settings, 'k');
+    expect(fetchMock.mock.calls.length).toBe(first);
+    await resolveGatewayAddress(connection, settings, 'k', { run: true });
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(first);
   });
 });
