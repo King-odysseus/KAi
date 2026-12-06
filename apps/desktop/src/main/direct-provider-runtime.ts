@@ -3419,6 +3419,9 @@ function availableBuiltinTools(runtime: DesktopProjectToolRuntime, request: Agen
   });
 }
 
+/** Edits a run that carries itself on makes without asking. Deleting is left out: only Full access skips that question. */
+const AUTO_EDIT_TOOLS: ReadonlySet<string> = new Set(['replace_in_file', 'create_file', 'multi_edit', 'write_file', 'move_file', 'apply_previewed_edit']);
+
 const MUTATING_PROJECT_TOOLS = new Set(['replace_in_file', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file', 'apply_previewed_edit']);
 
 function providerToolName(definition: unknown): string | undefined {
@@ -4195,10 +4198,17 @@ async function executeToolCalls(
     policy = applyPermissionRules(policy, toolRuntime.permissionRules, { tool: name, input: argumentsValue });
     // A command that only reads, or runs the project's own typecheck, lint or test, is not asked about at the levels
     // that ask for every command. Anything else, and anything the build rules or publishing checks below stop, still is.
+    const carriesItselfOn = request.askBeforePublish === true && (request.autonomy === 'ask' || request.autonomy === 'autoEdit');
     if (policy.decision === 'ask' && /^(?:run_command|mcp_kai[-_]terminal_terminal_run)$/.test(name)) {
       const given = argumentsValue as { command?: unknown } | null;
       if (typeof given?.command === 'string' && isSafeCommand(given.command)) policy = { decision: 'allow' };
+      // Destructive commands and publishing are still asked about below.
+      else if (typeof given?.command === 'string' && carriesItselfOn && !buildCommandRisk(given.command)) policy = { decision: 'allow' };
     }
+    // A run that carries itself on (Auto, the Architect loop) edits and runs ordinary commands at "Ask first" and
+    // "Edit files" too, as Claude's own auto mode does: there is nobody to answer a question about each step. Deleting a
+    // file, destructive commands and publishing still ask, and Plan only still changes nothing.
+    if (policy.decision === 'ask' && carriesItselfOn && AUTO_EDIT_TOOLS.has(name)) policy = { decision: 'allow' };
     // Ask-first protects publishing operations, but an explicit Full access choice in
     // the composer authorizes the entire run, including Git commit/push. A run that carries itself on, such as Auto's,
     // asks all the same: the person who chose Full access is not there to see the next step it picks.

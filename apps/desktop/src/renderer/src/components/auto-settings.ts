@@ -20,7 +20,7 @@ export const AUTO_WORKING_AUTONOMY: ReadonlySet<AutonomyMode> = new Set<Autonomy
 export function autoAccessNote(autonomy: AutonomyMode): string | null {
   if (AUTO_WORKING_AUTONOMY.has(autonomy)) return null;
   if (autonomy === 'plan') return 'Plan only: Auto reads and plans this task but changes no files. Use Edit files or Full access to let it build.';
-  if (autonomy === 'ask') return 'Ask first: Auto stops at each edit or command for your OK. Use Edit files or Full access to let it carry on by itself.';
+  if (autonomy === 'ask') return 'Ask first: Auto edits files and runs ordinary commands by itself. Deleting files, destructive commands and publishing still stop for your OK.';
   return 'Custom access: Auto follows your permissions and stops where one asks. Use Edit files or Full access to let it carry on by itself.';
 }
 
