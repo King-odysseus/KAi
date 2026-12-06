@@ -18,8 +18,16 @@ export interface DeferOptions {
   force?: boolean;
   /** Tool names that are always offered in full and never go behind the search. */
   keep?: readonly string[];
+  /** Tools whose names match are also always offered in full. */
+  keepMatching?: RegExp;
   /** The task text. With `force`, a few tools it clearly calls for are offered from the start. */
   task?: string;
+  /**
+   * Names loaded earlier in the same job. A later run of that job starts with them already offered, and what this run
+   * loads is added to it, so the list a model sees only grows. A changing list makes a local server read the whole
+   * prompt again.
+   */
+  remembered?: Set<string>;
 }
 
 export const TOOL_SEARCH_NAME = 'tool_search';
@@ -148,6 +156,7 @@ export function deferExternalTools(port: ExternalToolPort | undefined, forceOrOp
   const options = typeof forceOrOptions === 'boolean' ? { force: forceOrOptions } : forceOrOptions;
   const force = options.force === true;
   const keep = new Set(options.keep || []);
+  const kept = (name: string): boolean => keep.has(name) || options.keepMatching?.test(name) === true;
   let live: unknown[] | undefined;
   let catalog: Described[] = [];
   const loaded = new Set<string>();
@@ -158,18 +167,19 @@ export function deferExternalTools(port: ExternalToolPort | undefined, forceOrOp
       // `force` is for a small model, which pays for every schema it is sent: it sees one search tool and loads the rest by name.
       const retained = all.filter((definition) => {
         const entry = describe(definition);
-        return entry && keep.has(entry.name);
+        return entry && kept(entry.name);
       });
       const eligible = all.filter((definition) => {
         const entry = describe(definition);
-        return !entry || !keep.has(entry.name);
+        return !entry || !kept(entry.name);
       });
       if (eligible.length === 0) return all;
       if (!force && !shouldDefer(eligible)) return all;
       catalog = eligible.map(describe).filter((entry): entry is Described => Boolean(entry));
-      const preloaded = force && options.task ? preloadToolNames(options.task, catalog.map((tool) => tool.name)) : [];
+      const preloaded = options.task ? preloadToolNames(options.task, catalog.map((tool) => tool.name)) : [];
       loaded.clear();
       for (const name of preloaded) loaded.add(name);
+      for (const name of options.remembered ?? []) if (catalog.some((tool) => tool.name === name)) loaded.add(name);
       live = [toolSearchDefinition(catalog, preloaded), ...retained, ...catalog.filter((tool) => loaded.has(tool.name)).map((tool) => tool.definition)];
       return live;
     },
@@ -201,6 +211,7 @@ export function deferExternalTools(port: ExternalToolPort | undefined, forceOrOp
       const fresh = matches.filter((tool) => !loaded.has(tool.name));
       for (const tool of fresh) {
         loaded.add(tool.name);
+        options.remembered?.add(tool.name);
         live.push(tool.definition);
       }
       return {

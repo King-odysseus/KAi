@@ -1095,8 +1095,24 @@ export class DesktopDirectProviderRuntime {
     return deferExternalTools(all, {
       force: smallModel,
       keep: [READ_HISTORY_TOOL, BRAIN_RECALL_TOOL, BRAIN_REMEMBER_TOOL],
-      ...(request ? { task: request.prompt } : {}),
+      // The terminal is how a model runs commands in any shell; a local model gets it in the first prompt, as a cloud
+      // model does, rather than having to find it by search. Its policy is the shell tool's, whatever the model.
+      keepMatching: /^mcp[-_]kai[-_]terminal[-_]terminal[-_]/,
+      ...(request ? { task: request.prompt, remembered: this.loadedToolsFor(request.conversationId) } : {}),
     });
+  }
+
+  /** Outside tools a conversation's earlier runs loaded, so the tool list stays the same from one step to the next. */
+  private readonly loadedTools = new Map<string, Set<string>>();
+
+  private loadedToolsFor(conversationId: string): Set<string> {
+    let names = this.loadedTools.get(conversationId);
+    if (!names) {
+      names = new Set();
+      this.loadedTools.set(conversationId, names);
+      if (this.loadedTools.size > 100) this.loadedTools.delete(this.loadedTools.keys().next().value as string);
+    }
+    return names;
   }
 
   private brain: BrainAccess | undefined;
@@ -1490,7 +1506,7 @@ export class DesktopDirectProviderRuntime {
     const cancelledDuringToolRuntime = checkCancelledEarly();
     if (cancelledDuringToolRuntime) return cancelledDuringToolRuntime;
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit));
+    const externalPort = this.externalFor(projectRoot, request, Boolean((capability as DirectApiCapability & ModelRoute).smallWindow));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
@@ -1817,7 +1833,7 @@ export class DesktopDirectProviderRuntime {
     toolRuntime.smallWindow = (capability as DirectApiCapability & ModelRoute).smallWindow ?? false;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit));
+    const externalPort = this.externalFor(projectRoot, request, Boolean((capability as DirectApiCapability & ModelRoute).smallWindow));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
@@ -2332,7 +2348,7 @@ export class DesktopDirectProviderRuntime {
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit));
+    const externalPort = this.externalFor(projectRoot, request, Boolean((capability as DirectApiCapability & ModelRoute).smallWindow));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
@@ -2653,7 +2669,7 @@ export class DesktopDirectProviderRuntime {
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = this.externalFor(projectRoot, request, isLocalProvider(capability.provider) || Boolean(toolRuntime.outputLimit));
+    const externalPort = this.externalFor(projectRoot, request, Boolean((capability as DirectApiCapability & ModelRoute).smallWindow));
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
@@ -3293,24 +3309,24 @@ export class DesktopDirectProviderRuntime {
   }
 }
 
-function policyFilteredExternalTools(port: ExternalToolPort, autonomy: AutonomyMode): ExternalToolPort {
-  let allowed = new Set<string>();
-  let initialized = false;
+export function policyFilteredExternalTools(port: ExternalToolPort, autonomy: AutonomyMode): ExternalToolPort {
+  // Only names this port itself listed and then hid are refused here. The dispatcher asks the outside port first for
+  // every call, so a name it never listed (a built-in such as write_file) must fall through, not be denied.
+  let hidden = new Set<string>();
   return {
     async definitions() {
       const definitions = await port.definitions();
-      initialized = true;
-      allowed = new Set(definitions.flatMap((definition) => {
+      hidden = new Set(definitions.flatMap((definition) => {
         const name = providerToolName(definition);
-        return name && port.policy(name, autonomy)?.decision !== 'deny' ? [name] : [];
+        return name && port.policy(name, autonomy)?.decision === 'deny' ? [name] : [];
       }));
       return definitions.filter((definition) => {
         const name = providerToolName(definition);
-        return name !== undefined && allowed.has(name);
+        return name !== undefined && !hidden.has(name);
       });
     },
     policy(name, mode) {
-      if (name !== 'tool_search' && initialized && !allowed.has(name)) return { decision: 'deny', reason: 'This tool is unavailable under the current access mode.' };
+      if (hidden.has(name)) return { decision: 'deny', reason: 'This tool is unavailable under the current access mode.' };
       return port.policy(name, mode);
     },
     execute(name, input, signal) {
@@ -3390,6 +3406,9 @@ function availableBuiltinTools(runtime: DesktopProjectToolRuntime, request: Agen
   return runtime.toolDefinitionsForScope(request.taskScope?.allowedFiles).filter((definition) => {
     const name = providerToolName(definition);
     if (!name || (runtime.smallWindow && CONVENIENCE_TOOLS.has(name))) return false;
+    // A build refuses these whatever the access level (see BuildGuard.judge), so they are not offered at all.
+    if (name === 'task' && buildGuard.rules(request.conversationId)) return false;
+    if (name === 'ask_user' && buildGuard.rules(request.conversationId)?.unattended) return false;
     const policy = applyPermissionRules(runtime.policy(name, request.autonomy), runtime.permissionRules, { tool: name, input: {} });
     return policy.decision !== 'deny';
   });

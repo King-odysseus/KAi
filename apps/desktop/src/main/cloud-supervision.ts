@@ -88,7 +88,7 @@ export class CloudSupervisionObserver {
     this.rounds = Math.max(this.rounds, round.round);
     const now = this.now();
     if (!this.firstRoundAt) this.firstRoundAt = now;
-    if (round.calls.some((item) => item.name === 'update_plan')) this.planWritten = true;
+    if (round.calls.some((item) => item.name === 'update_plan' && hasPlanItems(item.arguments))) this.planWritten = true;
     const toolSignature = JSON.stringify(round.calls);
     this.repeatedToolRounds = toolSignature === this.lastToolSignature ? this.repeatedToolRounds + 1 : 1;
     this.lastToolSignature = toolSignature;
@@ -246,4 +246,15 @@ export function supervisionPrompt(input: {
     `Why looking: ${safe(input.reason, 250)}`,
   ];
   return lines.join('\n').slice(0, 6_000);
+}
+
+/** A plan call with no steps (`{}`) was refused by the tool, so it is not a plan written. */
+function hasPlanItems(argumentsText: string | undefined): boolean {
+  try {
+    const items = (JSON.parse(argumentsText ?? '') as { items?: unknown } | null)?.items;
+    return Array.isArray(items) && items.length > 0;
+  } catch {
+    // Arguments cut for length are still a real plan.
+    return /"items"\s*:\s*\[\s*\{/.test(argumentsText ?? '');
+  }
 }

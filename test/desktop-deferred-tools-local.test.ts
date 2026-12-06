@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { deferExternalTools, preloadToolNames, TOOL_SEARCH_NAME } from '../apps/desktop/src/main/deferred-tools';
+import { policyFilteredExternalTools } from '../apps/desktop/src/main/direct-provider-runtime';
 import type { ExternalToolPort } from '../apps/desktop/src/main/project-tools';
 
 const tool = (name: string, server = 'Example'): unknown => ({
@@ -44,5 +45,37 @@ describe('local deferred tools options', () => {
     const sameLive = await sameServer.definitions() as Array<{ name: string }>;
     await sameServer.execute(TOOL_SEARCH_NAME, { query: 'select:read' });
     expect(sameLive.map((entry) => entry.name)).toContain('mcp_alpha_read');
+  });
+});
+
+describe('a job keeps one tool list', () => {
+  it('starts a later run with the tools an earlier run loaded', async () => {
+    const defs = Array.from({ length: 14 }, (_, i) => tool(`mcp_misc_${i}`, 'Misc'));
+    const remembered = new Set<string>();
+    const first = deferExternalTools(portOf(defs), { force: true, remembered })!;
+    const liveFirst = await first.definitions() as Array<{ name: string }>;
+    await first.execute(TOOL_SEARCH_NAME, { query: 'select:mcp_misc_3' });
+    expect(liveFirst).toHaveLength(2);
+    const second = deferExternalTools(portOf(defs), { force: true, remembered })!;
+    const liveSecond = await second.definitions() as Array<{ name: string }>;
+    expect(liveSecond.map((entry) => entry.name)).toEqual([TOOL_SEARCH_NAME, 'mcp_misc_3']);
+  });
+
+  it('refuses only the outside tools it hid, and leaves built-in names to the project policy', async () => {
+    const port = policyFilteredExternalTools({
+      definitions: async () => [tool('mcp_a_read'), tool('mcp_a_write')],
+      policy: (name) => (name === 'mcp_a_write' ? { decision: 'deny', reason: 'no' } : { decision: 'allow' }),
+      execute: async () => undefined,
+    }, 'plan');
+    expect((await port.definitions()).map((entry) => (entry as { name: string }).name)).toEqual(['mcp_a_read']);
+    expect(port.policy('mcp_a_write', 'plan')?.decision).toBe('deny');
+    expect(port.policy('write_file', 'full')?.decision).not.toBe('deny');
+  });
+
+  it('offers tools matching keepMatching in full, even for a small model', async () => {
+    const defs = [tool('mcp_kai-terminal_terminal_run', 'kai-terminal'), ...Array.from({ length: 12 }, (_, i) => tool(`mcp_other_${i}`))];
+    const port = deferExternalTools(portOf(defs), { force: true, keepMatching: /^mcp[-_]kai[-_]terminal[-_]terminal[-_]/ })!;
+    const live = await port.definitions() as Array<{ name: string }>;
+    expect(live.map((entry) => entry.name)).toEqual([TOOL_SEARCH_NAME, 'mcp_kai-terminal_terminal_run']);
   });
 });

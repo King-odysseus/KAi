@@ -25,7 +25,7 @@ export function registerTerminalTools(server: McpServer, terminal: AgentTerminal
   });
 
   server.registerTool('terminal_run', {
-    description: 'Run a command in a KAI terminal session and wait for it to finish. The session is reused for the same shell and folder, so `cd` and exported variables carry over, and the person can watch it in the terminal dock. Use this instead of opening a terminal window. A command that does not finish (a dev server) returns what it printed so far with timed_out true and keeps running: read it later with terminal_read.',
+    description: 'Run a command in a KAI terminal session and wait for it to finish. Every call without `session_id` starts in `cwd` (the project folder by default), and `started_in` in the result says where; pass the returned `session_id` to keep a `cd` from one call to the next. The person can watch the session in the terminal dock. Use this instead of opening a terminal window. A command that does not finish (a dev server) returns what it printed so far with timed_out true and keeps running: read it later with terminal_read.',
     inputSchema: {
       command: z.string().describe('The command line to run.'),
       shell: shellField,
@@ -45,6 +45,7 @@ export function registerTerminalTools(server: McpServer, terminal: AgentTerminal
       return text({
         session_id: result.sessionId,
         shell: result.shell,
+        ...(result.startedIn ? { started_in: result.startedIn } : {}),
         exit_code: result.exitCode,
         timed_out: result.timedOut,
         output: result.output,

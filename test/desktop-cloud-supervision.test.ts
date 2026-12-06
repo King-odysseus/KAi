@@ -51,7 +51,7 @@ describe('cloud supervision policy', () => {
     }, 2, () => now, 100, 'key-moments');
     const signal = new AbortController().signal;
 
-    await observer.afterToolRound({ round: 1, calls: [{ name: 'update_plan', arguments: '{}' }], results: '' }, signal);
+    await observer.afterToolRound({ round: 1, calls: [{ name: 'update_plan', arguments: '{"items":[{"text":"Build it","state":"active"}]}' }], results: '' }, signal);
     now += 1;
     const firstCutoff = await observer.afterReplyCutoff('The reply was cut off for repeating visible text', `Repeated token sk-abcdefghijklmnop and ${'x'.repeat(600)}`, signal);
     const secondCutoff = await observer.afterReplyCutoff('The reply was cut off again', 'another block', signal);

@@ -92,6 +92,8 @@ export class DesktopMcpRuntime implements ExternalToolPort {
     const tool = this.connection?.tools.get(name);
     if (!tool) return undefined;
     if (autonomy === 'full') return { decision: 'allow' };
+    // Closing a session runs no command, so there is nothing for a person (or a cloud approver) to review.
+    if (tool.serverId === KAI_TERMINAL_MCP_SERVER_ID && tool.toolName === 'terminal_stop') return { decision: 'allow' };
     // KAI's own terminal is a shell, so it follows the shell tool's rules: refused in Plan, asked about otherwise,
     // free in Full access. Only its read-only tools (listing and reading output) are allowed everywhere.
     if (tool.serverId === KAI_TERMINAL_MCP_SERVER_ID && !tool.readOnly) {

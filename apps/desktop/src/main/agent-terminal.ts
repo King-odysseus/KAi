@@ -43,6 +43,8 @@ export interface RunResult {
   exitCode: number | null;
   timedOut: boolean;
   output: string;
+  /** The folder the command started in, when the call did not name a session. */
+  startedIn?: string;
 }
 
 export interface WatchResult {
@@ -132,6 +134,12 @@ export function cleanOutput(text: string, nonce: string, command: string): strin
   return lines.join('\n').trim();
 }
 
+function changeFolderLine(shell: AgentShell, folder: string): string {
+  if (shell === 'powershell') return `Set-Location -LiteralPath '${folder.replace(/'/g, "''")}'`;
+  if (shell === 'cmd') return `cd /d "${folder}"`;
+  return `cd '${folder.replace(/'/g, `'\\''`)}'`;
+}
+
 function tail(text: string, limit: number): string {
   return text.length > limit ? `[earlier output cut]\n${text.slice(-limit)}` : text;
 }
@@ -172,6 +180,9 @@ export class AgentTerminal {
     const timeoutMs = Math.min(Math.max(input.timeoutMs ?? DEFAULT_TIMEOUT_MS, 1_000), MAX_TIMEOUT_MS);
     const session = await this.sessionFor(input);
     const shell = this.shellOf(session);
+    // A reused session still sits wherever the last task `cd`'d to. Without an explicit session, every call starts in
+    // the project (or the given folder); pass `session_id` to keep a folder from one call to the next.
+    const folder = input.sessionId ? undefined : input.cwd?.trim() || (await this.context.activeProject())?.path;
     const nonce = randomBytes(3).toString('hex');
     const pattern = sentinelPattern(nonce);
     let seen = '';
@@ -184,7 +195,7 @@ export class AgentTerminal {
         stopOutput();
         stopExit();
         const text = cleanOutput(stripAnsi(seen), nonce, command);
-        resolve({ sessionId: session.id, shell, exitCode, timedOut, output: tail(text, MAX_OUTPUT_CHARS) });
+        resolve({ sessionId: session.id, shell, exitCode, timedOut, output: tail(text, MAX_OUTPUT_CHARS), ...(folder ? { startedIn: folder } : {}) });
       };
       const stopOutput = this.terminal.onOutput((id, data) => {
         if (id !== session.id) return;
@@ -195,7 +206,8 @@ export class AgentTerminal {
       const stopExit = this.terminal.onExit((id) => { if (id === session.id) finish(null, false); });
       const timer = setTimeout(() => finish(null, true), timeoutMs);
       // One write, command first and the marker line after it, so the marker reports that command's status.
-      this.terminal.write(session.id, `${command}\r${sentinelLine(shell, nonce)}\r`);
+      const enter = folder ? `${changeFolderLine(shell, folder)}\r` : '';
+      this.terminal.write(session.id, `${enter}${command}\r${sentinelLine(shell, nonce)}\r`);
     });
   }
 

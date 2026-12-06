@@ -61,8 +61,9 @@ describe('agent terminal', () => {
     const second = await terminal.run({ command: 'pwd' });
     expect(second.sessionId).toBe(first.sessionId);
     expect(port.started).toEqual([{ shell: 'gitbash', cwd: project.path, agent: true }]);
-    // The command and the marker line go in as one write, command first.
-    expect(port.written.find((entry) => entry.startsWith('echo hello'))).toMatch(/^echo hello\r.*__KAI_DONE_[0-9a-f]+_.*\r$/s);
+    // Every call without a session starts in the project folder, then the command and the marker line, in one write.
+    expect(first.startedIn).toBe(project.path);
+    expect(port.written.find((entry) => entry.includes('echo hello'))).toMatch(/^cd '.*'\recho hello\r.*__KAI_DONE_[0-9a-f]+_.*\r$/s);
   });
 
   it('lets the agent choose the shell, and refuses one that is not installed', async () => {

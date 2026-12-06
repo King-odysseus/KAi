@@ -876,7 +876,13 @@ export class DesktopProjectToolRuntime {
           return toolFailure(error instanceof Error ? error.message : String(error));
         }
       }
-      if (name === 'update_plan') return await this.updatePlan(updatePlanInputSchema.parse(rawInput));
+      if (name === 'update_plan') {
+        const given = (rawInput as { items?: unknown } | null | undefined)?.items;
+        if (!Array.isArray(given) || given.length === 0) {
+          return toolFailure('Plan not recorded: update_plan needs "items", a non-empty list of steps. Send the whole plan, for example {"items":[{"text":"Add the sidebar component","state":"active"},{"text":"Wire it into the page","state":"pending"}]}. state is "pending", "active" or "done".');
+        }
+        return await this.updatePlan(updatePlanInputSchema.parse(rawInput));
+      }
       // Both are handled earlier, in `direct-provider-runtime.ts`'s `executeToolCalls`, before a call ever reaches
       // here — `ask_user` needs the approval port to put the question to a person, and `explore` needs the
       // provider runtime to run its nested sub-loop. Reaching this branch means that interception was skipped.

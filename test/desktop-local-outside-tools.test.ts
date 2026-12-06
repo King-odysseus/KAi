@@ -19,8 +19,11 @@ const NAVIGATE = 'mcp_playwright-browser_browser_navigate';
 const SHAPE = 'mcp_blender_make_shape';
 
 const ran: string[] = [];
+/** Enough outside tools that a cloud model would also have them behind the search (12 or more). */
+const FILLER = Array.from({ length: 12 }, (_, index) => `mcp_filler_tool_${index}`);
+let crowded = true;
 const outside: ExternalToolPort = {
-  definitions: async () => [NAVIGATE, SHAPE].map((name) => ({
+  definitions: async () => [NAVIGATE, SHAPE, ...(crowded ? FILLER : [])].map((name) => ({
     type: 'function',
     name,
     description: `MCP server ${name === NAVIGATE ? 'Playwright Browser' : 'Blender'}: does ${name}`,
@@ -101,6 +104,16 @@ const request = (prompt: string): AgentRunRequest => ({
 });
 
 describe('outside tools for a model on your own machine', () => {
+  it('offers a small set of outside tools in full, as a cloud model gets it', async () => {
+    crowded = false;
+    try {
+      const model = await localModel([]);
+      await (await runtimeFor(model.baseUrl)).run(request('Tidy the notes'), await folder());
+      expect(model.offered[0]).toContain(SHAPE);
+      expect(model.offered[0]).not.toContain('tool_search');
+    } finally { crowded = true; }
+  });
+
   it('offers a tool on the next step once the model has loaded it, beside the history and brain tools', async () => {
     ran.length = 0;
     const model = await localModel([
