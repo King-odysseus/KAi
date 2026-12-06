@@ -12,6 +12,7 @@ import { Toggle } from './ui/Toggle';
 import { UiTextInput } from './UiTextInput';
 import { Composer, ComposerInput, ComposerPause, ComposerSend, ComposerStop, ComposerToolbar } from './ui/Composer';
 import { UiButton } from './UiButton';
+import { PromptWandButton, usePromptWand } from './PromptWand';
 
 /** What the person picked: let the Lead work it out, or force one kind of message. */
 type Mode = 'auto' | CrewRoute;
@@ -60,6 +61,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
   const live = run.status === 'running' || run.status === 'planning';
   const [mode, setMode] = useState<Mode>('auto');
   const [text, setText] = useState('');
+  const wand = usePromptWand(text, setText, run.id);
   const [sending, setSending] = useState(false);
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   // Refs as well as state, because a message is queued or sent from inside an async function that outlives a render.
@@ -319,6 +321,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
           )}
           actions={(
             <>
+              <PromptWandButton wand={wand} disabled={working} />
               {live && <ComposerPause paused={false} onPause={onPause} onResume={onResume} />}
               {run.status === 'paused' && <ComposerPause paused onPause={onPause} onResume={onResume} />}
               {/* While the Lead is answering, the one control that matters is the one that stops it. */}
@@ -330,7 +333,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
         />
       </Composer>
       <small className="crew-empty crew-chat-hint">Enter to send · Shift+Enter for a new line</small>
-      {error && <p className="studio-notice error" role="alert">{error}</p>}
+      {(error || wand.error) && <p className="studio-notice error" role="alert">{error || wand.error}</p>}
     </section>
   );
 }
