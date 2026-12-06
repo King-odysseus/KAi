@@ -23,23 +23,28 @@ export async function probeToolCalling(
 ): Promise<void> {
   const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json' };
   if (target.apiKey) headers.authorization = `Bearer ${target.apiKey}`;
-  const response = await fetchModel(chatCompletionUrl(target.baseUrl), {
-    method: 'POST', headers,
-    body: JSON.stringify({
-      model: target.model,
-      messages: [{ role: 'user', content: 'Call kai_probe_echo with value "ready".' }],
-      tools: [ECHO_TOOL],
-      tool_choice: { type: 'function', function: { name: 'kai_probe_echo' } },
-      max_tokens: 64,
-    }),
-    signal: AbortSignal.timeout(target.host === 'cloud' ? 30_000 : 90_000),
-  }, { host: target.host, statusRoot: target.statusRoot, apiKey: target.apiKey });
-  const body = await readBody(response);
-  if (!response.ok) throw providerError(response.status, body);
-  const call = body.choices?.[0]?.message?.tool_calls?.[0];
-  if (call?.function?.name !== 'kai_probe_echo' || !call.id) {
-    throw new Error('The model did not return the requested tool call. It may not be suitable for Crew or Build with me tool workflows.');
-  }
+  // Real runs use tool_choice "auto" and models that think first need room to finish before they call. Some servers
+  // ignore a forced choice, so a model passes if either way produces the call.
+  const attempt = async (toolChoice: unknown, content: string): Promise<boolean> => {
+    const response = await fetchModel(chatCompletionUrl(target.baseUrl), {
+      method: 'POST', headers,
+      body: JSON.stringify({
+        model: target.model,
+        messages: [{ role: 'user', content }],
+        tools: [ECHO_TOOL],
+        tool_choice: toolChoice,
+        max_tokens: 1024,
+      }),
+      signal: AbortSignal.timeout(target.host === 'cloud' ? 30_000 : 120_000),
+    }, { host: target.host, statusRoot: target.statusRoot, apiKey: target.apiKey });
+    const body = await readBody(response);
+    if (!response.ok) throw providerError(response.status, body);
+    const call = body.choices?.[0]?.message?.tool_calls?.[0];
+    return call?.function?.name === 'kai_probe_echo' && Boolean(call.id);
+  };
+  if (await attempt({ type: 'function', function: { name: 'kai_probe_echo' } }, 'Call kai_probe_echo with value "ready".')) return;
+  if (await attempt('auto', 'Use the kai_probe_echo tool now, with value "ready". Do not answer in text.')) return;
+  throw new Error('The model did not return the requested tool call. It may not be suitable for Crew or Build with me tool workflows');
 }
 
 const ECHO_TOOL = {
