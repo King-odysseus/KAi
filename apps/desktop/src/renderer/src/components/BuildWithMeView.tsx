@@ -3,6 +3,7 @@ import { buildChoice, defaultBuildMode, BUILD_STEPS, type AgentCapability, type 
 import { Cloud, GitCommitHorizontal, Settings2, Gauge, LoaderCircle, RotateCcw, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
 import { unwrap } from '../types';
 import { confirmDialog, promptDialog } from './AppDialog';
+import { BuildTaskWatch } from './BuildTaskWatch';
 import { BuildApprovals, type BuildApprovalRequest } from './BuildApprovals';
 import { cloudChoices, cloudKey, helpLimitOptions, limitCannotCount, limitValue, NO_LIMIT, OTHER_AMOUNT, typedAmount, type CloudChoice } from './build-with-me';
 import { BriefCard, ModePicker, MODE_NAMES, PACE_NAMES, QuestionsCard, QueueCard, TasksCard } from './BuildWithMeSteps';
@@ -48,6 +49,9 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   const [commit, setCommit] = useState<BuildCommit>(rememberedCommit);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [runOnItsOwn, setRunOnItsOwn] = useState(false);
+  /** The task whose work is shown here, in place of the build's page. */
+  const [watching, setWatching] = useState<string | null>(null);
+  useEffect(() => { setWatching(null); }, [project?.id]);
   /** One change at a time, or the project's whole feature list. */
   const [scope, setScope] = useState<'feature' | 'project'>('feature');
   // Studio and Crew open this screen on the whole project.
@@ -133,6 +137,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
     onTaskConversations(taskIds ? taskIds.split('\n') : []);
     return () => onTaskConversations([]);
   }, [taskIds, onTaskConversations]);
+  const watchedTask = watching ? queue?.tasks.find((item) => item.conversationId === watching) : undefined;
   const waiting = approvals.filter((item) => taskIds.split('\n').includes(item.conversationId));
 
   // Whatever has just arrived, and the button that answers it, is at the end of the page, so the end comes into view.
@@ -230,7 +235,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
     </ol>
 
     <div className="bwm-body" ref={body}>
-      <div className="bwm-column">
+      {watchedTask && watching ? <div className="bwm-column"><BuildTaskWatch conversationId={watching} title={watchedTask.title} running={watchedTask.state === 'running'} onBack={() => setWatching(null)} onOpenInWorkspace={onOpenConversation} /><BuildApprovals requests={waiting} onRespond={onRespond} /></div> : <div className="bwm-column">
         {!session && <p className="bwm-empty">Say what you want to build or change. The Planner reads the project, asks what it needs to know, and writes a one-page brief for you to correct. Nothing changes until you approve the tasks.</p>}
         {session?.messages.map((item) => <div key={item.id} className={`bwm-message ${item.role}`}><small>{item.role === 'you' ? 'You' : item.role === 'planner' ? 'Planner' : 'KAI'}</small><p>{item.text}</p></div>)}
         {(error ?? session?.error) && <div className="bwm-card bwm-attention" role="alert">{error ?? session?.error}</div>}
@@ -253,11 +258,11 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
         {queue && (step === 'build' || step === 'report') && <QueueCard queue={queue} report={step === 'report'} busy={busy}
           onAction={(taskId, action, change) => void act(() => window.kaiDesktop.actOnBuildTask(project.id, taskId, action, change, helpNow))}
           onContinue={(next) => void act(() => window.kaiDesktop.continueBuild(project.id, next, helpNow))}
-          onOpenConversation={onOpenConversation}
+          onOpenConversation={setWatching}
           onExplain={async (taskId) => unwrap(await window.kaiDesktop.explainBuildTask(project.id, taskId)).text}
           onReviewChanges={onReviewChanges} />}
         <BuildApprovals requests={waiting} onRespond={onRespond} />
-      </div>
+      </div>}
     </div>
 
     <form className="bwm-compose" onSubmit={(event) => { event.preventDefault(); void send(message); }}>

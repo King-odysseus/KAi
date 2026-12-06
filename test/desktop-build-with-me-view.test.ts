@@ -5,6 +5,7 @@ import { createDefaultSettings, parseIpcInput, runsOnOwnHardware, type Persisted
 import { activityLine, elapsed } from '../apps/desktop/src/renderer/src/components/use-run-activity';
 import { answersText, briefOfDraft, cloudChoices, cloudKey, helpLimitOptions, limitCannotCount, typedAmount } from '../apps/desktop/src/renderer/src/components/build-with-me';
 import { QueueCard, TasksCard } from '../apps/desktop/src/renderer/src/components/BuildWithMeSteps';
+import { BuildTaskWatch } from '../apps/desktop/src/renderer/src/components/BuildTaskWatch';
 
 const task = { title: 'Add the field', instructions: 'Add it.', files: [], check: '' };
 const nothing = () => undefined;
@@ -72,5 +73,15 @@ describe('what a run is doing', () => {
     expect(new Set(choices.map((choice) => choice.key)).size).toBe(choices.length);
     expect(choices.filter((choice) => choice.target.api?.provider === 'deepseek').length).toBeGreaterThan(1);
     expect(cloudKey(choices[0]!.target)).toBe(choices[0]!.key);
+  });
+});
+
+describe('watching a build task', () => {
+  it('shows the task inside Build with me, with a way back and a separate way to the workspace', () => {
+    const html = renderToStaticMarkup(createElement(BuildTaskWatch, { conversationId: 'c1', title: 'Add the field', running: true, onBack: nothing, onOpenInWorkspace: nothing }));
+    expect(html).toContain('Back to the build');
+    expect(html).toContain('Add the field');
+    expect(html).toContain('Working');
+    expect(html).toContain('Workspace');
   });
 });

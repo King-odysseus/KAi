@@ -14456,3 +14456,12 @@ button.tool-call-head:hover strong { color: var(--mint); }
 .gateway-feedback .message-action[aria-pressed="true"] svg { fill: currentColor; }
 .gateway-feedback small { color: var(--text-muted); }
 .gateway-feedback form { flex: 1 1 240px; }
+
+.bwm-watch { display: flex; flex-direction: column; gap: 10px; }
+.bwm-watch-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; position: sticky; top: 0; z-index: 1; padding: 6px 0; background: var(--bg-panel); }
+.bwm-watch-bar strong { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.bwm-watch-live { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 12px; }
+.bwm-watch .bwm-message.planner { max-width: 100%; }
+.bwm-watch-text { max-height: 360px; overflow: auto; }
+.bwm-watch-steps { margin: 0; padding: 8px 12px; list-style: none; border: 1px solid var(--border); border-radius: 10px; font-family: var(--font-mono, monospace); font-size: 12px; color: var(--text-muted); }
+.bwm-watch-steps li { padding: 2px 0; overflow-wrap: anywhere; }
