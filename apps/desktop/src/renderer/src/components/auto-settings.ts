@@ -10,11 +10,19 @@ import type {
   TaskScope,
 } from '@kai/contracts';
 
-/**
- * The levels Auto can run at. Below these the model stops to ask, and an unattended run has nobody to ask — so the
- * composer refuses to start rather than leaving a run parked on a question that will never be answered.
- */
+/** The levels at which Auto carries on without stopping to ask about each edit or command. */
 export const AUTO_WORKING_AUTONOMY: ReadonlySet<AutonomyMode> = new Set<AutonomyMode>(['autoEdit', 'full']);
+
+/**
+ * What Auto does at the other levels. It runs at every level: a question a lower level asks parks the run on the
+ * person, who answers in the composer or presses Resume. This says so beforehand, and null means nothing needs saying.
+ */
+export function autoAccessNote(autonomy: AutonomyMode): string | null {
+  if (AUTO_WORKING_AUTONOMY.has(autonomy)) return null;
+  if (autonomy === 'plan') return 'Plan only: Auto reads and plans this task but changes no files. Use Edit files or Full access to let it build.';
+  if (autonomy === 'ask') return 'Ask first: Auto stops at each edit or command for your OK. Use Edit files or Full access to let it carry on by itself.';
+  return 'Custom access: Auto follows your permissions and stops where one asks. Use Edit files or Full access to let it carry on by itself.';
+}
 
 /**
  * Auto's tuning, kept per project rather than per conversation.

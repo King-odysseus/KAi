@@ -5,7 +5,7 @@ import { BuilderOutcome } from './BuilderOutcome';
 import { Switch } from './ui/Switch';
 import { AutoSettings } from './AutoSettings';
 import { ComposerRunDetails, ComposerRunLine, useComposerRun } from './ComposerRunLine';
-import { AUTO_WORKING_AUTONOMY, buildAutoStartRequest, readAutoSettings, taskScopeForFiles } from './auto-settings';
+import { autoAccessNote, buildAutoStartRequest, readAutoSettings, taskScopeForFiles } from './auto-settings';
 import { kaiNote } from './kai-note';
 import { settleWithin } from '../async-deadline';
 import { composerLimitPolicy } from '../cost-visibility';
@@ -1000,10 +1000,6 @@ export function WorkspaceView({
     if (taskIntent === 'audit' && activeStarter.trim() && typedText.trim() === activeStarter.trim()) {
       text = `${text.trim()} this whole project.`;
     }
-    if (isAutoLikeIntent(taskIntent) && !AUTO_WORKING_AUTONOMY.has(selectedAutonomy)) {
-      setWorkbenchNotice('Auto needs Edit files or Full access. Choose an access level below, then send again.');
-      return;
-    }
     if (architect.split.enabled && architect.problem) {
       setWorkbenchNotice(architect.problem);
       return;
@@ -1042,7 +1038,7 @@ export function WorkspaceView({
   };
 
   useEffect(() => {
-    if (!sendWhenAccessReady || !AUTO_WORKING_AUTONOMY.has(selectedAutonomy)) return;
+    if (!sendWhenAccessReady || autoAccessNote(selectedAutonomy)) return;
     setSendWhenAccessReady(false);
     send();
     // send reads the latest props on every render; this runs once the new access level has arrived.
@@ -1055,10 +1051,6 @@ export function WorkspaceView({
    */
   async function startAuto(text: string, options: WorkspaceSendOptions | undefined): Promise<void> {
     if (!activeProject) return;
-    if (!AUTO_WORKING_AUTONOMY.has(selectedAutonomy)) {
-      setWorkbenchNotice(`Auto runs at Edit files or Full access, not ${selectedAutonomy}. It cannot answer the questions a lower level asks.`);
-      return;
-    }
     setStartingAuto(true);
     setWorkbenchNotice(null);
     try {
@@ -2633,9 +2625,9 @@ export function WorkspaceView({
 
           </div>}
         </Composer>
-        {isAutoLikeIntent(taskIntent) && !AUTO_WORKING_AUTONOMY.has(selectedAutonomy) && (
+        {isAutoLikeIntent(taskIntent) && autoAccessNote(selectedAutonomy) && (
           <p className="composer-task-guidance" role="note">
-            <span>Auto works on its own, so it needs Edit files or Full access, and Access is lower than that.</span>{' '}
+            <span>{autoAccessNote(selectedAutonomy)}</span>{' '}
             <UiButton type="button" className="secondary-button" disabled={busy} onClick={() => { onSelectAutonomy('autoEdit'); if (prompt.trim()) setSendWhenAccessReady(true); }}>{prompt.trim() ? 'Use Edit files and send' : 'Use Edit files'}</UiButton>
           </p>
         )}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AUTO_WORKING_AUTONOMY,
+  autoAccessNote,
   autoSettingsKey,
   buildAutoStartRequest,
   defaultAutoSettings,
@@ -114,11 +115,14 @@ describe('auto settings', () => {
     expect(taskScopeForFiles('\n  \n', '')).toBeUndefined();
   });
 
-  it('refuses a level that would stop to ask, since nobody is there to answer', () => {
+  it('runs at every level, and says beforehand what the lower ones mean', () => {
     expect(AUTO_WORKING_AUTONOMY.has('autoEdit')).toBe(true);
     expect(AUTO_WORKING_AUTONOMY.has('full')).toBe(true);
+    expect(autoAccessNote('autoEdit')).toBeNull();
+    expect(autoAccessNote('full')).toBeNull();
     for (const level of ['plan', 'ask', 'custom'] as const) {
       expect(AUTO_WORKING_AUTONOMY.has(level)).toBe(false);
+      expect(autoAccessNote(level)).toMatch(/Auto/);
     }
   });
 });
