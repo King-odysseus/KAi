@@ -78,4 +78,12 @@ describe('a job keeps one tool list', () => {
     const live = await port.definitions() as Array<{ name: string }>;
     expect(live.map((entry) => entry.name)).toEqual([TOOL_SEARCH_NAME, 'mcp_kai-terminal_terminal_run']);
   });
+
+  it('keeps a tool preloaded for one task on the next task, whose words would not preload it', async () => {
+    const defs = [tool('mcp_playwright_browser_navigate', 'Playwright'), ...Array.from({ length: 12 }, (_, index) => tool(`mcp_misc_${index}`))];
+    const remembered = new Set<string>();
+    const first = await deferExternalTools(portOf(defs), { force: true, task: 'Check the page in the browser', remembered })!.definitions() as Array<{ name: string }>;
+    const second = await deferExternalTools(portOf(defs), { force: true, task: 'Rename a variable', remembered })!.definitions() as Array<{ name: string }>;
+    expect(second.map((entry) => entry.name)).toEqual(first.map((entry) => entry.name));
+  });
 });

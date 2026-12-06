@@ -1098,18 +1098,22 @@ export class DesktopDirectProviderRuntime {
       // The terminal is how a model runs commands in any shell; a local model gets it in the first prompt, as a cloud
       // model does, rather than having to find it by search. Its policy is the shell tool's, whatever the model.
       keepMatching: /^mcp[-_]kai[-_]terminal[-_]terminal[-_]/,
-      ...(request ? { task: request.prompt, remembered: this.loadedToolsFor(request.conversationId) } : {}),
+      ...(request ? { task: request.prompt, remembered: this.loadedToolsFor(projectRoot) } : {}),
     });
   }
 
-  /** Outside tools a conversation's earlier runs loaded, so the tool list stays the same from one step to the next. */
+  /**
+   * Outside tools earlier runs in a project loaded or had preloaded for their task. A task is often a new conversation,
+   * and the words of one task can preload tools another's do not, so this is kept per project: the list a model is sent
+   * only grows, and a local server keeps its prompt cache from one task to the next.
+   */
   private readonly loadedTools = new Map<string, Set<string>>();
 
-  private loadedToolsFor(conversationId: string): Set<string> {
-    let names = this.loadedTools.get(conversationId);
+  private loadedToolsFor(projectRoot: string): Set<string> {
+    let names = this.loadedTools.get(projectRoot);
     if (!names) {
       names = new Set();
-      this.loadedTools.set(conversationId, names);
+      this.loadedTools.set(projectRoot, names);
       if (this.loadedTools.size > 100) this.loadedTools.delete(this.loadedTools.keys().next().value as string);
     }
     return names;

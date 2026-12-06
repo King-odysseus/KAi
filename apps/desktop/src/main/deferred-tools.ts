@@ -178,7 +178,7 @@ export function deferExternalTools(port: ExternalToolPort | undefined, forceOrOp
       catalog = eligible.map(describe).filter((entry): entry is Described => Boolean(entry));
       const preloaded = options.task ? preloadToolNames(options.task, catalog.map((tool) => tool.name)) : [];
       loaded.clear();
-      for (const name of preloaded) loaded.add(name);
+      for (const name of preloaded) { loaded.add(name); options.remembered?.add(name); }
       for (const name of options.remembered ?? []) if (catalog.some((tool) => tool.name === name)) loaded.add(name);
       live = [toolSearchDefinition(catalog, preloaded), ...retained, ...catalog.filter((tool) => loaded.has(tool.name)).map((tool) => tool.definition)];
       return live;
