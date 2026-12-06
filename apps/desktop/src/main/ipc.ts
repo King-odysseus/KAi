@@ -160,6 +160,8 @@ import { modelFetch, fetchWithHeaderTimeout } from './model-transport';
 import { inGatewayProject } from './gateway-request';
 import { sendGatewayFeedback } from './gateway-feedback';
 import { resolveGatewayAddress, type GatewayAddress } from './gateway-address';
+import { ModelListCache } from './model-list-cache';
+import { JobContextCache } from './job-context-cache';
 import { testSearchSource } from './web-search';
 import { branchedConversation, rewoundConversation } from './conversation-branching';
 import { connectorServer, listConnectorCatalog } from './connector-catalog';
@@ -402,6 +404,8 @@ export interface ActiveCompareRun {
  * A count rather than a single start time, because a channel can legitimately be in flight more than once.
  */
 const inFlightIpc = new Map<string, { count: number; startedAt: number }>();
+const modelLists = new ModelListCache();
+const jobContexts = new JobContextCache();
 
 /** The calls that have not returned yet, longest-waiting first. */
 export function inFlightIpcCalls(now: number = Date.now()): Array<{ channel: string; count: number; seconds: number }> {
@@ -540,7 +544,13 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     }
   });
   handle(context, 'providers:list-models', async (request) => {
-    const catalog = await listProviderModels(request, context.credentials);
+    // Menus and runs ask for this list constantly. One ask per server at a time, reused for a minute, and a failing
+    // server is left alone for a while, so a busy screen cannot use up the gateway's rate limit.
+    const catalog = await modelLists.get(
+      `${request.provider}|${request.baseUrl}|${request.credentialId}`,
+      (observe) => listProviderModels({ provider: request.provider, baseUrl: request.baseUrl, credentialId: request.credentialId }, context.credentials, undefined, observe),
+      { refresh: request.refresh === true },
+    );
     if (!isLocalProvider(request.provider) && request.provider !== 'openai-compatible') return catalog;
     const settings = await context.settings.load();
     const merged = mergeLocalModels(catalog, settings.savedLocalModels[request.provider] ?? []);
@@ -2723,7 +2733,7 @@ export async function runConversationAgent(
   const coachRepoMapMaxCharacters = request.splitRole === 'architect' || request.displayText?.startsWith('Coach:')
     ? 128_000
     : undefined;
-  const builtProjectContext = executionMode === 'api'
+  const freshProjectContext = executionMode === 'api'
     ? await buildConversationContext(
         context,
         workRoot,
@@ -2768,6 +2778,11 @@ export async function runConversationAgent(
         (_summary, count) => { memoriesGiven = count; },
         coachRepoMapMaxCharacters,
       );
+  // A model on the person's own machine or gateway keeps the same instructions for the whole job: its server reuses the
+  // start of the last prompt only when that start has not changed (see JobContextCache).
+  const builtProjectContext = executionMode === 'api' && ownModelRun
+    ? { ...freshProjectContext, text: jobContexts.stable(`${project.id}|${request.splitRole ?? ''}|${buildTaskRun ? (request.focusedContext ? 'plan' : 'task') : 'chat'}|${request.autonomy}`, () => freshProjectContext.text) }
+    : freshProjectContext;
   // A direct API run holds the brain tools, so it is told what they are for: the Architect keeps decisions there and a
   // local model, which compacts early, reads them back instead of depending on a summary.
   const contextText = executionMode === 'api' && context.directApi.hasBrainAccess?.()

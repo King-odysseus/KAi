@@ -8,7 +8,7 @@ import { replaceFile } from './replace-file';
 import { BRIEF_MARK, workerPrompt } from './build-helper';
 import { changesScreens } from './app-check';
 import { compareGates, failureNames, gateSummary, type GateRun } from './build-gates';
-import { changeConcerns, concernSummary } from './change-concerns';
+import { changeConcerns, concernSummary, isGeneratedFile } from './change-concerns';
 import type { Excerpt } from './crew-excerpts';
 import { taskSymbolNames } from './task-symbols';
 
@@ -594,7 +594,9 @@ export class DesktopTaskQueue {
           await change(id, { help }, id, { helpUsd: (queue.helpUsd ?? 0) + result.costUsd });
         }
         for (const note of this.ports.auto.status(task().conversationId ?? '')?.testChanges ?? []) testChanges.add(note);
-        const changes = checkpoint ? await this.ports.changes?.(queue.projectId, checkpoint) ?? [] : [];
+        // A type check or a build writes files of its own (tsconfig.tsbuildinfo): they are not the task's work, and a review
+        // that read them as it stopped the task on lines nobody wrote.
+        const changes = (checkpoint ? await this.ports.changes?.(queue.projectId, checkpoint) ?? [] : []).filter((item) => !isGeneratedFile(item.path));
         await change(id, { attempts: attempt + 1, changedFiles: changes.map((item) => item.path).slice(0, 200) });
 
         lastCheckPassed = result.passed;
@@ -608,7 +610,10 @@ export class DesktopTaskQueue {
         // Looked for by KAI itself, with no model: removals nobody asked for, and keys written into files. They go back
         // to the Worker before any review is paid for, and a try that still has them is never passed.
         const concerns = changeConcerns({ task: { title: task().title, instructions: task().instructions.split(BRIEF_MARK)[0]! }, diff: changes });
-        const found = concerns.filter((item) => item.kind !== 'unread');
+        // With a reviewer to judge them, KAI's own guesses about removals are put to that reviewer as notes (below) rather
+        // than stopping the task: a build that runs on its own has nobody else to ask. A secret is never left to a model.
+        const reviewerOnHand = Boolean(queue.settings.reviewer && this.ports.review);
+        const found = concerns.filter((item) => item.kind !== 'unread' && (item.kind === 'secret' || !reviewerOnHand));
         if (found.length) {
           problems = concernSummary(found).map((item) => item.slice(0, 500)).slice(0, 10);
           const said: TaskReview = { verdict: 'changes', summary: CONCERNS_FOUND, problems, model: 'KAI' };

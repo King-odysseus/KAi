@@ -8,6 +8,8 @@ import { compactThresholdFor, modelContextFor, directProviderPreset, helperLimit
 import { localServerHint, resolveApiConnection, withGatewayProfile } from './api-connection';
 import { resolveGatewayAddress } from './gateway-address';
 import { fetchWithHeaderTimeout, modelFetch, ModelHostError, type ModelTiming, type ModelWaitStatus } from './model-transport';
+import { acquireGatewayLane, gatewayModelKey, holdGatewayLane } from './gateway-lane';
+import { JobCache } from './job-context-cache';
 import { capToolOutput, toolOutputLimit } from './tool-output-cap';
 import { RunMeasures } from './run-measures';
 import { LoopWatch, type LoopEvidence } from './loop-breaker';
@@ -176,6 +178,8 @@ export interface ChatMessage {
   content?: string | Array<Record<string, unknown>> | null;
   tool_calls?: ChatToolCall[];
   tool_call_id?: string;
+  /** A reasoning model's own thinking for this message, sent back unchanged on the person's own gateway. */
+  reasoning_content?: string;
 }
 
 interface ChatToolCall {
@@ -831,6 +835,15 @@ export class DesktopDirectProviderRuntime {
     // The person's own hardware queues requests itself, and one can wait hours: it must not hold a pacing slot that a
     // cloud run is waiting for.
     const pacer = host === 'own-hardware' ? undefined : this.pacer;
+    if (host === 'own-hardware') {
+      const release = await acquireGatewayLane(gatewayModelKey(capability.baseUrl, capability.model), init.signal, () => {
+        emit(lifecycleEvent(request, 'running', 'Waiting for the gateway: another job is using it', 'waiting'));
+      });
+      // Whatever ends the request (cancel, timeout, a caller that never reads the body) frees the lane.
+      init.signal.addEventListener('abort', release, { once: true });
+      try { return holdGatewayLane(await send(), release); }
+      catch (error) { release(); throw error; }
+    }
     if (!pacer) return send();
     await pacer.acquire(init.signal);
     try {
@@ -1078,7 +1091,7 @@ export class DesktopDirectProviderRuntime {
    * others) does not get KAI's terminal: its sessions open in the project's own folder, so agents in copies used it
    * to run builds and edit files in the project itself, under the other agents' feet and outside the merge.
    */
-  private externalFor(projectRoot: string, request?: AgentRunRequest, smallModel = false): ExternalToolPort | undefined {
+  private externalFor(projectRoot: string, request?: AgentRunRequest, smallModel = false, neverDefer = false): ExternalToolPort | undefined {
     // Lead reads with the bounded project tools; external tools can expose writes beyond the project.
     if (request?.permissionRules?.some((rule) => rule.id === 'lead-read-only')) return undefined;
     const reachable = this.externalTools && isParallelCopy(projectRoot) ? withoutTerminalTools(this.externalTools) : this.externalTools;
@@ -1091,6 +1104,9 @@ export class DesktopDirectProviderRuntime {
     // The project brain is offered to every run that can reach it, in a copy of the project as well: what a helper
     // learns belongs to the project, not to the copy.
     const all = this.brain ? withBrainTools(outside, projectRoot, this.brain) : outside;
+    // A gateway model gets every tool from the first step: a list that grows when the model searches changes the start
+    // of its prompt, and its server then reads the whole prompt again.
+    if (neverDefer) return all;
     // Large sets, and every set for a local model, go behind tool_search. This has to wrap last: loading a tool adds to
     // the list handed out here, and a wrapper around it would hand the run a copy that never grows.
     return deferExternalTools(all, {
@@ -1102,6 +1118,13 @@ export class DesktopDirectProviderRuntime {
       ...(request ? { task: request.prompt, remembered: this.loadedToolsFor(projectRoot) } : {}),
     });
   }
+
+  /**
+   * The tool definitions a gateway model is sent, fixed when a job starts and reused on every later step and task of it
+   * until the job has been quiet for twenty minutes. A list that changed between steps (a server connecting late, a task's
+   * file list in a schema) changed the start of the prompt each time, and the gateway then read it all again.
+   */
+  private readonly jobTools = new JobCache<{ external: readonly unknown[]; builtin: readonly unknown[] }>();
 
   /**
    * Outside tools earlier runs in a project loaded or had preloaded for their task. A task is often a new conversation,
@@ -1837,13 +1860,21 @@ export class DesktopDirectProviderRuntime {
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     toolRuntime.smallWindow = (capability as DirectApiCapability & ModelRoute).smallWindow ?? false;
     if (controller.signal.aborted) return cancelledEarly(request);
-    // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
-    const externalPort = this.externalFor(projectRoot, request, Boolean((capability as DirectApiCapability & ModelRoute).smallWindow));
+    // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once, except on
+    // the person's own gateway, which is given the whole list and the same list for the whole job.
+    const ownGateway = (capability as DirectApiCapability & ModelRoute).host === 'own-hardware';
+    const externalPort = this.externalFor(projectRoot, request, Boolean((capability as DirectApiCapability & ModelRoute).smallWindow), ownGateway);
     let externalToolDefinitions: readonly unknown[] = [];
     try {
       externalToolDefinitions = await externalPort?.definitions() ?? [];
     } catch {
       // A broken optional tool provider must not prevent built-in project tools from running.
+    }
+    let builtinTools: readonly unknown[] = availableBuiltinTools(toolRuntime, request, !ownGateway);
+    if (ownGateway) {
+      const held = this.jobTools.stable(jobToolsKey(projectRoot, request), () => ({ external: externalToolDefinitions, builtin: builtinTools }));
+      externalToolDefinitions = held.external;
+      builtinTools = held.builtin;
     }
     const events: PersistedEvent[] = [];
     const runMeasures = toolRuntime.outputLimit ? new RunMeasures() : undefined;
@@ -1857,7 +1888,7 @@ export class DesktopDirectProviderRuntime {
     // `controller` is the caller's own, already registered in `activeRuns` — not re-created here.
     const messages = chatMessages(request, contextText, history);
     // Instructions and the tool list ride along with every request; folding cannot shrink them.
-    const toolTokens = toolListTokens(externalToolDefinitions, availableBuiltinTools(toolRuntime, request));
+    const toolTokens = toolListTokens(externalToolDefinitions, builtinTools);
     const fixedTokens = (): number => toolTokens + estimateChatTokens(messages.filter((message) => message.role === 'system'));
     const outputParts: string[] = [];
     const errors: string[] = [];
@@ -1938,6 +1969,7 @@ export class DesktopDirectProviderRuntime {
         const pendingToolCalls = new Map<number, PendingChatToolCall>();
         let roundText = '';
         let roundThinking = false;
+        let roundReasoning = '';
         let truncated = false;
         let roundProviderError: string | undefined;
         // On the person's own models a reply that loops is cut off. Both what it says and what it thinks are watched.
@@ -1945,6 +1977,10 @@ export class DesktopDirectProviderRuntime {
         const thought = toolRuntime.outputLimit ? new LoopWatch() : undefined;
         const partsBefore = outputParts.length;
         let looped: number | undefined;
+        // On the person's own gateway only they stop a reply. Cutting one off when it looks like it is repeating threw
+        // away 13 to 43 seconds of work each time, and a reasoning model often repeats itself on the way to an answer.
+        // The repetition is still noted and dealt with once the reply has ended, as it was after a cut.
+        const cutLoops = (capability as DirectApiCapability & ModelRoute).host !== 'own-hardware';
         let loopKind: 'visible text' | 'hidden reasoning' | undefined;
         if (providerRound === 0 && isLocalProvider(capability.provider)) {
           emit(lifecycleEvent(request, 'starting', `Waiting for the gateway to prepare model ${capability.model}. It will load the model when needed.`));
@@ -1962,7 +1998,7 @@ export class DesktopDirectProviderRuntime {
           controller.signal,
           emit,
           !forceFinalAnswer,
-          availableBuiltinTools(toolRuntime, request),
+          builtinTools,
           toolRounds > 0 && !previousToolStepFailed && (request.reasoning === 'none' || request.reasoning === 'low') ? request.reasoning : undefined,
         );
         timeline.httpResponseReceivedAt ??= nowIso();
@@ -2004,10 +2040,11 @@ export class DesktopDirectProviderRuntime {
           const reasoning = stringValue(delta?.reasoning_content);
           if (reasoning) {
             roundThinking = true;
+            roundReasoning += reasoning;
             timeline.firstReasoningContentAt ??= nowIso();
             if (!roundText) emit(lifecycleEvent(request, 'running', 'The model is reasoning.', 'reasoning'));
           }
-          if (reasoning && thought?.feed(reasoning) !== undefined) { looped = roundText.length; loopKind = 'hidden reasoning'; break; }
+          if (reasoning && thought?.feed(reasoning) !== undefined) { looped ??= roundText.length; loopKind = 'hidden reasoning'; if (cutLoops) break; }
           const deltaText = chatContentText(delta?.content);
           if (deltaText) {
             timeline.firstVisibleAnswerAt ??= nowIso();
@@ -2021,8 +2058,8 @@ export class DesktopDirectProviderRuntime {
             roundText += deltaText;
             outputParts.push(deltaText);
             onEvent?.(textEvent(request, deltaText));
-            looped = spoken?.feed(deltaText);
-            if (looped !== undefined) { loopKind = 'visible text'; break; }
+            const visibleLoop = spoken?.feed(deltaText);
+            if (visibleLoop !== undefined) { looped = visibleLoop; loopKind = 'visible text'; if (cutLoops) break; }
           }
           const toolDeltas = chatToolDeltas(delta?.tool_calls);
           if (toolDeltas.length) {
@@ -2164,6 +2201,8 @@ export class DesktopDirectProviderRuntime {
         messages.push({
           role: 'assistant',
           content: roundText || null,
+          // Sent back as the model wrote it; a gateway model's reasoning is part of its message.
+          ...(ownGateway && roundReasoning ? { reasoning_content: roundReasoning } : {}),
           tool_calls: toolCalls.map((call) => ({
             id: call.callId || `call_${randomUUID()}`,
             type: 'function',
@@ -3407,8 +3446,8 @@ const SMALL_WINDOW_TOKENS = 16_384;
 /** Each of these can be done with a tool that stays: reading, searching, running a command or writing the file. */
 const CONVENIENCE_TOOLS: ReadonlySet<string> = new Set(['list_project_checks', 'find_related_tests', 'review_task_changes', 'preview_file_edit', 'apply_previewed_edit']);
 
-function availableBuiltinTools(runtime: DesktopProjectToolRuntime, request: AgentRunRequest): readonly unknown[] {
-  return runtime.toolDefinitionsForScope(request.taskScope?.allowedFiles).filter((definition) => {
+function availableBuiltinTools(runtime: DesktopProjectToolRuntime, request: AgentRunRequest, scoped = true): readonly unknown[] {
+  return runtime.toolDefinitionsForScope(scoped ? request.taskScope?.allowedFiles : undefined).filter((definition) => {
     const name = providerToolName(definition);
     if (!name || (runtime.smallWindow && CONVENIENCE_TOOLS.has(name))) return false;
     // A build refuses these whatever the access level (see BuildGuard.judge), so they are not offered at all.
@@ -4544,11 +4583,12 @@ export async function* readSseEvents(body: ReadableStream<Uint8Array>, idleTimeo
   let eventName = '';
   let dataLines: string[] = [];
   const reader = body.getReader();
+  let finished = false;
 
   try {
     while (true) {
       const { done, value } = await readWithIdleTimeout(reader, idleTimeoutMs);
-      if (done) break;
+      if (done) { finished = true; break; }
       buffer += decoder.decode(value, { stream: true });
       let newline = buffer.indexOf('\n');
       while (newline >= 0) {
@@ -4568,6 +4608,9 @@ export async function* readSseEvents(body: ReadableStream<Uint8Array>, idleTimeo
       }
     }
   } finally {
+    // A caller that stops at `[DONE]`, or an idle timeout, leaves the connection open and the body unread. Closing it
+    // here ends the request on the server, and lets whatever waits for the stream's end (the gateway lane) go.
+    if (!finished) void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
   buffer += decoder.decode();
@@ -4962,4 +5005,9 @@ function eventId(): string {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+/** What makes two runs the same job as far as the tools they are offered go. */
+function jobToolsKey(projectRoot: string, request: AgentRunRequest): string {
+  return `${projectRoot}|${request.autonomy}|${buildGuard.rules(request.conversationId) ? 'build' : ''}|${isLeadRun(request) ? 'lead' : ''}|${request.splitRole ?? ''}`;
 }

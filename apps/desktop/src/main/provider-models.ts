@@ -5,6 +5,7 @@ import {
   type ProviderId,
   type ProviderModelCatalog,
 } from '@kai/contracts';
+import { retryAfterMs } from './model-list-cache';
 
 interface CredentialPort {
   get(id: string): Promise<string | undefined>;
@@ -14,6 +15,8 @@ export async function listProviderModels(
   request: { provider: ProviderId; baseUrl: string; credentialId: string },
   credentials: CredentialPort,
   timeoutMs = 15_000,
+  /** Told what a refused ask was and when the server said to try again, so a caller can wait that long. */
+  onFailure?: (failure: { status?: number; retryAfterMs?: number }) => void,
 ): Promise<ProviderModelCatalog> {
   const preset = directProviderPreset(request.provider);
   const fallback = (error: string): ProviderModelCatalog => providerModelCatalogSchema.parse({
@@ -41,6 +44,7 @@ export async function listProviderModels(
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
+      onFailure?.({ status: response.status, ...(retryAfterMs(response.headers.get('retry-after')) !== undefined ? { retryAfterMs: retryAfterMs(response.headers.get('retry-after'))! } : {}) });
       return fallback(`The provider model list request failed (${response.status})${await responseDetail(response)}`);
     }
     const body = await response.json() as unknown;
@@ -60,6 +64,7 @@ export async function listProviderModels(
       ...(Object.keys(contextLengths).length ? { contextLengths } : {}),
     });
   } catch (error) {
+    onFailure?.({});
     if (isLocalProvider(request.provider)) {
       return fallback(`${preset.displayName} is not reachable at ${request.baseUrl}. Start its server and make sure a model is installed, then refresh. (${messageOf(error)})`);
     }

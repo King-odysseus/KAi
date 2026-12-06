@@ -3325,11 +3325,13 @@ function useProviderModels(capability: DirectApiCapability | null, remembered: r
   const baseUrl = capability?.baseUrl;
   const credentialId = capability?.credentialId;
   const credentialStored = capability?.credentialStored ?? false;
+  // `remembered` is often a new array on every render; an effect keyed on it asked the gateway for its models each time.
+  const rememberedKey = remembered.join('|');
   useEffect(() => {
     if (!provider || !baseUrl || !credentialId || (!isLocalProvider(provider) && provider !== 'openai-compatible')) { setModels([]); return; }
     let alive = true;
-    const known = [...new Set([...directProviderPreset(provider).models, ...remembered])];
-    setModels(known);
+    const known = [...new Set([...directProviderPreset(provider).models, ...(rememberedKey ? rememberedKey.split('|') : [])])];
+    setModels((current) => (current.length === known.length && current.every((model, index) => model === known[index]) ? current : known));
     // Gateway model refreshes use a saved credential. Until the person saves one, show cached IDs and routes without
     // sending an unauthenticated request or making a stored credential appear to be an entry field.
     if (provider === 'openai-compatible' && !credentialStored) return () => { alive = false; };
@@ -3341,7 +3343,7 @@ function useProviderModels(capability: DirectApiCapability | null, remembered: r
     load();
     window.addEventListener('focus', load);
     return () => { alive = false; window.removeEventListener('focus', load); };
-  }, [provider, baseUrl, credentialId, credentialStored, remembered]);
+  }, [provider, baseUrl, credentialId, credentialStored, rememberedKey]);
   return models;
 }
 

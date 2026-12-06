@@ -15,7 +15,13 @@ const SECRET_PATTERNS = [
 const VERB = /\b(?:remove[sd]?|removing|delete[sd]?|deleting|replace[sd]?|replacing|drop(?:s|ped|ping)?|rename[sd]?|renaming|rewrite[sn]?|rewriting|refactor(?:s|ed|ing)?|move[sd]?|moving|clean(?:s|ed|ing)? up)\b/i;
 /** "Do not remove anything" asks for the opposite of a removal. */
 const NEGATED = /\b(?:not|never|without|don't|do not|must not)\s+(?:\w+\s+){0,2}(?:remov|delet|replac|drop|renam|rewrit|refactor|mov|clean)/i;
-const SKIPPED = /(?:^|\/)(?:dist|build|node_modules)\/|(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock)$|\.min\.[a-z]+$|\.snap$/i;
+const SKIPPED = /(?:^|\/)(?:dist|build|node_modules|\.next|\.turbo|\.cache|coverage|__pycache__)\/|(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock)$|\.min\.[a-z]+$|\.snap$|\.tsbuildinfo$|\.eslintcache$|\.pyc$|(?:^|\/)\.DS_Store$/i;
+
+/** Files a tool writes by itself (a type check's cache, a bundler's output). They are never the work, so they are never read as it. */
+export function isGeneratedFile(path: string): boolean {
+  const file = path.replace(/\\/g, '/');
+  return SKIPPED.test(file) && !/(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock)$/i.test(file);
+}
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|specs?|fixtures)\/|[._-](?:test|spec)\.[a-z]+$|(?:^|\/)tests?(?:_[^/]*)?\.py$/i;
 const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'with', 'else', 'do', 'try', 'await']);
 /** Comparing every removed line with every added one is only affordable up to a size, and a long line only in part. */

@@ -959,6 +959,8 @@ export const ipcInputSchemas = {
       provider: providerIdSchema,
       baseUrl: z.string().url(),
       credentialId: z.string().min(1),
+      /** Ask the server now, instead of reusing what it listed in the last minute. For the Refresh button. */
+      refresh: z.boolean().optional(),
     })
     .strict(),
   'providers:probe-model': modelProbeInputSchema,
