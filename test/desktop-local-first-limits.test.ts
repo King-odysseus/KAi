@@ -384,6 +384,28 @@ describe('the agent loop on the person\'s own gateway', () => {
     expect(bodies[2]!.messages.filter((message) => message.role === 'tool').at(-1)!.content).toContain('This task may change only: src/app.js');
   }, 30_000);
 
+  it('on its own, allows a file the task list missed and writes it down, but still asks about a private one', async () => {
+    const root = project({ 'src/app.js': 'return !value\n', 'src/other.js': 'return 1\n', '.env': 'KEY=1\n' });
+    const bodies: Array<{ tools?: unknown[]; messages: Array<{ role: string; content?: string }> }> = [];
+    const url = await scripted([
+      { name: 'replace_in_file', arguments: { path: 'src/other.js', old_text: 'return 1', new_text: 'return 2' } },
+      { name: 'replace_in_file', arguments: { path: '.env', old_text: 'KEY=1', new_text: 'KEY=2' } },
+    ], bodies);
+    const shown: string[] = [];
+    const notices: string[] = [];
+
+    await runtime(url, 'gateway/coding').run(
+      { ...request, runOnItsOwn: true, prompt: 'Handle a missing value.', taskScope: { allowedFiles: ['src/app.js'], checkCommand: null } }, root, undefined,
+      (event) => { if (event.type === 'approval.request') shown.push(event.title); if (event.type === 'notice' && event.message.startsWith('KAI decided')) notices.push(event.message); },
+      { request: async () => false },
+    );
+
+    expect(fs.readFileSync(path.join(root, 'src/other.js'), 'utf8')).toBe('return 2\n');
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('src/other.js');
+    expect(fs.readFileSync(path.join(root, '.env'), 'utf8')).toBe('KEY=1\n');
+  }, 30_000);
+
   it('lets a Lead on your own hardware inspect past 12 steps', async () => {
     const files = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`src/f${index}.js`, `export const n = ${index};\n`]));
     const root = project(files);

@@ -3,6 +3,7 @@ import type { ConversationRecord } from '@kai/contracts';
 import { ArrowLeft, ExternalLink, LoaderCircle } from 'lucide-react';
 import { unwrap } from '../types';
 import { UiButton } from './UiButton';
+import { BuildTaskSummary } from './BuildTaskSummary';
 import { activityLine } from './use-run-activity';
 
 const REFRESH_MS = 1_500;
@@ -12,10 +13,12 @@ const KEPT_STEPS = 60;
  * One build task's work, shown inside Build with me: what the agent has said and each step it takes as it takes it.
  * It reads the task's conversation; it never opens the workspace and sends nothing to the agent.
  */
-export function BuildTaskWatch({ conversationId, title, running, onBack, onOpenInWorkspace }: {
+export function BuildTaskWatch({ conversationId, title, running, decisions = [], onBack, onOpenInWorkspace }: {
   conversationId: string;
   title: string;
   running: boolean;
+  /** What KAI decided for the person during this task, such as allowing a file the list missed. */
+  decisions?: string[];
   onBack: () => void;
   onOpenInWorkspace: (id: string) => void;
 }): ReactNode {
@@ -55,10 +58,14 @@ export function BuildTaskWatch({ conversationId, title, running, onBack, onOpenI
     </div>
     {failed && <div className="bwm-card bwm-attention" role="alert">{failed}</div>}
     {!record && !failed && <p className="bwm-empty">Loading…</p>}
+    {record && <BuildTaskSummary record={record} />}
     {turns.filter((turn) => turn.text.trim()).map((turn) => <div key={turn.id} className={`bwm-message ${turn.role === 'user' ? 'you' : 'planner'}`}>
       <small>{turn.role === 'user' ? 'Task' : 'Agent'}</small>
       <p className="bwm-watch-text">{turn.text}</p>
     </div>)}
+    {decisions.length > 0 && <ul className="bwm-watch-decisions" aria-label="Decided for you">
+      {decisions.map((line, index) => <li key={`${index}-${line}`}><strong>Decided for you:</strong> {line}</li>)}
+    </ul>}
     {running && steps.length > 0 && <ul className="bwm-watch-steps" aria-label="What it is doing">
       {steps.map((line, index) => <li key={`${index}-${line}`}>{line}</li>)}
     </ul>}

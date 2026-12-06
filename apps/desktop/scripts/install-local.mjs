@@ -7,7 +7,7 @@
  *
  *  - KAI was open, so the copy hit locked files and the window kept running the old build. KAI must be closed first,
  *    and this refuses to close it unless told to (`--close`), and refuses outright when a conversation was saved in the
- *    last two minutes (`--force` overrides) because closing it would cut a run off.
+ *    last two minutes (`--force` overrides), or waits for it to finish with `--wait`.
  *  - Copying 9,000 files one by one through antivirus took minutes. Only files that differ are copied, in parallel, and a
  *    locked one is retried instead of failing the run.
  *  - A copy that "succeeded" was not proof. Every file is hashed against the build afterwards, and any difference is a
@@ -34,6 +34,8 @@ const START_CHECK_MS = 25_000;
 
 /** A conversation saved this recently means a run is probably live. */
 export const RECENT_ACTIVITY_MS = 120_000;
+const WAIT_POLL_MS = 5_000;
+const DEFAULT_WAIT_CAP_MS = 30 * 60_000;
 /** Errors that mean another process has the file open, which is worth waiting out. */
 const LOCKED = new Set(['EBUSY', 'EPERM', 'EACCES', 'UNKNOWN']);
 
@@ -239,12 +241,45 @@ export function installDecision({ running, newestSaveMs, nowMs, close, force }) 
   return { ok: true, reason: running ? 'KAI will be closed.' : 'KAI is not running.' };
 }
 
+/** Waits until the newest save is no longer recent, or throws when the wait cap expires. */
+export async function waitUntilIdle({
+  newestSaveMs,
+  nowMs = Date.now,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  cap = DEFAULT_WAIT_CAP_MS,
+  onTick = () => undefined,
+}) {
+  const readNow = typeof nowMs === 'function' ? nowMs : () => nowMs;
+  const readSave = typeof newestSaveMs === 'function' ? newestSaveMs : async () => newestSaveMs;
+  const startedAt = readNow();
+  let elapsed = 0;
+  let nextTick = 60_000;
+  let newestSave = await readSave();
+  while (newestSave > 0 && readNow() - newestSave < RECENT_ACTIVITY_MS) {
+    if (elapsed >= cap) throw new Error(`Waited ${Math.ceil(cap / 60_000)} minutes for a run to finish, but a conversation was still being saved.`);
+    const delay = Math.min(WAIT_POLL_MS, cap - elapsed);
+    await sleep(delay);
+    elapsed = Math.max(0, readNow() - startedAt);
+    if (elapsed >= nextTick) {
+      onTick(Math.max(0, Math.round((readNow() - newestSave) / 1000)));
+      nextTick += 60_000;
+    }
+    newestSave = await readSave();
+  }
+}
+
 export function parseArgs(argv) {
-  const args = { close: false, force: false, launch: true, skipStartCheck: false, from: path.join(appRoot, 'release', 'win-unpacked'), to: path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'KAI') };
+  const args = { close: false, force: false, wait: false, waitMinutes: 30, launch: true, skipStartCheck: false, from: path.join(appRoot, 'release', 'win-unpacked'), to: path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'KAI') };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--close') args.close = true;
     else if (arg === '--force') args.force = true;
+    else if (arg === '--wait') args.wait = true;
+    else if (arg === '--wait-minutes') {
+      const value = Number(argv[++i]);
+      if (!Number.isFinite(value) || value <= 0) throw new Error('--wait-minutes must be a positive number.');
+      args.waitMinutes = value;
+    }
     else if (arg === '--skip-start-check') args.skipStartCheck = true;
     else if (arg === '--no-launch') args.launch = false;
     else if (arg === '--from') args.from = path.resolve(argv[++i] ?? '');
@@ -269,7 +304,17 @@ export async function main(argv) {
   await verifyBuildBeforeInstall(args.from, { skipStartCheck: args.skipStartCheck });
 
   const running = tasklistCount('KAI.exe') > 0;
-  const decision = installDecision({ running, newestSaveMs: await newestConversationSave(dataDirectory), nowMs: Date.now(), close: args.close, force: args.force });
+  let newestSaveMs = await newestConversationSave(dataDirectory);
+  if (args.wait && newestSaveMs > 0 && Date.now() - newestSaveMs < RECENT_ACTIVITY_MS) {
+    console.log('Waiting for a run to finish.');
+    await waitUntilIdle({
+      newestSaveMs: () => newestConversationSave(dataDirectory),
+      cap: args.waitMinutes * 60_000,
+      onTick: (seconds) => console.log(`Waiting for a run to finish: last save ${seconds} s ago`),
+    });
+    newestSaveMs = await newestConversationSave(dataDirectory);
+  }
+  const decision = installDecision({ running, newestSaveMs, nowMs: Date.now(), close: args.close, force: args.force });
   console.log(decision.reason);
   if (!decision.ok) { process.exitCode = 1; return; }
 

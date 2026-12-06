@@ -14,6 +14,7 @@ import {
   newestConversationSave,
   parseArgs,
   syncTree,
+  waitUntilIdle,
   verifyBuildBeforeInstall,
   verifyPackageEntry,
 } from '../apps/desktop/scripts/install-local.mjs';
@@ -151,6 +152,38 @@ describe('deciding whether it is safe to close KAI and install', () => {
     const newest = await newestConversationSave(data);
     expect(Date.now() - newest).toBeLessThan(60_000);
     expect(await newestConversationSave(path.join(data, 'nowhere'))).toBe(0);
+  });
+});
+
+describe('waiting for a run to finish', () => {
+  it('polls until the last save is two minutes old and reports each elapsed minute', async () => {
+    let now = 1_000_000;
+    const ticks: number[] = [];
+    const sleeps: number[] = [];
+    await waitUntilIdle({
+      newestSaveMs: 970_000,
+      nowMs: () => now,
+      sleep: async (ms: number) => { sleeps.push(ms); now += ms; },
+      cap: 180_000,
+      onTick: (seconds: number) => ticks.push(seconds),
+    });
+    expect(sleeps).toEqual(Array(18).fill(5_000));
+    expect(ticks).toEqual([90]);
+  });
+
+  it('stops at the cap with a clear error', async () => {
+    let now = 1_000_000;
+    await expect(waitUntilIdle({
+      newestSaveMs: () => now,
+      nowMs: () => now,
+      sleep: async (ms: number) => { now += ms; },
+      cap: 10_000,
+    })).rejects.toThrow(/Waited 1 minutes.*still being saved/);
+  });
+
+  it('parses wait options without making them imply close', () => {
+    expect(parseArgs(['--wait'])).toMatchObject({ wait: true, close: false, waitMinutes: 30 });
+    expect(parseArgs(['--wait', '--wait-minutes', '4'])).toMatchObject({ wait: true, waitMinutes: 4, close: false });
   });
 });
 

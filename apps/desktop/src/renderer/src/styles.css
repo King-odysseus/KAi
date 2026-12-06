@@ -14465,3 +14465,14 @@ button.tool-call-head:hover strong { color: var(--mint); }
 .bwm-watch-text { max-height: 360px; overflow: auto; }
 .bwm-watch-steps { margin: 0; padding: 8px 12px; list-style: none; border: 1px solid var(--border); border-radius: 10px; font-family: var(--font-mono, monospace); font-size: 12px; color: var(--text-muted); }
 .bwm-watch-steps li { padding: 2px 0; overflow-wrap: anywhere; }
+
+.bwm-health { margin: 0; padding: 6px 16px; font-size: 12px; color: var(--text-muted); border-bottom: 1px solid var(--border-soft); }
+.bwm-watch-decisions { margin: 0; padding: 8px 12px; list-style: none; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; }
+.bwm-watch-decisions li { padding: 2px 0; overflow-wrap: anywhere; }
+
+.bwm-summary { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 13px; }
+.bwm-summary summary { cursor: pointer; font-weight: 600; }
+.bwm-summary-files, .bwm-summary-digest { margin: 8px 0 0; padding: 0; list-style: none; }
+.bwm-summary-files li, .bwm-summary-digest li { padding: 2px 0; overflow-wrap: anywhere; }
+.bwm-summary-files li span { color: var(--text-muted); margin-left: 6px; }
+.bwm-summary p { margin: 8px 0 0; color: var(--text-muted); }

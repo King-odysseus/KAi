@@ -75,7 +75,7 @@ import { createParallelSession, isParallelCopy } from './parallel-session';
 import { runCheckCommand, suggestTestCommand } from './verification';
 import { describeOutcome, runWritingHelpers, type WritingBatchResult, type WritingTask } from './writing-helpers';
 import { CloudSupervisionObserver, safeSupervisionExcerpt, type RuntimeSupervisionCall, type SupervisionLookReport } from './cloud-supervision';
-import { buildCommandRisk } from './build-safety';
+import { buildCommandRisk, isPrivateFile } from './build-safety';
 import { ARCHITECT_STUCK_SENTINEL } from '@kai/contracts';
 import { probeToolCalling } from './model-probe';
 import { GATEWAY_REQUEST_ID_HEADER, inGatewayProject } from './gateway-request';
@@ -4375,6 +4375,15 @@ async function executeToolCalls(
       results.push(formatOutput(callId, { error: reason }));
       continue;
     }
+    // On its own, a file the task plainly needs but its list missed is allowed and written down, not asked about: the
+    // list is a guide for the model, and a person who is away cannot answer. Private files still go to the decision below.
+    if (guard && unagreed.length > 0 && request.runOnItsOwn && guard.scoped && unagreed.every((file) => !isPrivateFile(file))) {
+      guard.allow(unagreed);
+      emit({
+        schemaVersion: 1, id: eventId(), taskId: request.conversationId, timestamp: nowIso(), agent: request.agent, type: 'notice',
+        message: `KAI decided: allowed changing ${unagreed.join(', ')}, outside the task's file list, because this build runs on its own.`,
+      });
+    } else
     if (guard && unagreed.length > 0) {
       const question: DirectApiApprovalRequest = {
         requestId: `approval_${randomUUID()}`,

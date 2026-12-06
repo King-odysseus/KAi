@@ -52,6 +52,12 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   /** The task whose work is shown here, in place of the build's page. */
   const [watching, setWatching] = useState<string | null>(null);
   useEffect(() => { setWatching(null); }, [project?.id]);
+  /** What KAI decided for the person while this screen was open: the build's own choices, written down as they happen. */
+  const [decisions, setDecisions] = useState<Array<{ conversationId: string; message: string }>>([]);
+  useEffect(() => { setDecisions([]); }, [project?.id]);
+  useEffect(() => window.kaiDesktop.onAgentEvent?.(({ conversationId, event }) => {
+    if (event.type === 'notice' && event.message.startsWith('KAI decided')) setDecisions((kept) => [...kept, { conversationId, message: event.message.replace(/^KAI decided:\s*/, '') }].slice(-200));
+  }), []);
   /** One change at a time, or the project's whole feature list. */
   const [scope, setScope] = useState<'feature' | 'project'>('feature');
   // Studio and Crew open this screen on the whole project.
@@ -138,6 +144,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
     return () => onTaskConversations([]);
   }, [taskIds, onTaskConversations]);
   const watchedTask = watching ? queue?.tasks.find((item) => item.conversationId === watching) : undefined;
+  const taskDecisions = decisions.filter((item) => taskIds.split('\n').includes(item.conversationId));
   const waiting = approvals.filter((item) => taskIds.split('\n').includes(item.conversationId));
 
   // Whatever has just arrived, and the button that answers it, is at the end of the page, so the end comes into view.
@@ -234,8 +241,9 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
       {BUILD_STEPS.map((item, index) => <li key={item} aria-current={item === step ? 'step' : undefined} className={BUILD_STEPS.indexOf(step) > index ? 'done' : ''}>{index + 1} {STEP_NAMES[item]}</li>)}
     </ol>
 
+    {building && task >= 0 && <p className="bwm-health" role="status">Task {task + 1} of {queue!.tasks.length} · {activity.time || 'just started'} · {taskDecisions.length === 0 ? 'no decisions made for you' : `${taskDecisions.length} ${taskDecisions.length === 1 ? 'decision' : 'decisions'} made for you`} · {waiting.length > 0 ? `${waiting.length} ${waiting.length === 1 ? 'thing needs' : 'things need'} you` : 'nothing needs you'}</p>}
     <div className="bwm-body" ref={body}>
-      {watchedTask && watching ? <div className="bwm-column"><BuildTaskWatch conversationId={watching} title={watchedTask.title} running={watchedTask.state === 'running'} onBack={() => setWatching(null)} onOpenInWorkspace={onOpenConversation} /><BuildApprovals requests={waiting} onRespond={onRespond} /></div> : <div className="bwm-column">
+      {watchedTask && watching ? <div className="bwm-column"><BuildTaskWatch conversationId={watching} title={watchedTask.title} running={watchedTask.state === 'running'} decisions={taskDecisions.filter((item) => item.conversationId === watching).map((item) => item.message)} onBack={() => setWatching(null)} onOpenInWorkspace={onOpenConversation} /><BuildApprovals requests={waiting} onRespond={onRespond} /></div> : <div className="bwm-column">
         {!session && <p className="bwm-empty">Say what you want to build or change. The Planner reads the project, asks what it needs to know, and writes a one-page brief for you to correct. Nothing changes until you approve the tasks.</p>}
         {session?.messages.map((item) => <div key={item.id} className={`bwm-message ${item.role}`}><small>{item.role === 'you' ? 'You' : item.role === 'planner' ? 'Planner' : 'KAI'}</small><p>{item.text}</p></div>)}
         {(error ?? session?.error) && <div className="bwm-card bwm-attention" role="alert">{error ?? session?.error}</div>}
