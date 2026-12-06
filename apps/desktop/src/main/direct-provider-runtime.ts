@@ -62,6 +62,7 @@ import { cacheSavingsUsd, estimateCostUsd } from './usage-budget';
 import { WebToolRuntime } from './web-tools';
 import { applyPermissionRules } from './permission-rules';
 import { deferExternalTools } from './deferred-tools';
+import { isSafeCommand } from './safe-commands';
 import { buildGuard, publishes, SAME_FAILURES_BEFORE_HELP } from './build-guard';
 import type { ToolHookRunner } from './automation';
 import { RateLimitError, RequestPacer } from './rate-limit';
@@ -4192,6 +4193,12 @@ async function executeToolCalls(
     let policy = externalTools?.policy(name, request.autonomy) ?? toolRuntime.policy(name, request.autonomy);
     // User-written project rules sit on top of the mode's own decision. A base deny is never relaxed.
     policy = applyPermissionRules(policy, toolRuntime.permissionRules, { tool: name, input: argumentsValue });
+    // A command that only reads, or runs the project's own typecheck, lint or test, is not asked about at the levels
+    // that ask for every command. Anything else, and anything the build rules or publishing checks below stop, still is.
+    if (policy.decision === 'ask' && /^(?:run_command|mcp_kai[-_]terminal_terminal_run)$/.test(name)) {
+      const given = argumentsValue as { command?: unknown } | null;
+      if (typeof given?.command === 'string' && isSafeCommand(given.command)) policy = { decision: 'allow' };
+    }
     // Ask-first protects publishing operations, but an explicit Full access choice in
     // the composer authorizes the entire run, including Git commit/push. A run that carries itself on, such as Auto's,
     // asks all the same: the person who chose Full access is not there to see the next step it picks.
