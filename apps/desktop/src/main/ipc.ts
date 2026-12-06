@@ -1344,7 +1344,10 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     if (!pending || pending.conversationId !== conversationId) return false;
     if (pending.ownerWindowId !== null && pending.ownerWindowId !== request.ownerWindowId) return false;
     context.pendingApprovals.delete(requestId);
-    if (approved && fullAccess) fullAccessGrants.set(conversationId, true);
+    if (approved && fullAccess) {
+      fullAccessGrants.set(conversationId, true);
+      await keepFullAccessForBuild(context, conversationId);
+    }
     pending.resolve({ approved, answer });
     return true;
   });
@@ -3818,6 +3821,24 @@ function longRunningCommandBriefing(): string {
     'Development servers are long-lived processes, not verification commands. When the user asks to run `npm run dev`, `npm start`, Vite, Next dev, or an equivalent server, start it in the background, confirm the local URL when possible, and then finish the agent turn.',
     'Never leave a conversation waiting for a dev server to exit and do not describe a timed-out foreground server as successfully running.',
   ].join('\n');
+}
+
+/**
+ * "Allow & use full access" on a question from a Build with me task is for the rest of that build. Each task attempt is
+ * a new run that starts with the build's own access, so a grant kept only for the run in front of the person was lost
+ * at the next attempt and the same question came back.
+ */
+async function keepFullAccessForBuild(context: IpcContext, conversationId: string): Promise<void> {
+  try {
+    const conversation = await context.conversations.get(conversationId);
+    const projectId = conversation?.projectId;
+    if (conversation?.origin?.kind !== 'build' || !context.buildWithMe || !projectId) return;
+    const { session } = await context.buildWithMe.read(projectId);
+    if (!session || session.access === 'full') return;
+    await context.buildWithMe.setPace(projectId, session.pace, 'full');
+  } catch {
+    // The grant for this run still stands; only the carry-over to later tasks is lost.
+  }
 }
 
 /**
