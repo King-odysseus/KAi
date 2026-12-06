@@ -473,6 +473,8 @@ export interface CrewRevertPreview {
 }
 
 export const crewControlInputSchema = z.object({ runId: z.string().min(1) }).strict();
+export const crewRemoveTaskInputSchema = z.object({ runId: z.string().min(1), taskId: z.string().min(1).max(60) }).strict();
+export type CrewRemoveTaskInput = z.infer<typeof crewRemoveTaskInputSchema>;
 
 /** A message to the Lead from the Chat tab. */
 export const crewMessageInputSchema = z

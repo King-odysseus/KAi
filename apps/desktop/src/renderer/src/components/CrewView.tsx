@@ -521,7 +521,11 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
                 <CrewNotes key={activeRun.id} run={activeRun} busy={working} onClear={() => void run(async () => unwrap(await window.kaiDesktop.clearCrewNotes(activeRun.id)))} />
                 {selectedTask && <CrewTaskDetail run={activeRun} task={selectedTask} busy={working} onClose={() => setSelectedTaskId(null)} onRevert={(id) => void guardedAction(() => revertTask(id))} />}
                 <CrewSavingsStrip run={activeRun} />
-                <Board run={activeRun} onSelect={setSelectedTaskId} />
+                <Board run={activeRun} onSelect={setSelectedTaskId} onRemove={(taskId) => {
+                  const task = activeRun.tasks.find((item) => item.id === taskId);
+                  if (!task || !window.confirm(`Remove “${task.title}” from the plan? Tasks that depended on it will no longer wait for it.`)) return;
+                  void run(async () => unwrap(await window.kaiDesktop.removeCrewTask(activeRun.id, taskId)));
+                }} />
               </>
             )
             : (
@@ -751,7 +755,7 @@ function LiveActivity({ run }: { run: CrewRun }): ReactNode {
   );
 }
 
-function Board({ run, onSelect }: { run: CrewRun; onSelect: (taskId: string) => void }): ReactNode {
+function Board({ run, onSelect, onRemove }: { run: CrewRun; onSelect: (taskId: string) => void; onRemove: (taskId: string) => void }): ReactNode {
   const board = run.tasks.filter((task) => !task.proposed);
   const roleLabel = (id: string): string => run.config.roles.find((role) => role.id === id)?.label ?? id;
   const working = run.status === 'running' || run.status === 'planning';
@@ -768,7 +772,7 @@ function Board({ run, onSelect }: { run: CrewRun; onSelect: (taskId: string) => 
       <div className="crew-board" role="list">
         {COLUMNS.map((column) => {
           const tasks = board.filter((task) => column.statuses.includes(task.status));
-          return <BoardColumn key={column.id} id={column.id} label={column.label} tasks={tasks} roleLabel={roleLabel} onSelect={onSelect} />;
+          return <BoardColumn key={column.id} id={column.id} label={column.label} tasks={tasks} roleLabel={roleLabel} onSelect={onSelect} onRemove={onRemove} />;
         })}
       </div>
       <LiveFeed run={run} />
@@ -780,7 +784,7 @@ const COLUMN_FIRST_PAGE = 10;
 const COLUMN_PAGE = 20;
 
 /** One board column: the 10 most recently changed tasks first, then a button for the rest. */
-function BoardColumn({ id, label, tasks, roleLabel, onSelect }: { id: string; label: string; tasks: CrewRun['tasks']; roleLabel: (role: string) => string; onSelect: (taskId: string) => void }): ReactNode {
+function BoardColumn({ id, label, tasks, roleLabel, onSelect, onRemove }: { id: string; label: string; tasks: CrewRun['tasks']; roleLabel: (role: string) => string; onSelect: (taskId: string) => void; onRemove: (taskId: string) => void }): ReactNode {
   const [shown, setShown] = useState(COLUMN_FIRST_PAGE);
   // Finished work is rarely what the person is looking for, so that column starts closed.
   const [open, setOpen] = useState(id !== 'accepted');
@@ -800,7 +804,7 @@ function BoardColumn({ id, label, tasks, roleLabel, onSelect }: { id: string; la
       <h3>{label} <small>{tasks.length}</small></h3>
       {id === 'accepted' && tasks.length > 0 && <button type="button" className="crew-card-more" aria-expanded onClick={() => setOpen(false)}>Hide accepted</button>}
       {recent.slice(0, shown).map((task) => (
-        <BoardCard key={task.id} task={task} roleLabel={roleLabel(task.role)} onSelect={onSelect} />
+        <BoardCard key={task.id} task={task} roleLabel={roleLabel(task.role)} onSelect={onSelect} onRemove={onRemove} />
       ))}
       {tasks.length === 0 && <small className="crew-empty">Nothing here</small>}
       {rest > 0 && <button type="button" className="crew-card-more" onClick={() => setShown((count) => count + COLUMN_PAGE)}>Show {Math.min(rest, COLUMN_PAGE)} more <small>({rest} older)</small></button>}
@@ -813,7 +817,7 @@ const CARD_TITLE_LONG = 70;
 const CARD_FEEDBACK_LONG = 140;
 
 /** One board card. Long titles and reviewer notes are cut to a few lines with a Show more button, so every card stays short. */
-function BoardCard({ task, roleLabel, onSelect }: { task: CrewRun['tasks'][number]; roleLabel: string; onSelect: (taskId: string) => void }): ReactNode {
+function BoardCard({ task, roleLabel, onSelect, onRemove }: { task: CrewRun['tasks'][number]; roleLabel: string; onSelect: (taskId: string) => void; onRemove: (taskId: string) => void }): ReactNode {
   const [open, setOpen] = useState(false);
   const status = TASK_STATUS[task.status];
   const feedback = [...task.reviews].reverse().find((review) => review.verdict !== 'accept' && review.feedback);
@@ -826,6 +830,7 @@ function BoardCard({ task, roleLabel, onSelect }: { task: CrewRun['tasks'][numbe
       {task.designRef && <small className={`crew-design-ref${long && !open ? ' crew-card-clamp' : ''}`}><Palette size={11} />{task.designRef}</small>}
       {feedbackText && <p className={`crew-feedback${long && !open ? ' crew-card-clamp crew-card-clamp-note' : ''}`}>{feedbackText}</p>}
       {long && <button type="button" className="crew-card-more" aria-expanded={open} onClick={(event) => { event.stopPropagation(); setOpen((value) => !value); }}>{open ? 'Show less' : 'Show more'}</button>}
+      {task.status !== 'building' && task.status !== 'accepted' && <button type="button" className="crew-card-more" onClick={(event) => { event.stopPropagation(); onRemove(task.id); }}>Remove from plan</button>}
       <span className="crew-task-foot">
         {task.status === 'accepted' ? <Pill tone={status.tone}>Accepted, {crewTaskPassedProjectCheck(task) ? 'tested' : 'not tested'}</Pill> : task.status !== 'backlog' && <Pill tone={status.tone}>{status.label}</Pill>}
         {task.tier === 'local' && <Pill tone="neutral" title={task.escalated ? 'The local model could not finish this, so a stronger one did' : 'Built on your own model'}>{task.escalated ? 'Local, then stronger' : 'Local'}</Pill>}

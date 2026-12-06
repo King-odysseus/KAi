@@ -812,6 +812,7 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'crew:away', async ({ runId, enabled, minutes, policy }, request) => context.crew.setAway(runId, enabled, minutes, request.ownerWindowId, policy));
   handle(context, 'crew:keep-going', async ({ runId, keepGoing }, request) => context.crew.setKeepGoing(runId, keepGoing, request.ownerWindowId));
   handle(context, 'crew:update-config', async ({ runId, config }) => context.crew.updateConfig(runId, config));
+  handle(context, 'crew:remove-task', async ({ runId, taskId }) => context.crew.removeTask(runId, taskId));
   handle(context, 'crew:stop-ask', async ({ runId }) => context.crew.stopAsk(runId));
   handle(context, 'crew:task-diff', async ({ runId, taskId }) => context.crew.taskDiff(runId, taskId));
   handle(context, 'crew:pause-after', async ({ runId, phase, on }) => context.crew.setPauseAfter(runId, phase, on));

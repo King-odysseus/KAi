@@ -390,7 +390,7 @@ import {
 } from './terminal';
 import { planSchema, type Plan } from './plan';
 import { conventionsGetInputSchema, conventionsMuteInputSchema, conventionsReferenceInputSchema, conventionsRuleAddInputSchema, conventionsRuleRemoveInputSchema, designProfileApproveInputSchema, designProfileGenerateInputSchema, designProfilesGetInputSchema, type ConventionsState, type DesignProfileSummary } from './conventions';
-import { crewAnswerInputSchema, crewControlInputSchema, crewDefaultsInputSchema, crewDesignInputSchema, crewFollowUpInputSchema, crewAcceptPhaseInputSchema, crewPauseAfterInputSchema, crewRevertInputSchema, type CrewRevertPreview, type CrewTaskDiff, crewDecideInputSchema, crewExplainSimplyInputSchema, crewInterviewInputSchema, type CrewInterview, crewKeepGoingInputSchema, crewRunOnItsOwnInputSchema, crewAwayInputSchema, type CrewAwayPolicy, crewMessageInputSchema, crewStartInputSchema, crewUpdateConfigInputSchema, type CrewAnswerInput, type CrewConfig, type CrewDesign, type CrewRun, type CrewStartInput } from './crew';
+import { crewAnswerInputSchema, crewControlInputSchema, crewRemoveTaskInputSchema, crewDefaultsInputSchema, crewDesignInputSchema, crewFollowUpInputSchema, crewAcceptPhaseInputSchema, crewPauseAfterInputSchema, crewRevertInputSchema, type CrewRevertPreview, type CrewTaskDiff, crewDecideInputSchema, crewExplainSimplyInputSchema, crewInterviewInputSchema, type CrewInterview, crewKeepGoingInputSchema, crewRunOnItsOwnInputSchema, crewAwayInputSchema, type CrewAwayPolicy, crewMessageInputSchema, crewStartInputSchema, crewUpdateConfigInputSchema, type CrewAnswerInput, type CrewConfig, type CrewDesign, type CrewRun, type CrewStartInput } from './crew';
 import { gitActionResultSchema, gitCheckoutInputSchema, gitGithubStateSchema, gitCommitInputSchema, gitCreateBranchInputSchema, gitCreateRepositoryInputSchema, gitBlameInputSchema, type GitBlameResult, type GitChangesResult, todoScanInputSchema, type TodoScanResult, gitCreateRepositoryResultSchema, gitDiffInputSchema, gitOverviewSchema, gitPullRequestInputSchema, gitPullRequestResultSchema, gitStageInputSchema, gitSyncInputSchema, gitTeamBranchInputSchema, gitTeamCloneInputSchema, type GitActionResult, type GitCreateRepositoryResult, type GitGithubState, type GitOverview, type GitRepositoryVisibility, type GitSyncAction } from './git';
 import { importAddCardsInputSchema, importScanInputSchema, type ImportReport } from './import';
 import { verificationOverviewSchema, verificationRunInputSchema, verificationRunSchema, type VerificationOverview, type VerificationRun } from './verification';
@@ -589,6 +589,7 @@ export const ipcChannels = [
   'crew:run-on-its-own',
   'crew:away',
   'crew:update-config',
+  'crew:remove-task',
   'crew:decide',
   'crew:accept-phase',
   'crew:task-diff',
@@ -1060,6 +1061,7 @@ export const ipcInputSchemas = {
   'crew:run-on-its-own': crewRunOnItsOwnInputSchema,
   'crew:away': crewAwayInputSchema,
   'crew:update-config': crewUpdateConfigInputSchema,
+  'crew:remove-task': crewRemoveTaskInputSchema,
   'crew:decide': crewDecideInputSchema,
   'crew:accept-phase': crewAcceptPhaseInputSchema,
   'crew:task-diff': crewRevertInputSchema,
@@ -1990,6 +1992,7 @@ export interface KaiDesktopBridge {
   setCrewAway(runId: string, enabled: boolean, minutes: number, policy?: CrewAwayPolicy): Promise<IpcResponse<CrewRun>>;
   /** Changes the roles, agents, models or limits of a crew that is not working right now; they apply from its next task. */
   updateCrewConfig(runId: string, config: CrewConfig): Promise<IpcResponse<CrewRun>>;
+  removeCrewTask(runId: string, taskId: string): Promise<IpcResponse<CrewRun>>;
   /** Answers one approval card. The crew carries on once every card is answered. */
   decideCrewApproval(runId: string, approvalId: string, approve: boolean): Promise<IpcResponse<CrewRun>>;
   /** Records the person's acceptance of a finished phase, which is what the plan's wait for acceptance means. */

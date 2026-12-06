@@ -117,6 +117,29 @@ async function runToIdle(runner: DesktopCrewRunner, runId: string): Promise<Crew
 }
 
 describe('crew runner', () => {
+  it('removes an untouched task, clears dependant links and records the decision', async () => {
+    const f = fixture({ plan: [JSON.stringify({ tasks: [
+      { id: 'base', title: 'Base task', role: 'builder', description: 'Base', acceptance: ['Done'], dependsOn: [] },
+      { id: 'next', title: 'Next task', role: 'builder', description: 'Next', acceptance: ['Done'], dependsOn: ['base'] },
+    ] })] }, { approvePlan: true });
+    const started = await f.runner.start({ projectId: 'p1', goal: 'Build sample', config: f.config }, 1);
+    const planned = await runToIdle(f.runner, started.id);
+    expect(planned.status).toBe('awaitingApproval');
+    const changed = await f.runner.removeTask(started.id, 'base');
+    expect(changed.tasks.map((task) => task.id)).toEqual(['next']);
+    expect(changed.tasks[0]?.dependsOn).toEqual([]);
+    expect(changed.feed.at(-1)?.text).toContain('Removed "Base task" from the plan');
+  });
+
+  it('refuses to remove a task once work has started', async () => {
+    const f = fixture({ plan: [JSON.stringify({ tasks: [{ id: 'work', title: 'Worked task', role: 'builder', description: 'Work', acceptance: ['Done'], dependsOn: [] }] })] }, { approvePlan: true });
+    const started = await f.runner.start({ projectId: 'p1', goal: 'Build sample', config: f.config }, 1);
+    const planned = await runToIdle(f.runner, started.id);
+    const task = planned.tasks[0]!;
+    f.saved.set(started.id, { ...planned, tasks: [{ ...task, round: 1 }] });
+    await expect(f.runner.removeTask(started.id, task.id)).rejects.toThrow('has work recorded, so it cannot be removed');
+  });
+
   it('starts Run on its own before planning while leaving plan approvals with the person', async () => {
     const f = fixture({ plan: [JSON.stringify({
       tasks: [{ id: 'work', title: 'Build it', role: 'builder', description: 'Work', acceptance: ['Done'], dependsOn: [] }],
@@ -804,7 +827,10 @@ describe('crew runner', () => {
     await g.runner.message(done.id, 'steer', 'Add a dark mode.', 1);
     const run = await runToIdle(g.runner, done.id);
     expect(run.tasks.map((task) => task.id)).toEqual(['schema', 'ingest', 'dark']);
-    expect(run.chat[0]).toMatchObject({ from: 'you', kind: 'steer', text: 'Add a dark mode.' });
+    // The Lead answers at once, before the person's own words, and again when the plan is ready.
+    expect(run.chat.find((entry) => entry.from === 'you')).toMatchObject({ kind: 'steer', text: 'Add a dark mode.' });
+    expect(run.chat[0]).toMatchObject({ from: 'lead', kind: 'note', text: expect.stringContaining('planning') });
+    expect(run.chat.at(-1)).toMatchObject({ from: 'lead', kind: 'note', text: expect.stringContaining('Wrote 1 task') });
   });
 
   it('gets past a commit hook that rejects a word by telling every agent, without spending retries or asking the person', async () => {
@@ -992,7 +1018,9 @@ describe('crew runner', () => {
     const run = await runToIdle(f.runner, started.id);
     expect(run.status).toBe('completed');
     expect(run.tasks.map((task) => task.id)).toEqual(['schema', 'ingest', 'install']);
-    expect(run.chat[0]).toMatchObject({ from: 'you', kind: 'work', text: 'Now install it.' });
+    expect(run.chat.find((entry) => entry.from === 'you')).toMatchObject({ kind: 'work', text: 'Now install it.' });
+    expect(run.chat[0]).toMatchObject({ from: 'lead', kind: 'note', text: expect.stringContaining('planning') });
+    expect(run.chat.at(-1)).toMatchObject({ from: 'lead', kind: 'note', text: expect.stringContaining('Wrote 1 task') });
   });
 
   it('turns a bare "continue" into the next unfinished part of the plan, found by the crew, not guessed from one word', async () => {

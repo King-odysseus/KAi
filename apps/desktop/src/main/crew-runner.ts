@@ -396,13 +396,43 @@ export class DesktopCrewRunner {
     if (run.status === 'running' || run.status === 'planning') throw new Error('Pause the crew first. A team change applies from its next task, not in the middle of one.');
     const parsed = crewConfigSchema.safeParse(config);
     if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? 'Check the crew settings.');
-    const ids = new Set(parsed.data.roles.map((role) => role.id));
-    const stranded = run.tasks.find((task) => !task.proposed && task.status !== 'accepted' && task.status !== 'skipped' && !ids.has(task.role));
-    if (stranded) throw new Error(`"${stranded.title}" still needs the ${stranded.role} role, so it cannot be removed yet.`);
+    const roles = new Map(parsed.data.roles.map((role) => [role.id, role]));
+    const reassignment = parsed.data.roles.find((role) => role.kind === 'builder') ?? parsed.data.roles.find((role) => roleAccess(role) === 'edit');
+    const tasks = run.tasks.map((task) => {
+      if (task.proposed || task.status === 'accepted' || task.status === 'skipped' || roles.has(task.role)) return task;
+      if (run.status !== 'awaitingApproval' || task.status !== 'backlog' || task.round > 0 || task.checkpoint || task.files.length > 0 || task.costUsd > 0 || task.reviews.length > 0) {
+        throw new Error(`"${task.title}" still needs the ${task.role} role, so it cannot be removed after work has started.`);
+      }
+      if (!reassignment) throw new Error(`"${task.title}" needs an editing role, but this crew has none available.`);
+      return { ...task, role: reassignment.id, assignedTo: null };
+    });
     const at = this.now().toISOString();
-    const next = addChat({ ...run, config: parsed.data }, { from: 'lead', kind: 'note', text: 'The team was changed. The new roles apply from the next task.' }, at);
+    let next = addChat({ ...run, config: parsed.data, tasks }, { from: 'lead', kind: 'note', text: 'The team was changed. The new roles apply from the next task.' }, at);
+    const moved = tasks.filter((task, index) => task.role !== run.tasks[index]?.role);
+    if (moved.length > 0) next = { ...next, feed: [...next.feed, { id: `feed_${randomUUID()}`, at, who: 'you' as const, kind: 'info' as const, text: `${moved.length} untouched ${moved.length === 1 ? 'task was' : 'tasks were'} reassigned to ${reassignment!.label} after a role was removed.` }].slice(-400) };
     const active = this.active.get(runId);
     if (active) { await this.commit(active, next); return active.run; }
+    await this.ports.save(next);
+    return next;
+  }
+
+  /** Removes an untouched task from the plan and releases its dependants. */
+  async removeTask(runId: string, taskId: string): Promise<CrewRun> {
+    const run = await this.require(runId);
+    if (this.active.has(runId) || run.status === 'running' || run.status === 'planning') throw new Error('Pause the crew before removing a task from its plan.');
+    const task = run.tasks.find((item) => item.id === taskId);
+    if (!task || task.proposed) throw new Error('This task is not on the crew plan.');
+    if (task.status === 'accepted') throw new Error('Accepted work cannot be removed from the plan.');
+    if (task.status !== 'backlog' || task.round > 0 || task.checkpoint || task.files.length > 0 || task.costUsd > 0 || task.reviews.length > 0) {
+      throw new Error(`"${task.title}" has work recorded, so it cannot be removed. Keep it on the plan or use the task undo controls.`);
+    }
+    const at = this.now().toISOString();
+    const next: CrewRun = {
+      ...run,
+      tasks: run.tasks.filter((item) => item.id !== taskId).map((item) => item.dependsOn.includes(taskId) ? { ...item, dependsOn: item.dependsOn.filter((id) => id !== taskId) } : item),
+      feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: 'you' as const, kind: 'info' as const, text: `Removed "${task.title}" from the plan. Its dependants no longer wait for it.`, taskId }].slice(-400),
+      updatedAt: at,
+    };
     await this.ports.save(next);
     return next;
   }
@@ -575,7 +605,9 @@ export class DesktopCrewRunner {
    * to plan instead of having to guess it. The person's own words stay on the thread as they typed them.
    */
   private async followUpFrom(run: CrewRun, kind: 'work' | 'steer', body: string, ownerWindowId: number, at: string): Promise<CrewRun> {
-    const withMessage = addChat(run, { from: 'you', kind, text: body }, at);
+    // The Lead answers at once, so the person can see the message landed while it reads the project and plans.
+    const acknowledged = isBareContinue(body) ? run : addChat(run, { from: 'lead', kind: 'note', text: kind === 'work' ? 'Got it. I am reading the project and planning this as new cards. They will appear on the board when the plan is ready.' : 'Got it. I am reading the project and planning what to do next from this.' }, at);
+    const withMessage = addChat(acknowledged, { from: 'you', kind, text: body }, at);
     await this.ports.save(withMessage);
     let request = body;
     // A bare "continue" on a crew that still has tasks on its board means those tasks: nothing needs planning.
@@ -750,7 +782,9 @@ export class DesktopCrewRunner {
 
   private async commit(active: ActiveRun, run: CrewRun): Promise<void> {
     // A line added to the thread while another save was in flight is kept, whichever copy of the run reaches here.
-    const stamped = { ...queueAsks(active.run, run), chat: mergeChat(active.run.chat, run.chat), liveConversations: this.liveIds(active) };
+    const merged = queueAsks(active.run, run);
+    // Paths that append to the activity log do not all trim it, and a log over the schema's limit failed the save.
+    const stamped = { ...merged, feed: merged.feed.slice(-400), chat: mergeChat(active.run.chat, run.chat), liveConversations: this.liveIds(active) };
     active.run = stamped;
     await this.ports.save(stamped);
     this.ports.notifyChanged(active.ownerWindowId, stamped);
@@ -893,17 +927,17 @@ export class DesktopCrewRunner {
       const message = said
         ? `The Lead answered, but not with tasks: "${said}". Press one of the phase buttons, or say which part to do.`
         : 'The Lead did not reply with a plan. The finished work is unchanged; press a phase button or say which part to do.';
-      await this.commit(active, { ...run, status: 'completed', followUp: null, completedAt: at, spentUsd: run.spentUsd + answer.costUsd, updatedAt: at, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: planner.id, kind: 'info' as const, text: message }] });
+      await this.commit(active, addChat({ ...run, status: 'completed', followUp: null, completedAt: at, spentUsd: run.spentUsd + answer.costUsd, updatedAt: at, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: planner.id, kind: 'info' as const, text: message }] }, { from: 'lead', kind: 'note', text: message }, at));
       return;
     }
     if (answer.value && answer.value.tasks.length === 0 && current.followUp) {
       const message = `The Lead read the plan and found nothing new to build${answer.value.note ? `: ${answer.value.note}` : '.'}`;
-      await this.commit(active, { ...run, status: 'completed', followUp: null, completedAt: at, spentUsd: run.spentUsd + answer.costUsd, updatedAt: at, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: planner.id, kind: 'info' as const, text: message }] });
+      await this.commit(active, addChat({ ...run, status: 'completed', followUp: null, completedAt: at, spentUsd: run.spentUsd + answer.costUsd, updatedAt: at, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: planner.id, kind: 'info' as const, text: message }] }, { from: 'lead', kind: 'note', text: message }, at));
       return;
     }
     if (answer.value === null) {
       const message = 'The Lead could not produce a usable plan.';
-      await this.commit(active, { ...run, status: 'needsYou', ask: { reason: 'noProgress', message }, spentUsd: run.spentUsd + answer.costUsd, updatedAt: at, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: planner.id, kind: 'needsYou', text: message }] });
+      await this.commit(active, addChat({ ...run, status: 'needsYou', ask: { reason: 'noProgress', message }, spentUsd: run.spentUsd + answer.costUsd, updatedAt: at, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: planner.id, kind: 'needsYou', text: message }] }, { from: 'lead', kind: 'note', text: message }, at));
       return;
     }
     const before = run.tasks.length;
@@ -912,7 +946,7 @@ export class DesktopCrewRunner {
     for (const reason of added.refused) run = { ...run, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: 'crew', kind: 'info' as const, text: `Left out a task: ${reason}` }] };
     if (run.tasks.length === before && current.followUp) {
       const message = `The Lead had nothing new to add for that. ${added.refused[0] ?? ''}`.trim();
-      await this.commit(active, { ...run, status: 'completed', followUp: null, completedAt: at, updatedAt: at, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: planner.id, kind: 'info' as const, text: message }] });
+      await this.commit(active, addChat({ ...run, status: 'completed', followUp: null, completedAt: at, updatedAt: at, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: planner.id, kind: 'info' as const, text: message }] }, { from: 'lead', kind: 'note', text: message }, at));
       return;
     }
     if (run.tasks.length === 0) {
@@ -920,7 +954,10 @@ export class DesktopCrewRunner {
       await this.commit(active, { ...run, status: 'needsYou', ask: { reason: 'noProgress', message } });
       return;
     }
-    run = { ...run, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: planner.id, kind: 'info' as const, text: `Wrote ${run.tasks.length - before} ${run.tasks.length - before === 1 ? 'task' : 'tasks'}.` }] };
+    const wrote = `Wrote ${run.tasks.length - before} ${run.tasks.length - before === 1 ? 'task' : 'tasks'}.`;
+    run = { ...run, feed: [...run.feed, { id: `feed_${randomUUID()}`, at, who: planner.id, kind: 'info' as const, text: wrote }] };
+    // The first plan is shown on the board; a follow-up the person asked for gets its answer in the chat.
+    if (current.followUp) run = addChat(run, { from: 'lead', kind: 'note', text: `${wrote} They are on the board now${run.config.approvePlan ? ' and wait for your approval' : ', and the crew is starting on them'}.` }, at);
     // What the plan says needs the person's OK is asked for before anything is built; the crew never assumes it.
     const planned = requestApprovals({ ...run, followUp: null }, answer.value.approvals, at);
     await this.commit(active, planned.status === 'needsYou' ? { ...planned, updatedAt: at } : { ...planned, status: run.config.approvePlan ? 'awaitingApproval' : 'running', updatedAt: at });
