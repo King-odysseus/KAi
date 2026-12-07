@@ -2899,7 +2899,7 @@ ${BRAIN_TOOLS_GUIDANCE}`
           role: turn.role,
           // A user turn on the person's own model goes again exactly as it was last sent (with the plan note or step
           // brief it carried), not as saved: the start of the prompt must not change between one run and the next.
-          text: (turn.role === 'user' && ownModelRun ? sentTurnText(conversation.id, firstHistoryIndex + position) : undefined)
+          text: (turn.role === 'user' && ownModelRun ? sentTurnText(conversation.id, firstHistoryIndex + position, turn.text) : undefined)
             ?? (turn.toolDigest ? `${turn.text}\n\n[What this turn actually did]\n${turn.toolDigest}` : turn.text),
         })),
         { ...historyTurns[historyTurns.length - 1], text: effectivePrompt },

@@ -48,6 +48,7 @@ import {
   type AttachedImage,
 } from './image-attachments';
 import { probeLocalServer, type LocalServerProbe } from './local-provider';
+import { checkRequestPrefix, createRequestWatch } from './request-watch';
 import { describedImageNote, describedToolPictureNote, isVisionModel, VISION_MAX_TOKENS, VISION_MODEL, visionConnection, visionMessages, visionQuestion } from './vision-route';
 import { generatedImageFromOutputItem, supportsImageGenerationTool } from './generated-images';
 import {
@@ -1957,6 +1958,8 @@ export class DesktopDirectProviderRuntime {
       providerRoundLimit = totalToolRoundLimit + PROVIDER_ROUND_HEADROOM;
     }
     const baseLength = messages.length;
+    // Every request on the person's own hardware is compared with the one before it, so a changed early message is named.
+    const requestWatch = createRequestWatch();
     /** What the model's own hardware served from its prompt cache, when it says. */
     let cachedInputTokens: number | undefined;
 
@@ -2023,6 +2026,8 @@ export class DesktopDirectProviderRuntime {
         let askedAt: number | undefined = requestStartedAt;
         timeline.requestSentAt ??= nowIso();
         emit(lifecycleEvent(request, 'running', `Connecting to ${capability.displayName}.`, 'connecting'));
+        const imagesBeforeSend = hasImageParts(messages);
+        if (ownGateway || toolRuntime.outputLimit) checkRequestPrefix(requestWatch, messages, `${request.conversationId} round ${providerRound + 1}`);
         const response = await this.requestChatCompletionsResponse(
           request,
           capability,
@@ -2038,6 +2043,7 @@ export class DesktopDirectProviderRuntime {
           forceFinalAnswer ? 'none' : 'auto',
         );
         timeline.httpResponseReceivedAt ??= nowIso();
+        if (imagesBeforeSend && !hasImageParts(messages)) requestWatch.cause = 'a picture the model could not read was replaced by the vision model\'s description';
         gatewayRequestId = response.headers.get(GATEWAY_REQUEST_ID_HEADER) ?? undefined;
         emit(lifecycleEvent(request, 'running', 'Connected; waiting for model output.', 'waiting'));
         if (!response.body) throw new Error('The provider returned no streaming response body.');
@@ -2303,6 +2309,7 @@ ${describedToolPictureNote(told)}`;
           if (toolRounds < totalToolRoundLimit) {
             // DeepSeek stops accepting tools past its per-request cap. Fold this block of tool activity into a
             // summary and carry on in a fresh request, so the task is finished rather than handed back half-done.
+            requestWatch.cause = 'the per-request tool limit fold: a block of steps became a summary';
             const summary = compactChatToolHistory(messages.slice(segmentStart));
             messages.length = segmentStart;
             messages.push({ role: 'user', content: continuationMessage(summary, request) });
@@ -2323,12 +2330,14 @@ ${describedToolPictureNote(told)}`;
             const said = [...messages.slice(segmentStart)].reverse().find((message) => message.role === 'assistant' && typeof message.content === 'string' && message.content.trim());
             const summary = await memory.fold(toolRuntime.rootPath, fileBudget, typeof said?.content === 'string' ? said.content : '');
             // The memory holds the whole run so far, so it replaces every earlier fold as well.
+            requestWatch.cause = 'the working-memory fold at the model\'s window: the steps so far became one continuation message';
             messages.length = baseLength;
             messages.push({ role: 'user', content: continuationMessage(`${summary}${planNote}`, request) });
             // What the fold did not carry may be read again without counting as repeating itself.
             if (isLeadRun(request)) leadToolProgress(toolRuntime).forget();
             emit(noticeEvent(request, 'Compacted this run: it was close to the model\'s window, so the earlier steps became a working memory with the files in use, and it carried on.'));
           } else {
+            requestWatch.cause = 'the size fold: the steps so far became a summary';
             const summary = compactChatToolHistory(messages.slice(segmentStart)) + planNote;
             messages.length = segmentStart;
             messages.push({ role: 'user', content: continuationMessage(summary, request) });

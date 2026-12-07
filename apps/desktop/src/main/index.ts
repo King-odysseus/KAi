@@ -30,6 +30,8 @@ import { chatCompletionsUrl, DesktopDirectProviderRuntime } from './direct-provi
 import { DesktopAppCheck } from './app-check';
 import { configureGatewayAddress, resolveGatewayAddress } from './gateway-address';
 import { askVision, VISION_MODEL, visionConnection } from './vision-route';
+import { configureRequestWatch } from './request-watch';
+import { configureSentTurns } from './sent-turn-text';
 import { configureGatewayRequests, withGatewayFields } from './gateway-request';
 import { DesktopExecutionRules } from './execution-rules';
 import { listStylesheets } from './stylesheet-guard';
@@ -454,6 +456,8 @@ async function startApplication(): Promise<void> {
     mayCheck: () => BrowserWindow.getAllWindows().some((window) => !window.isDestroyed()),
     observe: (note) => logger.info('internal', note),
   });
+  configureRequestWatch({ observe: (note) => logger.info('internal', note) });
+  configureSentTurns(path.join(paths.root, 'sent-turns'));
   const buildIdentifier = await identifyBuild(app.getVersion());
   const settings = new SettingsService(paths.settings, fileSystem);
   configureGatewayRequests(() => settings.load());
