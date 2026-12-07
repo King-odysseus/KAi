@@ -66,7 +66,7 @@ function tailOf(name: string, server: string): string {
 }
 
 /** The outside tools this job can use, in their original order. */
-export function selectJobTools<T>(tools: readonly T[], prompt: string): T[] {
+export function selectJobTools<T>(tools: readonly T[], prompt: string, kept: ReadonlySet<string> = new Set()): T[] {
   const perServer = new Map<string, T[]>();
   for (const tool of tools) {
     const server = serverOfTool(toolNameOf(tool));
@@ -87,7 +87,8 @@ export function selectJobTools<T>(tools: readonly T[], prompt: string): T[] {
     if (ALWAYS.test(name)) return true;
     const server = serverOfTool(name);
     if (!server) return true;
-    if (!relevant.has(server)) relevant.set(server, serverIsRelevant(server, prompt));
+    // A server an earlier job in this project needed stays in, so the next job opens with the same list and the saved prompt is reused.
+    if (!relevant.has(server)) relevant.set(server, kept.has(server) || serverIsRelevant(server, prompt));
     if (!relevant.get(server)) return false;
     return core.get(server)?.has(name) ?? true;
   });
@@ -149,13 +150,15 @@ export function findToolsText(tools: readonly unknown[], query: string, limit = 
 }
 
 /** The same outside tools, offered as this job's short list plus find_tools and call_tool. Calls still reach every tool. */
-export function withJobTools(port: ExternalToolPort, prompt: string): ExternalToolPort & { chosen(): string | undefined } {
+export function withJobTools(port: ExternalToolPort, prompt: string, kept?: Set<string>): ExternalToolPort & { chosen(): string | undefined } {
   let note: string | undefined;
   return {
     chosen: () => note,
     definitions: async () => {
       const all = await port.definitions();
-      const picked = selectJobTools(all, prompt);
+      const picked = selectJobTools(all, prompt, kept);
+      // Remembered for the next job in this project: the list only grows, and a growth is the one change it makes.
+      if (kept) for (const tool of picked) { const server = serverOfTool(toolNameOf(tool)); if (server && !ALWAYS.test(toolNameOf(tool))) kept.add(server); }
       note = describeChoice(all, picked, prompt);
       return [...picked, findToolsDefinition, callToolDefinition];
     },

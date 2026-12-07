@@ -1111,7 +1111,7 @@ export class DesktopDirectProviderRuntime {
     // A gateway model gets every tool from the first step: a list that grows when the model searches changes the start
     // of its prompt, and its server then reads the whole prompt again.
     // It is also kept to what this job can use: the terminal, KAI's own tools and the servers the job is about.
-    if (neverDefer) return all && request ? withJobTools(all, request.prompt) : all;
+    if (neverDefer) return all && request ? withJobTools(all, request.prompt, this.jobServers.stable(jobToolsKey(projectRoot, request), () => new Set<string>())) : all;
     // Large sets, and every set for a local model, go behind tool_search. This has to wrap last: loading a tool adds to
     // the list handed out here, and a wrapper around it would hand the run a copy that never grows.
     return deferExternalTools(all, {
@@ -1130,6 +1130,8 @@ export class DesktopDirectProviderRuntime {
    * file list in a schema) changed the start of the prompt each time, and the gateway then read it all again.
    */
   private readonly jobTools = new JobCache<{ external: readonly unknown[]; builtin: readonly unknown[] }>();
+  /** The outside-tool servers earlier jobs in a project were given, so a new job opens with the same list. */
+  private readonly jobServers = new JobCache<Set<string>>();
 
   /**
    * Outside tools earlier runs in a project loaded or had preloaded for their task. A task is often a new conversation,
@@ -1913,6 +1915,10 @@ export class DesktopDirectProviderRuntime {
     let aborted = false;
     let toolRounds = 0;
     let previousToolStepFailed = false;
+    // On the person's own gateway every new picture makes its server read the whole prompt again, so pictures from tools
+    // are added together and no more often than every few steps, and once added they stay exactly as sent.
+    const heldPictures: Array<Record<string, unknown>> = [];
+    let stepsSincePictures = PICTURE_SPACING;
     // DeepSeek's cap on tool rounds per request is far lower than the generic limit, so its runs work in blocks:
     // after each block the history is compacted and the run carries on in a fresh request.
     const deepSeek = isDeepSeekCapability(capability);
@@ -2259,14 +2265,20 @@ export class DesktopDirectProviderRuntime {
         // Chat APIs generally require text-only tool messages; deliver images in a user message
         // after all tool replies so parallel tool-call/result ordering stays valid.
         const visualParts: Array<Record<string, unknown>> = [];
+        stepsSincePictures += 1;
         for (const result of toolResults as ChatMessage[]) {
           if (Array.isArray(result.content)) {
-            visualParts.push({ type: 'text', text: `Images from tool call ${result.tool_call_id}:` }, ...result.content.filter((part) => part.type === 'image_url'));
+            const pictures: Array<Record<string, unknown>> = [{ type: 'text', text: `Images from tool call ${result.tool_call_id}:` }, ...result.content.filter((part) => part.type === 'image_url')];
             result.content = result.content.filter((part) => part.type === 'text').map((part) => part.text).join('\n');
+            if (ownGateway && stepsSincePictures < PICTURE_SPACING) {
+              heldPictures.push(...pictures);
+              result.content = `${result.content}\n${HELD_PICTURE_NOTE}`;
+            } else visualParts.push(...pictures);
           }
           messages.push(result);
         }
-        if (visualParts.length) messages.push({ role: 'user', content: visualParts });
+        if (ownGateway && heldPictures.length > 0 && stepsSincePictures >= PICTURE_SPACING) visualParts.unshift(...heldPictures.splice(0));
+        if (visualParts.length) { messages.push({ role: 'user', content: visualParts }); stepsSincePictures = 0; }
         previousToolStepFailed = (toolResults as ChatMessage[]).some((result) => typeof result.content === 'string' && toolResultFailed(result.content));
         segmentRounds += 1;
         const leadNeedsAnswer = isLeadRun(request) && (toolRuntime.guard.wrapUpRequested || toolRounds >= totalToolRoundLimit || segmentRounds >= segmentLimit || (!memory && shouldCompactRun(messages, segmentStart, compactAt, lastContextTokens, fixedTokens())));
@@ -5062,6 +5074,10 @@ function eventId(): string {
 function nowIso(): string {
   return new Date().toISOString();
 }
+
+/** Steps between the pictures a gateway job is given; more often and its server reads the whole prompt again for each one. */
+const PICTURE_SPACING = 3;
+const HELD_PICTURE_NOTE = '(A picture was taken. Pictures are added to this conversation together, at most every few steps, so it arrives with the next group. If you need the page now, read its text with a snapshot or file tool.)';
 
 /** What makes two runs the same job as far as the tools they are offered go. */
 function jobToolsKey(projectRoot: string, request: AgentRunRequest): string {

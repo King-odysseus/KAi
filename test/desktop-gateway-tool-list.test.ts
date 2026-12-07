@@ -121,6 +121,41 @@ describe('the tool list a gateway job is sent', () => {
     console.log(`DESIGN ${offered.length} tools ~${Math.round(lists[0]!.length / 4)} tokens (open-pencil ${pencil.length})`);
   });
 
+  it('starts the next job in a project with the list the last one ended with', async () => {
+    const model = await gateway(0);
+    const folder = await mkdtemp(path.join(tmpdir(), 'kai-gw-next-'));
+    folders.push(folder);
+    const runtime = runtimeFor(model.baseUrl);
+    await runtime.run(request('Mock up the settings screen in open-pencil'), folder);
+    await runtime.run({ ...request('Fix the failing login test'), conversationId: 'conv-gw-2' }, folder);
+    expect(model.bodies).toHaveLength(2);
+    expect(JSON.stringify(model.bodies[1]!.tools)).toBe(JSON.stringify(model.bodies[0]!.tools));
+    // A server only ever joins the list; the next coding job after a design job keeps the design core set.
+    expect(model.bodies[1]!.tools!.some((tool) => tool.function.name.startsWith('mcp_open-pencil_'))).toBe(true);
+  });
+
+  it('adds pictures from tools together, no more often than every few steps, and never changes an earlier message', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0]).toString('base64');
+    const shoot: ExternalToolPort = { ...outside, execute: async () => ({ ok: true, output: { content: [{ type: 'image', data: png }] } }) };
+    const model = await gateway(Array.from({ length: 6 }, () => ({ name: 'mcp_kai-window_tool_0', args: {} })));
+    const folder = await mkdtemp(path.join(tmpdir(), 'kai-gw-pictures-'));
+    folders.push(folder);
+    const defaults = createDefaultSettings();
+    const settings = { ...defaults, gatewayOwnHardware: true, directApi: { ...defaults.directApi, enabled: true, provider: 'openai-compatible' as const, model: 'coding', baseUrl: model.baseUrl } };
+    const runtime = new DesktopDirectProviderRuntime({ load: async () => structuredClone(settings) }, { isAvailable: () => true, has: async () => true, get: async () => 'key' }, shoot);
+    runtime.setHistoryAccess({ turns: async () => [] });
+    await runtime.run(request('Take a screenshot of the app window and describe it'), folder);
+    const pictureMessages = (messages: unknown[]) => messages.filter((message) => JSON.stringify(message).includes('image_url')).length;
+    const last = model.bodies.at(-1)!;
+    // Six screenshots were taken; they arrive as two groups, not six single additions.
+    expect(pictureMessages(last.messages)).toBe(2);
+    // Every earlier request is exactly the start of the next.
+    for (let index = 1; index < model.bodies.length; index += 1) {
+      const before = model.bodies[index - 1]!.messages.map((message) => JSON.stringify(message));
+      expect(model.bodies[index]!.messages.slice(0, before.length).map((message) => JSON.stringify(message))).toEqual(before);
+    }
+  });
+
   it('adds a server only when the job is about what it does', () => {
     const tools = names.map((name) => ({ name }));
     const pick = (prompt: string) => new Set(selectJobTools(tools, prompt).map((tool) => tool.name.split('_')[1]));
