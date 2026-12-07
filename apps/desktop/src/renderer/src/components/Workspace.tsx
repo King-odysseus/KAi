@@ -2594,8 +2594,6 @@ export function WorkspaceView({
               )}
             </>}
           />
-          {runOnItsOwn && selectedAutonomy !== 'plan' && <p className="px-1 pt-1 text-[11px] text-[var(--text-dim)]">Runs without asking you. Publishing, deploying and destructive commands are refused.{!apiRun && selectedAgent !== 'claude' && selectedAgent !== 'codex' ? ' This command-line agent cannot be limited safely, so it keeps asking.' : ''}{!apiRun && selectedAgent === 'claude' && autoTaskFiles.trim() ? ' This file-scoped CLI task keeps asking because its file list cannot be enforced safely.' : ''}</p>}
-          {!leadBuilderEnabled && <p role="status" className="text-xs text-[var(--text-dim)]">Lead &amp; Builder is off · Regular chats with your selected model are still available.</p>}
           <ArchitectStatusLine status={architectStatus} />
           {advancedComposerOpen && <div className="mt-2.5 flex flex-col gap-4 border-t border-[color:var(--border)] pt-3" aria-label="More run options">
             <OptionSection title="Task type and recipe">
@@ -2650,6 +2648,9 @@ export function WorkspaceView({
           {limitPolicy && <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2" title={limitPolicy}>{limitPolicy}<UiButton type="button" className="composer-text-button" onClick={onOpenUsage}>Usage</UiButton></span>}
         </div>
         {composerStatusOpen && <div className="composer-status-details">
+          {/* Standing notes live here, behind the status line, so they do not grow the box while a run is going. */}
+          {runOnItsOwn && selectedAutonomy !== 'plan' && <p className="text-[11px] text-[var(--text-dim)]">Runs without asking you. Publishing, deploying and destructive commands are refused.{!apiRun && selectedAgent !== 'claude' && selectedAgent !== 'codex' ? ' This command-line agent cannot be limited safely, so it keeps asking.' : ''}{!apiRun && selectedAgent === 'claude' && autoTaskFiles.trim() ? ' This file-scoped CLI task keeps asking because its file list cannot be enforced safely.' : ''}</p>}
+          {!leadBuilderEnabled && <p role="status" className="text-xs text-[var(--text-dim)]">Lead &amp; Builder is off · Regular chats with your selected model are still available.</p>}
           {responseCostEstimate && <p className="composer-cost-estimate" title={`Rough estimate for one model response on ${estimateModel}. Full agent runs can make multiple responses; context, caching, provider pricing, tools, and actual output change the bill.`}>Roughly ${responseCostEstimate.low < 0.01 ? responseCostEstimate.low.toFixed(4) : responseCostEstimate.low.toFixed(2)}–${responseCostEstimate.high < 0.01 ? responseCostEstimate.high.toFixed(4) : responseCostEstimate.high.toFixed(2)} per response <span>· full task may cost more</span></p>}
           {profile.explainAccess && <p className="access-hint" role="note"><ShieldCheck size={12} /><span><strong>{ACCESS_LEVELS.find((level) => level.value === selectedAutonomy)?.label}:</strong> {ACCESS_LEVELS.find((level) => level.value === selectedAutonomy)?.description}</span></p>}
           <div className="composer-footer"><span>{running ? `Enter to queue${apiRun ? ' · Alt/Ctrl+Enter to steer' : ''}` : 'Enter to send · Shift+Enter for a new line'} · Shift+Tab to change access</span></div>

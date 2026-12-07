@@ -359,7 +359,7 @@ export function ArchitectStatusLine({ status }: { status: ArchitectStatus | null
       {status.fallbackUsed && <span title="The Architect was not available, so its stand-in worked instead">· stand-in working</span>}
       {status.architectCostUsd + status.implementerCostUsd > 0 && (
         <span title={`Architect $${status.architectCostUsd.toFixed(4)} · Implementer $${status.implementerCostUsd.toFixed(4)}`}>
-          · ${(status.architectCostUsd + status.implementerCostUsd).toFixed(2)} (Architect ${status.architectCostUsd.toFixed(2)}, Implementer ${status.implementerCostUsd.toFixed(2)})
+          · ${(status.architectCostUsd + status.implementerCostUsd).toFixed(2)}
         </span>
       )}
       {waiting && (
@@ -376,16 +376,17 @@ export function ArchitectStatusLine({ status }: { status: ArchitectStatus | null
       )}
       {!active && <UiButton type="button" className="secondary-button" aria-label="Dismiss" onClick={() => setDismissed(status.updatedAt)}><X size={11} /></UiButton>}
     </div>
-    {(guidance || answer) && (
-      <div className="grid gap-0.5 pt-1 text-xs text-[var(--text-muted)]">
-        {guidance && <span><strong>Architect:</strong> {guidance}</span>}
-        {answer && <span><strong>Implementer:</strong> {answer}</span>}
-      </div>
-    )}
+    {/* What each side said and the full log sit behind one closed line, so a running split run adds one row to the composer, not a block. */}
     {status.log.length > 0 && (
       <details className="pt-1 text-xs text-[var(--text-muted)]">
-        <summary className="cursor-pointer">Full log ({status.log.length})</summary>
-        <ol className="m-0 grid list-none gap-0.5 p-0 pt-1">
+        <summary className="cursor-pointer">Log ({status.log.length}){guidance || answer ? ' · what each side said' : ''}</summary>
+        {(guidance || answer) && (
+          <div className="grid gap-0.5 pt-1">
+            {guidance && <span><strong>Architect:</strong> {guidance}</span>}
+            {answer && <span><strong>Implementer:</strong> {answer}</span>}
+          </div>
+        )}
+        <ol className="m-0 grid max-h-48 list-none gap-0.5 overflow-auto p-0 pt-1">
           {status.log.map((entry, index) => (
             <li key={`${entry.at}-${index}`}><strong>{entry.role === 'architect' ? 'Architect' : entry.role === 'implementer' ? 'Implementer' : 'KAI'}:</strong> {entry.text}</li>
           ))}

@@ -1009,3 +1009,10 @@ html[data-theme]:root button.kai-stop { background: color-mix(in srgb, var(--red
 .message.kai-note { color: var(--text-muted); font-size: 12px; }
 .message.kai-note summary { cursor: pointer; }
 .message.kai-note pre { max-height: 320px; margin: 8px 0 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+
+/* Everything stacked in the composer area (the plan, attached pictures, queued messages, notes, the status line) keeps
+   to the message box's own width and centre, so the pieces line up instead of the box sitting narrow among full-width rows. */
+div.composer > :not(input):not(.kai-composer) { width: 100%; max-width: var(--composer-max); margin-inline: auto; box-sizing: border-box; }
+div.composer > .plan-strip { text-align: left; }
+div.composer > .plan-strip .plan-strip-head { justify-content: flex-start; text-align: left; }
+.bwm div.composer > :not(input):not(.kai-composer) { max-width: var(--composer-max); }
