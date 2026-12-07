@@ -75,6 +75,8 @@ function segmentRisks(tokens: string[], depth: number): Risk[] {
   if (isDeployCommand(executable, lower)) return [forbidden('deployment commands can publish unreviewed build output')];
   if (isBrainSync(executable, args)) return [forbidden('KAI brain sync commands can commit or publish shared memory')];
   if (isDatabaseWipe(executable, args)) return [destructive('database wiping or reset command')];
+  // Clearing a framework's own cache or output folder, such as `.next` before a dev server, is routine and regenerates.
+  if (['rm', 'remove-item', 'ri', 'del', 'rmdir', 'rd', 'erase', 'rimraf'].includes(executable) && onlyRegenerableFolders(args)) return [];
   if (executable === 'rm' && has(/^(?:-[a-z]*[rf][a-z]*|--recursive|--force)$/i)) return [destructive('recursive or forced file deletion')];
   if (['remove-item', 'ri', 'rm', 'del', 'rmdir', 'rd', 'erase'].includes(executable) && has(/^(?:-(?:r|rec|recu|recur|recurs|recurse|fo|for|forc|force)|\/s)$/i)) {
     return [destructive('recursive or forced file deletion')];
@@ -86,6 +88,21 @@ function segmentRisks(tokens: string[], depth: number): Risk[] {
   }
   if (['ssh', 'scp', 'sftp', 'rsync'].includes(executable)) return [destructive('reaching another computer')];
   return [];
+}
+
+/** Folders a tool rebuilds by itself, so deleting one only costs a slower next start. */
+const REGENERABLE = /^(?:\.\/)?(?:[\w-]+\/){0,2}(?:\.next|\.nuxt|\.turbo|\.cache|\.parcel-cache|\.svelte-kit|\.vite|\.angular|dist|coverage|__pycache__|\.pytest_cache|node_modules\/\.(?:cache|vite))\/?$/;
+const DELETE_FLAG = /^(?:-[a-z]+|--(?:recursive|force)|\/[sq])$/i;
+
+/** True when every thing a delete command names is a project-relative cache or output folder, with no wildcard or escape. */
+function onlyRegenerableFolders(args: string[]): boolean {
+  const targets: string[] = [];
+  for (const arg of args) {
+    if (DELETE_FLAG.test(arg) && !/^-(?:path|literalpath)$/i.test(arg)) continue;
+    if (/^-(?:path|literalpath)$/i.test(arg)) continue;
+    targets.push(arg.replace(/\\/g, '/'));
+  }
+  return targets.length > 0 && targets.every((target) => REGENERABLE.test(target) && !target.includes('..'));
 }
 
 function gitRisks(args: string[]): Risk[] {

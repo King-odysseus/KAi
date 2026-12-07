@@ -33,6 +33,14 @@ describe('desktop build command safety', () => {
     expect(buildCommandRisk(command)?.kind).toBe('destructive');
   });
 
+  it.each(['rm -rf .next', 'rm -rf ./.next && npm run dev', 'rm -rf apps/web/.next', 'Remove-Item -Recurse -Force .next', 'rm -rf node_modules/.cache', 'rimraf dist'])('lets a build clear a cache or output folder: %s', (command) => {
+    expect(buildCommandRisk(command)).toBeNull();
+  });
+
+  it.each(['rm -rf .next src', 'rm -rf .next/../src', 'rm -rf /.next', 'rm -rf ~/.cache', 'rm -rf *', 'rm -rf .git', 'rm -rf node_modules', 'rm -rf .next*'])('still refuses a delete that goes past one: %s', (command) => {
+    expect(buildCommandRisk(command)?.kind).toBe('destructive');
+  });
+
   it.each(['git status --short', 'git diff --check', 'git log -5', 'git show HEAD', 'git branch --list', 'git rev-parse HEAD', 'git ls-files', 'git blame file.ts', 'npm test', 'npm run build', 'tsc --noEmit', 'echo "git push"', 'grep "rm -rf" file.txt', 'git stash list', 'git remote -v', 'git config --get user.name', 'git tag', 'git branch -a', 'rm notes.tmp', 'npm run format', 'node scripts\\build.js', 'gh pr view 3', 'gh api repos/x/y'])('allows %s', (command) => {
     expect(buildCommandRisk(command)).toBeNull();
   });
