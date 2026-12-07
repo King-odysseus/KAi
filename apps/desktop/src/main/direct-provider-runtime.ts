@@ -49,6 +49,9 @@ import {
 } from './image-attachments';
 import { probeLocalServer, type LocalServerProbe } from './local-provider';
 import { checkRequestPrefix, createRequestWatch } from './request-watch';
+import { GatewayClient } from './gateway-tools';
+import { requestGatewaySync } from './gateway-index';
+import { gatewayProjectName } from './gateway-request';
 import { handoffDue, handoffMessage, HANDOFF_REQUEST, readStreamedText } from './job-handoff';
 import { describedImageNote, describedToolPictureNote, isVisionModel, VISION_MAX_TOKENS, VISION_MODEL, visionConnection, visionMessages, visionQuestion } from './vision-route';
 import { generatedImageFromOutputItem, supportsImageGenerationTool } from './generated-images';
@@ -133,6 +136,8 @@ const SUBAGENT_WRITER_TOOLS: ReadonlySet<string> = new Set([
   'review_task_changes',
   'web_search',
   'web_fetch',
+  'fetch_url',
+  'project_search',
   'replace_in_file',
   'create_file',
   'multi_edit',
@@ -218,6 +223,8 @@ const SUBAGENT_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'review_task_changes',
   'web_search',
   'web_fetch',
+  'fetch_url',
+  'project_search',
 ]);
 /** Provider iterations allowed beyond the tool rounds, for nudges and truncated continuations. */
 const PROVIDER_ROUND_HEADROOM = 40;
@@ -1882,6 +1889,19 @@ export class DesktopDirectProviderRuntime {
     } catch {
       // A broken optional tool provider must not prevent built-in project tools from running.
     }
+    // On the person's own gateway, web search, page reading and project search are the gateway's own tools, run with the
+    // run's key. They are in the list from the first request, in one place, so the list never changes between jobs.
+    let gatewaySync = { root: projectRoot, project: '', baseUrl: capability.baseUrl, apiKey };
+    if (ownGateway) {
+      const loadedNow = await this.settings.load().catch(() => undefined);
+      const web = loadedNow?.webSearch;
+      // The same name every chat request already carries as gateway_project, so the search looks in the project the job is in.
+      const project = await gatewayProjectName(projectRoot, loadedNow?.gatewayProjectNames).catch(() => 'project');
+      gatewaySync = { ...gatewaySync, project };
+      toolRuntime.gateway = new GatewayClient({ baseUrl: capability.baseUrl, apiKey, project, webSearchOn: web?.enabled ?? true, webFetchOn: web?.fetchEnabled ?? true });
+      // The workspace is uploaded in the background, never waited on; only what changed since the last pass is sent.
+      requestGatewaySync(gatewaySync);
+    }
     let builtinTools: readonly unknown[] = availableBuiltinTools(toolRuntime, request, !ownGateway);
     if (ownGateway) {
       // The list a job opened with is kept. A server that is late to connect or that drops out for a minute used to
@@ -2312,6 +2332,8 @@ ${describedToolPictureNote(told)}`;
         if (visualParts.length) { messages.push({ role: 'user', content: visualParts }); stepsSincePictures = 0; }
         previousToolStepFailed = (toolResults as ChatMessage[]).some((result) => typeof result.content === 'string' && toolResultFailed(result.content));
         segmentRounds += 1;
+        // What this step changed goes up to the gateway's copy of the project, in the background.
+        if (ownGateway && toolCalls.some((call) => MUTATING_PROJECT_TOOLS.has(call.name) || call.name === 'run_command')) requestGatewaySync(gatewaySync);
         const leadNeedsAnswer = isLeadRun(request) && (toolRuntime.guard.wrapUpRequested || toolRounds >= totalToolRoundLimit || segmentRounds >= segmentLimit || (!memory && shouldCompactRun(messages, segmentStart, compactAt, lastContextTokens, fixedTokens())));
         if (!forceFinalAnswer && leadNeedsAnswer) {
           // Keep the actual evidence for the answer. A 200-character tool summary caused Lead to reread it all.

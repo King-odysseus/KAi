@@ -1,3 +1,4 @@
+import { configureGatewayIndex } from './gateway-index';
 import { spawn } from 'node:child_process';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -458,6 +459,7 @@ async function startApplication(): Promise<void> {
   });
   configureRequestWatch({ observe: (note) => logger.info('internal', note) });
   configureSentTurns(path.join(paths.root, 'sent-turns'));
+  configureGatewayIndex({ dir: path.join(paths.root, 'gateway-index'), observe: (text) => logger.info('internal', text) });
   const buildIdentifier = await identifyBuild(app.getVersion());
   const settings = new SettingsService(paths.settings, fileSystem);
   configureGatewayRequests(() => settings.load());

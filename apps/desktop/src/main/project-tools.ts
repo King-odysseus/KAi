@@ -13,6 +13,7 @@ import { isParallelCopy } from './parallel-session';
 import { BACKGROUND_REFUSAL, launchesBackgroundProcess } from './process-cleanup';
 import { findGitBash } from './terminal';
 import { runTypeDiagnostics } from './type-diagnostics';
+import { GATEWAY_TOOLS, GATEWAY_TOOL_DEFINITIONS, type GatewayClient } from './gateway-tools';
 import { WEB_TOOLS, WebToolRuntime, webFetchToolInputSchema, webSearchToolInputSchema, webToolDefinitionsFor } from './web-tools';
 import { outlineFile } from './repo-map';
 import { closestRegion, matchLines, parseNotice } from './edit-feedback';
@@ -659,6 +660,8 @@ export class DesktopProjectToolRuntime {
   conversationId: string | undefined;
   /** Set for a model with very little room, which is then offered fewer tools. */
   smallWindow = false;
+  /** Set on a run on the person's own gateway: the gateway runs web search, page reading and project search, in place of the web tools below. */
+  gateway: GatewayClient | undefined;
   private readonly largeWriteCounts = new Map<string, number>();
   private readonly failedEdits = new Map<string, { hash: string; oldText: string }>();
   private readonly editPreviews = new Map<string, { path: string; hash: string; content: string; eol: 'lf' | 'crlf'; bom: boolean; diff: string }>();
@@ -692,7 +695,8 @@ export class DesktopProjectToolRuntime {
 
   /** The built-in tools this run may offer: the fixed project tools plus the web tools that are configured. */
   toolDefinitions(): readonly unknown[] {
-    const all = [...projectToolDefinitions, ...webToolDefinitionsFor(this.web?.availability() ?? { search: false, fetch: false })];
+    // On the gateway the three tools are always in the list, in one place with one wording, so the list never changes with Settings.
+    const all = [...projectToolDefinitions, ...(this.gateway ? GATEWAY_TOOL_DEFINITIONS : webToolDefinitionsFor(this.web?.availability() ?? { search: false, fetch: false }))];
     const offered = this.toolFilter ? all.filter((definition) => this.toolFilter!.has((definition as { name: string }).name)) : all;
     // A model that is not told the shell writes Windows commands into Git Bash, and reads their failures as its own.
     const shell = shellNote();
@@ -734,6 +738,14 @@ export class DesktopProjectToolRuntime {
     if (name === 'ask_user' || name === 'explore' || name === 'task') return { decision: 'allow' };
     // Web tools only read public pages; they never touch a project file. They are allowed in every mode unless the
     // user switched them off, and Custom access can still require a decision when the network permission is off.
+    if (this.gateway && GATEWAY_TOOLS.has(name)) {
+      if (name === 'project_search') return { decision: 'allow' };
+      // A web call leaves the machine, so Custom access that has not allowed the network is asked first.
+      if (autonomy === 'custom' && !this.customPermissions.network) {
+        return { decision: 'ask', title: name === 'web_search' ? 'Search the web?' : 'Read a web page?', detail: 'This reads a public web address through your gateway. It does not change project files.', risk: 'low' };
+      }
+      return { decision: 'allow' };
+    }
     if (WEB_TOOLS.has(name)) {
       const available = this.web?.availability();
       if (!available || (name === 'web_search' ? !available.search : !available.fetch)) {
@@ -861,6 +873,20 @@ export class DesktopProjectToolRuntime {
       if (name === 'list_project_checks') return { ok: true, output: await this.listProjectChecks() };
       if (name === 'find_related_tests') return { ok: true, output: await this.findRelatedTests(relatedTestsInputSchema.parse(rawInput)) };
       if (name === 'review_task_changes') return { ok: true, output: await this.reviewTaskChanges() };
+      if (this.gateway && GATEWAY_TOOLS.has(name)) {
+        // The gateway's answer, or its refusal, goes to the model as the result text: a failed web call does not fail the step.
+        const asked = (rawInput ?? {}) as { query?: unknown; url?: unknown };
+        const gateway = this.gateway;
+        if (name === 'fetch_url') {
+          const url = typeof asked.url === 'string' ? asked.url.trim() : '';
+          return { ok: true, output: url ? { result: await gateway.fetchUrl(url, signal), trust: 'untrusted' } : 'fetch_url needs "url".' };
+        }
+        const query = typeof asked.query === 'string' ? asked.query.trim() : '';
+        if (!query) return { ok: true, output: `${name} needs "query".` };
+        return name === 'web_search'
+          ? { ok: true, output: { result: await gateway.webSearch(query, signal), trust: 'untrusted' } }
+          : { ok: true, output: await gateway.projectSearch(query, signal) };
+      }
       if (name === 'web_search') {
         const input = webSearchToolInputSchema.parse(rawInput);
         const web = this.web;
