@@ -623,6 +623,9 @@ async function foldPlanNote(projectRoot: string, conversationId: string): Promis
   return planNote + stepNote;
 }
 
+/** About how many tokens a request holds after a working-memory fold. */
+const FOLD_TARGET_TOKENS = 20_000;
+
 function continuationMessage(summary: string, request: AgentRunRequest): string {
   if (isLeadRun(request)) return `${summary}\nContinue the read-only Lead discussion. Finish the explanation or Builder handoff; do not execute implementation steps or claim they passed.`;
   return `${summary}\n\nContinue the task from where you left off. Do not repeat steps that already succeeded. Run any remaining commands and edits yourself with your tools instead of listing them for the user, and give the final answer only when the task is done.`;
@@ -1965,6 +1968,11 @@ export class DesktopDirectProviderRuntime {
     const handoffAt = ownGateway ? loadedSettings?.usageBudget?.gatewayHandoffTokens ?? 100_000 : 0;
     let handoffs = 0;
     let lastHandoffRound: number | undefined;
+    // One mechanism shortens a long gateway job: the handoff. A window smaller than the setting hands off sooner, before
+    // it would overflow. The working-memory fold below stays only as the fallback if the note cannot be written.
+    const handoffLimit = (): number => (handoffAt > 0 && ownWindow ? Math.min(handoffAt, ownFoldThreshold(ownWindow, fixedTokens())) : handoffAt);
+    // What a request would hold now, as the model counts it: the held messages and the tool list.
+    const heldTokens = (): number => estimateChatTokens(messages) + toolTokens;
     /** What the model's own hardware served from its prompt cache, when it says. */
     let cachedInputTokens: number | undefined;
 
@@ -2325,7 +2333,7 @@ ${describedToolPictureNote(told)}`;
             forceFinalAnswer = true;
             messages.push({ role: 'user', content: WRAP_UP_MESSAGE });
           }
-        } else if (!forceFinalAnswer && toolRounds < totalToolRoundLimit && handoffDue({ limit: handoffAt, promptTokens: lastContextTokens, round: toolRounds, lastHandoffRound })) {
+        } else if (!forceFinalAnswer && toolRounds < totalToolRoundLimit && handoffDue({ limit: handoffLimit(), promptTokens: lastContextTokens, round: toolRounds, lastHandoffRound })) {
           // The prompt passed the size where this model writes slowly. Never in the middle of a tool call: the step's results are in.
           const promptTokens = lastContextTokens;
           const note = await this.writeHandoffNote(request, capability as DirectApiCapability & ModelRoute, apiKey, messages, externalToolDefinitions, builtinTools, controller.signal, emit);
@@ -2340,7 +2348,9 @@ ${describedToolPictureNote(told)}`;
             segmentStart = messages.length;
             segmentRounds = 0;
             lastContextTokens = 0;
-            emit(noticeEvent(request, `Handed off this job: its prompt had reached ${promptTokens.toLocaleString('en-US')} tokens, where this model writes slowly. It wrote a note and the work carries on as a fresh job with the same instructions and tools, starting from that note (handoff ${handoffs}).`));
+            const afterTokens = heldTokens();
+            requestWatch.cause = `job handoff ${handoffs}: the prompt went from ${promptTokens.toLocaleString('en-US')} to about ${afterTokens.toLocaleString('en-US')} tokens`;
+            emit(noticeEvent(request, `Handed off this job (handoff ${handoffs}): its prompt went from ${promptTokens.toLocaleString('en-US')} to about ${afterTokens.toLocaleString('en-US')} tokens. It wrote a note and the work carries on as a fresh job with the same instructions and tools, starting from that note.`));
           } else {
             emit(noticeEvent(request, `This job's prompt reached ${promptTokens.toLocaleString('en-US')} tokens but the handoff note could not be written, so it carries on as it was.`));
           }
@@ -2349,8 +2359,10 @@ ${describedToolPictureNote(told)}`;
           : shouldCompactRun(messages, segmentStart, compactAt, lastContextTokens, fixedTokens()))) {
           // The history reached the size chosen for auto-compact: the same fold as above, triggered by size.
           const planNote = await foldPlanNote(projectRoot, request.conversationId);
+          const beforeFold = lastContextTokens || heldTokens();
           if (memory && ownWindow) {
-            const fileBudget = Math.floor(ownFoldThreshold(ownWindow, fixedTokens()) * 4 * CARRIED_FILES_SHARE);
+            // Carry little: the fold aims at about FOLD_TARGET_TOKENS held afterwards, so the next one is far off.
+            const fileBudget = Math.max(16_000, Math.min(Math.floor(ownFoldThreshold(ownWindow, fixedTokens()) * 4 * CARRIED_FILES_SHARE), Math.floor((FOLD_TARGET_TOKENS - fixedTokens()) * 4 * CARRIED_FILES_SHARE)));
             const said = [...messages.slice(segmentStart)].reverse().find((message) => message.role === 'assistant' && typeof message.content === 'string' && message.content.trim());
             const summary = await memory.fold(toolRuntime.rootPath, fileBudget, typeof said?.content === 'string' ? said.content : '');
             // The memory holds the whole run so far, so it replaces every earlier fold as well.
@@ -2359,13 +2371,13 @@ ${describedToolPictureNote(told)}`;
             messages.push({ role: 'user', content: continuationMessage(`${summary}${planNote}`, request) });
             // What the fold did not carry may be read again without counting as repeating itself.
             if (isLeadRun(request)) leadToolProgress(toolRuntime).forget();
-            emit(noticeEvent(request, 'Compacted this run: it was close to the model\'s window, so the earlier steps became a working memory with the files in use, and it carried on.'));
+            emit(noticeEvent(request, `Compacted this run (${beforeFold.toLocaleString('en-US')} to about ${heldTokens().toLocaleString('en-US')} tokens): it was close to the model\'s window, so the earlier steps became a working memory with the files in use, and it carried on.`));
           } else {
             requestWatch.cause = 'the size fold: the steps so far became a summary';
             const summary = compactChatToolHistory(messages.slice(segmentStart)) + planNote;
             messages.length = segmentStart;
             messages.push({ role: 'user', content: continuationMessage(summary, request) });
-            emit(noticeEvent(request, `Compacted this run: its conversation reached the ${compactAt.toLocaleString()} tokens you set, so its earlier steps became a summary and it carried on.`));
+            emit(noticeEvent(request, `Compacted this run (${beforeFold.toLocaleString('en-US')} to about ${heldTokens().toLocaleString('en-US')} tokens): its conversation reached the ${compactAt.toLocaleString()} tokens you set, so its earlier steps became a summary and it carried on.`));
           }
           segmentStart = messages.length;
           segmentRounds = 0;
