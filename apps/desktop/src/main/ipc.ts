@@ -161,6 +161,7 @@ import { inGatewayProject } from './gateway-request';
 import { sendGatewayFeedback } from './gateway-feedback';
 import { resolveGatewayAddress, type GatewayAddress } from './gateway-address';
 import { rememberSentTurn, sentTurnText } from './sent-turn-text';
+import { BUILD_COMMAND_LIMITS } from './build-safety';
 import { ModelListCache } from './model-list-cache';
 import { JobContextCache } from './job-context-cache';
 import { testSearchSource } from './web-search';
@@ -2786,11 +2787,15 @@ export async function runConversationAgent(
     : freshProjectContext;
   // A direct API run holds the brain tools, so it is told what they are for: the Architect keeps decisions there and a
   // local model, which compacts early, reads them back instead of depending on a summary.
-  const contextText = executionMode === 'api' && context.directApi.hasBrainAccess?.()
+  const contextWithBrain = executionMode === 'api' && context.directApi.hasBrainAccess?.()
     ? `${builtProjectContext.text}
 
 ${BRAIN_TOOLS_GUIDANCE}`
     : builtProjectContext.text;
+  // A build run on a model of its own is told once which commands it will be refused, so it does not find out one step at a time.
+  const contextText = executionMode === 'api' && ownModelRun && buildTaskRun ? `${contextWithBrain}
+
+${BUILD_COMMAND_LIMITS}` : contextWithBrain;
   let snapshotProjectContext = builtProjectContext;
   const snapshotSupplementalSources = [
     ...selectedSkills.map((skill) => `Skill: ${skill.name}`),

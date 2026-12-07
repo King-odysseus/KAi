@@ -392,3 +392,16 @@ function sanitizeBranchName(value: string): string { return value.toLowerCase().
 function forbidden(reason: string): Risk { return { kind: 'forbidden', reason: `${reason}. Build runs cannot perform this action.` }; }
 function destructive(reason: string): Risk { return { kind: 'destructive', reason: `${reason}. This action can destroy data.` }; }
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+
+/**
+ * What a build run's commands may not do, said once in the instructions the job keeps. The tools stay offered (every
+ * build needs run_command); a model that was not told used a whole step finding each of these out by being refused.
+ */
+export const BUILD_COMMAND_LIMITS = [
+  '## Commands a build run does not run',
+  'run_command and the terminal run ordinary project commands (install, build, test, lint, git add, git status, git diff, git log). These are refused, so do not try them:',
+  '- git commit, push, pull, merge, rebase, cherry-pick, revert, reset, clean, restore, stash, rm, checkout of another branch, changing config, tags, remotes or branches, and gh commands that change anything: the person reviews the changes and publishes them.',
+  '- publish, release and deploy commands (npm publish, vercel, and the like).',
+  '- deleting with rm -r, rm -f, rimraf or find -delete (a regenerable folder such as .next or dist is allowed; delete one file with the delete_file tool); ending programs (kill -9, taskkill, pkill, killall, shutdown); disk, database-wipe and ssh/scp commands.',
+  'Work another way, or say what is needed. A refused command wastes a whole step.',
+].join('\n');

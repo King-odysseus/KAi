@@ -49,6 +49,7 @@ import {
 } from './image-attachments';
 import { probeLocalServer, type LocalServerProbe } from './local-provider';
 import { checkRequestPrefix, createRequestWatch } from './request-watch';
+import { handoffDue, handoffMessage, HANDOFF_REQUEST, readStreamedText } from './job-handoff';
 import { describedImageNote, describedToolPictureNote, isVisionModel, VISION_MAX_TOKENS, VISION_MODEL, visionConnection, visionMessages, visionQuestion } from './vision-route';
 import { generatedImageFromOutputItem, supportsImageGenerationTool } from './generated-images';
 import {
@@ -1957,9 +1958,13 @@ export class DesktopDirectProviderRuntime {
       totalToolRoundLimit = leadToolRoundLimit(request, askedRoundLimit, LEAD_OWN_TOOL_ROUND_LIMIT);
       providerRoundLimit = totalToolRoundLimit + PROVIDER_ROUND_HEADROOM;
     }
-    const baseLength = messages.length;
+    let baseLength = messages.length;
     // Every request on the person's own hardware is compared with the one before it, so a changed early message is named.
     const requestWatch = createRequestWatch();
+    // A long job on the person's own gateway is handed off: see job-handoff.ts.
+    const handoffAt = ownGateway ? loadedSettings?.usageBudget?.gatewayHandoffTokens ?? 100_000 : 0;
+    let handoffs = 0;
+    let lastHandoffRound: number | undefined;
     /** What the model's own hardware served from its prompt cache, when it says. */
     let cachedInputTokens: number | undefined;
 
@@ -2319,6 +2324,25 @@ ${describedToolPictureNote(told)}`;
           } else {
             forceFinalAnswer = true;
             messages.push({ role: 'user', content: WRAP_UP_MESSAGE });
+          }
+        } else if (!forceFinalAnswer && toolRounds < totalToolRoundLimit && handoffDue({ limit: handoffAt, promptTokens: lastContextTokens, round: toolRounds, lastHandoffRound })) {
+          // The prompt passed the size where this model writes slowly. Never in the middle of a tool call: the step's results are in.
+          const promptTokens = lastContextTokens;
+          const note = await this.writeHandoffNote(request, capability as DirectApiCapability & ModelRoute, apiKey, messages, externalToolDefinitions, builtinTools, controller.signal, emit);
+          lastHandoffRound = toolRounds;
+          if (note) {
+            handoffs += 1;
+            requestWatch.cause = `job handoff ${handoffs}: the prompt had reached ${promptTokens.toLocaleString('en-US')} tokens`;
+            const systemMessages = messages.filter((message) => message.role === 'system');
+            messages.length = 0;
+            messages.push(...systemMessages, { role: 'user', content: handoffMessage(request.prompt, note) });
+            baseLength = messages.length;
+            segmentStart = messages.length;
+            segmentRounds = 0;
+            lastContextTokens = 0;
+            emit(noticeEvent(request, `Handed off this job: its prompt had reached ${promptTokens.toLocaleString('en-US')} tokens, where this model writes slowly. It wrote a note and the work carries on as a fresh job with the same instructions and tools, starting from that note (handoff ${handoffs}).`));
+          } else {
+            emit(noticeEvent(request, `This job's prompt reached ${promptTokens.toLocaleString('en-US')} tokens but the handoff note could not be written, so it carries on as it was.`));
           }
         } else if (!forceFinalAnswer && toolRounds < totalToolRoundLimit && (memory && ownWindow
           ? shouldFoldWorkingMemory(messages, segmentStart, ownFoldThreshold(ownWindow, fixedTokens()), lastContextTokens, fixedTokens())
@@ -3033,6 +3057,28 @@ ${describedToolPictureNote(told)}`;
     }
     const alsoFailed = failure ? ` ${VISION_MODEL} could not read it either: ${failure}` : '';
     emit(noticeEvent(request, `${capability.displayName} (${capability.model}) would not take the attached image, so this request was sent without it.${alsoFailed} Switch to a model that accepts images and send it again.`));
+  }
+
+  /** Asks the model, with the same prompt and tool list, for the note a long job is handed off with. Null when it cannot be had. */
+  private async writeHandoffNote(
+    request: AgentRunRequest,
+    capability: DirectApiCapability & ModelRoute,
+    apiKey: string,
+    messages: readonly ChatMessage[],
+    externalToolDefinitions: readonly unknown[],
+    builtinTools: readonly unknown[],
+    signal: AbortSignal,
+    emit: (event: PersistedEvent) => void,
+  ): Promise<string | null> {
+    try {
+      const asking: ChatMessage[] = [...messages, { role: 'user', content: HANDOFF_REQUEST }];
+      const response = await this.requestChatCompletionsResponse(request, capability, apiKey, asking, externalToolDefinitions, signal, emit, true, builtinTools, undefined, 'none');
+      const note = (await readStreamedText(response)).trim();
+      return note.length >= 80 ? note : null;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return null;
+    }
   }
 
   /**

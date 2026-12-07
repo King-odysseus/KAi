@@ -19,6 +19,10 @@ export const usageBudgetSchema = z
     // The same, for a model running on this machine or the home network (LM Studio, Ollama and the like). Those have
     // small context windows and slow prompt processing, so they fold much earlier. Zero uses the size above instead.
     compactAtTokensLocal: z.number().int().min(0).max(2_000_000).default(20_000),
+    // A job on the person's own gateway whose prompt (as the gateway counts it) passes this many tokens is handed off: the
+    // model writes a short note and the work goes on as a fresh job that starts from it. Writing slows as the prompt grows
+    // (26 tokens a second at 20-40k, 16 at 120-140k). Zero turns it off.
+    gatewayHandoffTokens: z.number().int().min(0).max(2_000_000).default(100_000),
   })
   .strict();
 
@@ -80,6 +84,7 @@ export const defaultUsageBudget: UsageBudget = {
   providerDailyUsd: {},
   compactAtTokens: 60_000,
   compactAtTokensLocal: 20_000,
+  gatewayHandoffTokens: 100_000,
 };
 
 /**
