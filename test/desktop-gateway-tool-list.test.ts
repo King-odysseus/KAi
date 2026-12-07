@@ -39,15 +39,27 @@ const outside: ExternalToolPort = {
 };
 
 interface Step { name: string; args: Record<string, unknown> }
-async function gateway(script: number | Step[]): Promise<{ baseUrl: string; bodies: Array<{ messages: unknown[]; tools?: Array<{ function: { name: string } }> }> }> {
+/** What a vision-route request is answered with: a description, or (when undefined) a refusal, so a picture is added the ordinary way. */
+const looks: string[] = [];
+async function gateway(script: number | Step[], vision?: string): Promise<{ baseUrl: string; bodies: Array<{ messages: unknown[]; tools?: Array<{ function: { name: string } }> }> }> {
   const bodies: Array<{ messages: unknown[]; tools?: Array<{ function: { name: string } }> }> = [];
+  looks.length = 0;
   const server = http.createServer((request, response) => {
     let raw = '';
     request.setEncoding('utf8');
     request.on('data', (chunk) => { raw += chunk; });
     request.on('end', () => {
       if (!request.url?.endsWith('/chat/completions')) { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ data: [{ id: 'coding' }] })); return; }
-      bodies.push(JSON.parse(raw));
+      const parsed = JSON.parse(raw) as { model?: string; messages: unknown[]; tools?: Array<{ function: { name: string } }> };
+      // The vision route is another model: it is not a step of the job, and its request is not the job's prompt.
+      if (parsed.model === 'gateway/vision') {
+        looks.push(raw);
+        if (vision === undefined) { response.writeHead(400, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ error: 'no vision here' })); return; }
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ choices: [{ message: { content: vision } }] }));
+        return;
+      }
+      bodies.push(parsed);
       const steps = typeof script === 'number' ? Array.from({ length: script }, () => ({ name: 'list_files', args: { path: '.' } })) : script;
       const step = steps[bodies.length - 1];
       const more = Boolean(step);
@@ -154,6 +166,52 @@ describe('the tool list a gateway job is sent', () => {
       const before = model.bodies[index - 1]!.messages.map((message) => JSON.stringify(message));
       expect(model.bodies[index]!.messages.slice(0, before.length).map((message) => JSON.stringify(message))).toEqual(before);
     }
+  });
+
+  it('tells the first picture in words, so the conversation stays text and its start is never rewritten', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0]).toString('base64');
+    const shoot: ExternalToolPort = { ...outside, execute: async () => ({ ok: true, output: { content: [{ type: 'image', data: png }] } }) };
+    const model = await gateway(Array.from({ length: 3 }, () => ({ name: 'mcp_kai-window_tool_0', args: {} })), 'A dark window with one blue button labelled Save.');
+    const folder = await mkdtemp(path.join(tmpdir(), 'kai-gw-told-'));
+    folders.push(folder);
+    const defaults = createDefaultSettings();
+    const settings = { ...defaults, gatewayOwnHardware: true, directApi: { ...defaults.directApi, enabled: true, provider: 'openai-compatible' as const, model: 'coding', baseUrl: model.baseUrl } };
+    const runtime = new DesktopDirectProviderRuntime({ load: async () => structuredClone(settings) }, { isAvailable: () => true, has: async () => true, get: async () => 'key' }, shoot);
+    runtime.setHistoryAccess({ turns: async () => [] });
+    await runtime.run(request('Take a screenshot of the app window and describe it'), folder);
+    expect(looks.length).toBe(3);
+    // No request to the working model ever carries a picture.
+    for (const body of model.bodies) expect(JSON.stringify(body.messages)).not.toContain('image_url');
+    expect(JSON.stringify(model.bodies.at(-1)!.messages)).toContain('A dark window with one blue button labelled Save.');
+    for (let index = 1; index < model.bodies.length; index += 1) {
+      const before = model.bodies[index - 1]!.messages.map((message) => JSON.stringify(message));
+      expect(model.bodies[index]!.messages.slice(0, before.length).map((message) => JSON.stringify(message))).toEqual(before);
+    }
+  });
+
+  it('keeps the list when a server drops out for a minute, and only adds a tool it never had', async () => {
+    const model = await gateway(0);
+    const folder = await mkdtemp(path.join(tmpdir(), 'kai-gw-drop-'));
+    folders.push(folder);
+    let asked = 0;
+    const flaky: ExternalToolPort = {
+      ...outside,
+      definitions: async () => {
+        asked += 1;
+        const all = await outside.definitions();
+        // The second job sees fewer tools, as when a server is slow to reconnect after a restart.
+        return asked === 2 ? all.filter((tool) => !String((tool as { name: string }).name).startsWith('mcp_kai-terminal_')) : all;
+      },
+    };
+    const defaults = createDefaultSettings();
+    const settings = { ...defaults, gatewayOwnHardware: true, directApi: { ...defaults.directApi, enabled: true, provider: 'openai-compatible' as const, model: 'coding', baseUrl: model.baseUrl } };
+    const runtime = new DesktopDirectProviderRuntime({ load: async () => structuredClone(settings) }, { isAvailable: () => true, has: async () => true, get: async () => 'key' }, flaky);
+    runtime.setHistoryAccess({ turns: async () => [] });
+    await runtime.run(request('Fix the failing login test'), folder);
+    await runtime.run({ ...request('Fix the failing login test again'), conversationId: 'conv-gw-3' }, folder);
+    expect(model.bodies).toHaveLength(2);
+    expect(JSON.stringify(model.bodies[1]!.tools)).toBe(JSON.stringify(model.bodies[0]!.tools));
+    expect(model.bodies[1]!.tools!.some((tool) => tool.function.name.startsWith('mcp_kai-terminal_'))).toBe(true);
   });
 
   it('adds a server only when the job is about what it does', () => {

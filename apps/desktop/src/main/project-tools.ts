@@ -27,6 +27,13 @@ import { promisify } from 'node:util';
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_READ_LINES = 400;
+/**
+ * What a read with no range returns on the person's own model: every token read costs it time (about a second per thousand
+ * on the gateway), and whole files were most of a job's growth. It can still ask for any part, up to MAX_READ_LINES.
+ */
+export const OWN_MODEL_DEFAULT_READ_LINES = 120;
+/** A single very long line (minified code, a data file) is cut here on the person's own model. */
+const OWN_MODEL_LINE_CHARS = 400;
 /** About a hundred lines: past this, writing a file out whole is worth a word. */
 const LARGE_FILE_CHARS = 4_000;
 /** How many files one listing looks at, and how many one search opens. Reaching either is said in the result. */
@@ -980,12 +987,19 @@ export class DesktopProjectToolRuntime {
     }
     const lines = content.split(/\r?\n/);
     const start = input.start_line ?? 1;
-    const requestedEnd = input.end_line ?? Math.min(lines.length, start + MAX_READ_LINES - 1);
+    const unranged = input.end_line === undefined;
+    const defaultLines = this.outputLimit ? OWN_MODEL_DEFAULT_READ_LINES : MAX_READ_LINES;
+    const requestedEnd = input.end_line ?? Math.min(lines.length, start + defaultLines - 1);
     const end = Math.min(requestedEnd, start + MAX_READ_LINES - 1, lines.length);
     if (start > lines.length) {
       return { ok: true, output: { path: normalizeRelative(input.path), startLine: start, endLine: start - 1, totalLines: lines.length, text: '' } };
     }
-    const selected = lines.slice(start - 1, end).map((line, index) => `${start + index}: ${line}`).join('\n');
+    const clipLine = (line: string): string => (this.outputLimit && line.length > OWN_MODEL_LINE_CHARS ? `${line.slice(0, OWN_MODEL_LINE_CHARS)}... [line cut, ${line.length} characters]` : line);
+    const selected = lines.slice(start - 1, end).map((line, index) => `${start + index}: ${clipLine(line)}`).join('\n');
+    // A model on its own hardware is told how to read less next time, where it can see the file is bigger than the reply.
+    const more = this.outputLimit && unranged && end < lines.length
+      ? `Showing lines ${start}-${end} of ${lines.length}. Use outline_file for the file's shape, search_files to find a line, or read_file with start_line and end_line for another part.`
+      : undefined;
     return {
       ok: true,
       output: {
@@ -995,6 +1009,7 @@ export class DesktopProjectToolRuntime {
         totalLines: lines.length,
         text: selected,
         truncated: end < lines.length,
+        ...(more ? { note: more } : {}),
       },
     };
   }

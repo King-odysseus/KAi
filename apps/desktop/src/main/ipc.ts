@@ -160,6 +160,7 @@ import { modelFetch, fetchWithHeaderTimeout } from './model-transport';
 import { inGatewayProject } from './gateway-request';
 import { sendGatewayFeedback } from './gateway-feedback';
 import { resolveGatewayAddress, type GatewayAddress } from './gateway-address';
+import { rememberSentTurn, sentTurnText } from './sent-turn-text';
 import { ModelListCache } from './model-list-cache';
 import { JobContextCache } from './job-context-cache';
 import { testSearchSource } from './web-search';
@@ -1753,7 +1754,7 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     const live = new Set([...context.notifications.activeRunIds(), ...automationRuns.keys()]);
     let stoppedRuns = 0;
     for (const conversationId of live) {
-      if (cancelConversationRun(context, conversationId)) stoppedRuns += 1;
+      if (cancelConversationRun(context, conversationId, 'Stop everything')) stoppedRuns += 1;
     }
     // Both are already stop-everything, stopping one session at a time, and neither is terminal: calling them
     // mid-session leaves KAI able to start a fresh run straight afterwards.
@@ -2885,6 +2886,8 @@ ${BRAIN_TOOLS_GUIDANCE}`
   const windowBudget = !leadConversationRun && executionMode === 'api' && !request.splitRole && runProvider && isLocalProvider(runProvider)
     ? Math.max(2_000, Math.floor(compactThresholdFor(settings.usageBudget, runProvider, modelContextFor(settings, runModel)) * 0.4))
     : 0;
+  const firstHistoryIndex = conversation.compaction ? conversation.compaction.throughTurnIndex + 1 : 0;
+  if (executionMode === 'api' && ownModelRun && historyTurns.length > 0 && !stepOnly) rememberSentTurn(conversation.id, firstHistoryIndex + historyTurns.length - 1, effectivePrompt);
   const apiHistory = stepOnly
     ? [{ ...historyTurns[historyTurns.length - 1], text: effectivePrompt }]
     : executionMode === 'api' && historyTurns.length > 0
@@ -2892,9 +2895,12 @@ ${BRAIN_TOOLS_GUIDANCE}`
         // Earlier turns carry what they actually did, not just what they said — see `buildTurnDigest`. Without
         // this a follow-up message only ever saw the previous turn's closing prose and had no idea which files
         // were already read or changed, or what a command it ran had printed.
-        ...historyTurns.slice(0, -1).map((turn) => ({
+        ...historyTurns.slice(0, -1).map((turn, position) => ({
           role: turn.role,
-          text: turn.toolDigest ? `${turn.text}\n\n[What this turn actually did]\n${turn.toolDigest}` : turn.text,
+          // A user turn on the person's own model goes again exactly as it was last sent (with the plan note or step
+          // brief it carried), not as saved: the start of the prompt must not change between one run and the next.
+          text: (turn.role === 'user' && ownModelRun ? sentTurnText(conversation.id, firstHistoryIndex + position) : undefined)
+            ?? (turn.toolDigest ? `${turn.text}\n\n[What this turn actually did]\n${turn.toolDigest}` : turn.text),
         })),
         { ...historyTurns[historyTurns.length - 1], text: effectivePrompt },
       ], windowBudget)
@@ -4829,8 +4835,9 @@ function changedFilePaths(conversation: ConversationRecord | null): string[] {
   return paths.slice(-12);
 }
 
-export function cancelConversationRun(context: IpcContext, conversationId: string): boolean {
-  return cancelAgent(context, conversationId);
+/** `reason` names who asked, and goes in the log: a run that is stopped says nothing else about why. */
+export function cancelConversationRun(context: IpcContext, conversationId: string, reason = 'unspecified'): boolean {
+  return cancelAgent(context, conversationId, reason);
 }
 
 /**
@@ -4892,7 +4899,8 @@ function runStopFor(conversationId: string): AbortController {
   return created;
 }
 
-function cancelAgent(context: IpcContext, conversationId: string): boolean {
+function cancelAgent(context: IpcContext, conversationId: string, reason = 'the Stop button'): boolean {
+  context.logger.info('internal', 'Stop requested for a run', `${conversationId}: ${reason}`);
   resolvePendingApprovals(context, conversationId, false);
   context.runControl.forget(conversationId);
   const stop = automationRuns.get(conversationId);

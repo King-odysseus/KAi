@@ -24,13 +24,27 @@ describe('a job keeps one prompt and one tool list', () => {
     expect(cache.stable('a', () => 'four')).toBe('four');
   });
 
-  it('never keeps a copy past ten minutes, however busy, so recall and the repo map cannot go stale', () => {
+  it('does not rebuild a busy chain of jobs every ten minutes (07:39 and 07:49 on 7 December), only after hours', () => {
     let clock = 0;
     const cache = new JobContextCache(() => clock);
     expect(cache.stable('a', () => 'one')).toBe('one');
-    for (let minute = 1; minute < 10; minute += 1) { clock = minute * 60_000; expect(cache.stable('a', () => 'later')).toBe('one'); }
+    for (let minute = 1; minute <= 120; minute += 1) { clock = minute * 60_000; expect(cache.stable('a', () => 'later')).toBe('one'); }
+    expect(JOB_CONTEXT_MAX_AGE_MS).toBeGreaterThan(60 * 60_000);
     clock = JOB_CONTEXT_MAX_AGE_MS + 1;
     expect(cache.stable('a', () => 'fresh')).toBe('fresh');
+  });
+
+  it('grows a held list with what is new and never replaces it, keeping the very same object when nothing is new', () => {
+    const cache = new JobCache<string[]>(() => 0);
+    const merge = (held: string[], fresh: string[]): string[] => {
+      const added = fresh.filter((name) => !held.includes(name));
+      return added.length === 0 ? held : [...held, ...added];
+    };
+    const first = cache.stableGrowing('p', ['read_file', 'grep', 'terminal'], merge);
+    expect(cache.stableGrowing('p', ['read_file', 'grep'], merge)).toBe(first);
+    expect(cache.stableGrowing('p', [], merge)).toBe(first);
+    expect(cache.stableGrowing('p', ['terminal', 'grep', 'read_file'], merge)).toBe(first);
+    expect(cache.stableGrowing('p', ['read_file', 'browser_navigate'], merge)).toEqual(['read_file', 'grep', 'terminal', 'browser_navigate']);
   });
 
   it('keeps the held tool list while the tools are the same, and takes the new one when a server has joined', () => {

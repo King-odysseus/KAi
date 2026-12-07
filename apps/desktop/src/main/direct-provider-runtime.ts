@@ -48,7 +48,7 @@ import {
   type AttachedImage,
 } from './image-attachments';
 import { probeLocalServer, type LocalServerProbe } from './local-provider';
-import { describedImageNote, isVisionModel, VISION_MAX_TOKENS, VISION_MODEL, visionConnection, visionMessages, visionQuestion } from './vision-route';
+import { describedImageNote, describedToolPictureNote, isVisionModel, VISION_MAX_TOKENS, VISION_MODEL, visionConnection, visionMessages, visionQuestion } from './vision-route';
 import { generatedImageFromOutputItem, supportsImageGenerationTool } from './generated-images';
 import {
   askUserInputSchema,
@@ -1879,7 +1879,10 @@ export class DesktopDirectProviderRuntime {
     }
     let builtinTools: readonly unknown[] = availableBuiltinTools(toolRuntime, request, !ownGateway);
     if (ownGateway) {
-      const held = this.jobTools.stableUnless(jobToolsKey(projectRoot, request), { external: externalToolDefinitions, builtin: builtinTools }, (before, now) => sameToolNames(before, now));
+      // The list a job opened with is kept. A server that is late to connect or that drops out for a minute used to
+      // replace it (61 tools, then 45), and each replacement made the gateway read the whole prompt again. Only a tool
+      // that was never in the list is added, and then only once; find_tools and call_tool still reach every tool.
+      const held = this.jobTools.stableGrowing(jobToolsKey(projectRoot, request), { external: externalToolDefinitions, builtin: builtinTools }, growToolLists);
       externalToolDefinitions = held.external;
       builtinTools = held.builtin;
     }
@@ -2270,7 +2273,16 @@ export class DesktopDirectProviderRuntime {
           if (Array.isArray(result.content)) {
             const pictures: Array<Record<string, unknown>> = [{ type: 'text', text: `Images from tool call ${result.tool_call_id}:` }, ...result.content.filter((part) => part.type === 'image_url')];
             result.content = result.content.filter((part) => part.type === 'text').map((part) => part.text).join('\n');
-            if (ownGateway && stepsSincePictures < PICTURE_SPACING) {
+            // The first picture in a conversation on the person's gateway is told in words instead. A conversation with a
+            // picture in it is sent to the vision model whole (69,000 tokens read again in 83 seconds on 7 December), and it
+            // stays that way for every later step. Words keep it text, so the working model's cache keeps working.
+            const told = ownGateway && heldPictures.length === 0 && !hasImageParts(messages)
+              ? await this.describeToolPictures(request, capability as DirectApiCapability & ModelRoute, pictures, controller.signal, emit)
+              : null;
+            if (told) {
+              result.content = `${result.content}
+${describedToolPictureNote(told)}`;
+            } else if (ownGateway && stepsSincePictures < PICTURE_SPACING) {
               heldPictures.push(...pictures);
               result.content = `${result.content}\n${HELD_PICTURE_NOTE}`;
             } else visualParts.push(...pictures);
@@ -3012,6 +3024,27 @@ export class DesktopDirectProviderRuntime {
     }
     const alsoFailed = failure ? ` ${VISION_MODEL} could not read it either: ${failure}` : '';
     emit(noticeEvent(request, `${capability.displayName} (${capability.model}) would not take the attached image, so this request was sent without it.${alsoFailed} Switch to a model that accepts images and send it again.`));
+  }
+
+  /**
+   * What the vision model says a tool's pictures show, or null when it cannot say (no vision route, the working model is
+   * the vision model, or the ask failed), in which case the pictures are added the ordinary way.
+   */
+  private async describeToolPictures(
+    request: AgentRunRequest,
+    capability: DirectApiCapability & ModelRoute,
+    pictures: ReadonlyArray<Record<string, unknown>>,
+    signal: AbortSignal,
+    emit: (event: PersistedEvent) => void,
+  ): Promise<string | null> {
+    try {
+      const images = imagesInMessage({ role: 'user', content: pictures });
+      if (images.length === 0) return null;
+      return await this.describeImages(request, capability, images, visionQuestion(request.prompt, { content: pictures }), signal, emit);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return null;
+    }
   }
 
   /** What the vision model says these images show, or null when there is no other vision model to ask. */
@@ -5085,12 +5118,23 @@ function jobToolsKey(projectRoot: string, request: AgentRunRequest): string {
 }
 
 /** The same tools by name, in the same order: only then is the held list (and its exact bytes) kept for the next job. */
-function sameToolNames(before: { external: readonly unknown[]; builtin: readonly unknown[] }, now: { external: readonly unknown[]; builtin: readonly unknown[] }): boolean {
-  const names = (list: readonly unknown[]): string => list.map((tool) => {
+/** What a job's held tool lists become when the current ones are seen: the same lists, plus any tool they never had. */
+export function growToolLists(
+  held: { external: readonly unknown[]; builtin: readonly unknown[] },
+  fresh: { external: readonly unknown[]; builtin: readonly unknown[] },
+): { external: readonly unknown[]; builtin: readonly unknown[] } {
+  const nameOf = (tool: unknown): string => {
     const record = tool as { name?: unknown; function?: { name?: unknown } } | null;
     return String(record?.name ?? record?.function?.name ?? '');
-  }).join('|');
-  return names(before.external) === names(now.external) && names(before.builtin) === names(now.builtin);
+  };
+  const added = (have: readonly unknown[], now: readonly unknown[]): unknown[] => {
+    const names = new Set(have.map(nameOf));
+    return now.filter((tool) => !names.has(nameOf(tool)));
+  };
+  const external = added(held.external, fresh.external);
+  const builtin = added(held.builtin, fresh.builtin);
+  if (external.length === 0 && builtin.length === 0) return held;
+  return { external: [...held.external, ...external], builtin: [...held.builtin, ...builtin] };
 }
 
 /** While a question waits for the person, the job lets the next one use the model, and queues again once it is answered. */

@@ -855,7 +855,7 @@ async function startApplication(): Promise<void> {
     center: notifications,
     getWindow: () => desktopWindows.focused()?.window ?? null,
     stopRun: (conversationId) => {
-      if (ipcContext) cancelConversationRun(ipcContext, conversationId);
+      if (ipcContext) cancelConversationRun(ipcContext, conversationId, 'the tray or a notification');
     },
     // A headless job has no window of its own, so the shell ending the process on a quiet moment would cut its
     // run short. It waits for those the same way the startup job path does.
@@ -1092,7 +1092,7 @@ async function startApplication(): Promise<void> {
       await recordVerification(ipcContext!.verification, project.id, project.path, check).catch(() => undefined);
       return { passed: check.exitCode === 0, exitCode: check.exitCode, output: check.output };
     },
-    cancelAgent: (conversationId) => cancelConversationRun(ipcContext!, conversationId),
+    cancelAgent: (conversationId) => cancelConversationRun(ipcContext!, conversationId, 'a workflow'),
     notifyChanged: (ownerWindowId, run) => {
       desktopWindows.send(ownerWindowId, 'workflows:changed', run);
     },
@@ -1137,7 +1137,7 @@ async function startApplication(): Promise<void> {
     },
     createConversation: createBlankConversation,
     runAgent: (request, ownerWindowId, options) => runConversationAgent(ipcContext!, request, ownerWindowId, options),
-    cancelAgent: (conversationId) => cancelConversationRun(ipcContext!, conversationId),
+    cancelAgent: (conversationId) => cancelConversationRun(ipcContext!, conversationId, 'the Crew'),
     runCheck: async (projectId, command, signal, options) => {
       const project = (await ipcContext!.projects.list()).find((candidate) => candidate.id === projectId);
       if (!project) throw new Error('The crew project is no longer available.');
@@ -1330,7 +1330,7 @@ async function startApplication(): Promise<void> {
       const check = await runCheckCommand(cwd, command);
       return { exitCode: check.exitCode, output: check.output };
     },
-    cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId); },
+    cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId, 'an eval'); },
   });
   ipcContext.evals = evals;
   ipcContext.benchmark = new DesktopBenchmark(path.join(paths.root, 'benchmark', 'starter'), {
@@ -1608,7 +1608,7 @@ async function startApplication(): Promise<void> {
     // which closed the Studio under a design build that was drawing and cancelled it without a word.
     openConversation: (ownerWindowId, conversation) => openConversationInWindow(ownerWindowId, conversation, true, true),
     runAgent: (request, ownerWindowId, options) => runConversationAgent(ipcContext!, request, ownerWindowId, options),
-    cancelAgent: (conversationId) => cancelConversationRun(ipcContext!, conversationId),
+    cancelAgent: (conversationId) => cancelConversationRun(ipcContext!, conversationId, 'Autopilot'),
     // Cards that do not wait on one another run side by side, each in its own copy of the project.
     worktrees: { prepare: async (projectId, key) => createParallelSession(await studioProjectRoot(projectId), key) },
     runCheck: async (projectId, command, signal, options) => {
@@ -1670,7 +1670,7 @@ async function startApplication(): Promise<void> {
   const architectPorts = {
     settings: () => settings.load(),
     runAgent: (request: AgentRunRequest, ownerWindowId: number) => runConversationAgent(ipcContext!, request, ownerWindowId),
-    cancelAgent: (conversationId: string) => cancelConversationRun(ipcContext!, conversationId),
+    cancelAgent: (conversationId: string) => cancelConversationRun(ipcContext!, conversationId, 'the Architect'),
     // The brief's check command, once it has passed the safe-command test. Recorded like any other verification run.
     runCheck: async (projectId: string, command: string, signal: AbortSignal) => {
       const projectPath = await projectRootFor(projectId);
@@ -1770,7 +1770,7 @@ async function startApplication(): Promise<void> {
     saveConversation: async (conversation) => { await conversations.save(conversation); return conversation; },
     createConversation: (projectId, title) => createBlankConversation(projectId, title),
     runAgent: (request, ownerWindowId) => runConversationAgent(ipcContext!, request, ownerWindowId),
-    cancelAgent: (conversationId) => cancelConversationRun(ipcContext!, conversationId),
+    cancelAgent: (conversationId) => cancelConversationRun(ipcContext!, conversationId, 'Auto'),
     restoreComposer: restoreComposerRecord,
     runCheck: async (projectId, command, signal) => {
       const projectPath = await projectRootFor(projectId);
@@ -1886,7 +1886,7 @@ async function startApplication(): Promise<void> {
     },
     guard: (conversationId, rules) => buildGuard.set(conversationId, rules),
     stuck: (conversationId) => buildGuard.stuck(conversationId),
-    cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId); },
+    cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId, 'a build task (stuck, timed out or stopped)'); },
     check: async (projectId, command) => {
       const check = await runCheckCommand(await projectFolder(projectId), command, undefined, pushBlockEnv());
       return { passed: check.exitCode === 0, output: check.output };
@@ -1933,7 +1933,7 @@ async function startApplication(): Promise<void> {
     projectRoot: projectFolder,
     createConversation: createHiddenConversation,
     ask: askReadOnly,
-    cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId); },
+    cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId, 'Build with me'); },
     setFullAccess: (conversationId, full) => fullAccessGrants.set(conversationId, full),
     queue: taskQueue,
   });
