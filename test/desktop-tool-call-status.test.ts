@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { toolCallStatus } from '../apps/desktop/src/renderer/src/components/ToolCallCard';
-import { groupExecutableCommands } from '../apps/desktop/src/renderer/src/components/Workspace';
+import { groupExecutableCommands, toolStepLabel } from '../apps/desktop/src/renderer/src/components/Workspace';
 import type { PersistedEvent } from '@kai/contracts';
 
 /**
@@ -61,5 +61,31 @@ describe('groupExecutableCommands', () => {
     expect(groups[0]).toMatchObject({ kind: 'commands', events: [{ id: 'command-1' }, { id: 'command-2' }] });
     expect(groups[1]).toEqual({ kind: 'event', event: edit });
     expect(groups[2]).toMatchObject({ kind: 'commands', events: [{ id: 'command-3' }] });
+  });
+});
+
+describe('tool steps in the transcript', () => {
+  const call = (id: string, name: string, input?: unknown): Extract<PersistedEvent, { type: 'tool.call' }> => ({
+    id, type: 'tool.call', timestamp: '2026-12-08T14:00:00.000Z', name, status: 'started', input,
+  }) as Extract<PersistedEvent, { type: 'tool.call' }>;
+
+  it('folds terminal and other tools in with commands, and keeps edits as their own cards', () => {
+    const edit = call('edit', 'write_file');
+    const groups = groupExecutableCommands([
+      call('t1', 'mcp_kai-terminal_terminal_run', { command: 'curl -s localhost:3000/login' }),
+      call('t2', 'read_file', { path: 'app/page.tsx' }),
+      edit,
+      call('t3', 'mcp_kai-terminal_project_servers'),
+    ]);
+    expect(groups).toHaveLength(3);
+    expect(groups[0]).toMatchObject({ kind: 'commands', events: [{ id: 't1' }, { id: 't2' }] });
+    expect(groups[1]).toEqual({ kind: 'event', event: edit });
+    expect(groups[2]).toMatchObject({ kind: 'commands', events: [{ id: 't3' }] });
+  });
+
+  it('names a step by its plain tool name and what it was pointed at', () => {
+    expect(toolStepLabel(call('a', 'mcp_kai-terminal_terminal_run', { command: 'curl -s\n localhost:3000' }))).toBe('terminal run · curl -s localhost:3000');
+    expect(toolStepLabel(call('b', 'mcp__playwright__browser_snapshot'))).toBe('browser snapshot');
+    expect(toolStepLabel(call('c', 'read_file', { path: 'a'.repeat(200) })).length).toBeLessThan(110);
   });
 });

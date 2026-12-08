@@ -886,6 +886,24 @@ export function WorkspaceView({
     return () => window.cancelAnimationFrame(frame);
   }, [activeConversation?.turns.length, activeConversation?.events.length, compareResult, queuedPrompts.length, streamingText, pendingUser, pendingQuestion?.requestId, running]);
 
+  // The run's text, its tool steps and its cards all grow after the counters above have settled (a diff opens, a
+  // command's output arrives, a streak gains a step), so the page also follows any change in the transcript's size
+  // while the reader is at the bottom. Scrolling up stops it, as before.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === 'undefined') return undefined;
+    const follow = (): void => { if (stickToBottomRef.current) canvas.scrollTop = canvas.scrollHeight; };
+    const sizes = new ResizeObserver(follow);
+    const watchChildren = (): void => {
+      sizes.disconnect();
+      for (const child of Array.from(canvas.children)) sizes.observe(child);
+    };
+    watchChildren();
+    const children = new MutationObserver(() => { watchChildren(); follow(); });
+    children.observe(canvas, { childList: true });
+    return () => { sizes.disconnect(); children.disconnect(); };
+  }, [activeConversation?.id]);
+
   useEffect(() => {
     if (!pendingQuestion) return;
     const frame = window.requestAnimationFrame(() => {
@@ -2149,8 +2167,17 @@ export function WorkspaceView({
                   </article>)
               : streamingText && <article className="message assistant streaming"><div className="message-role">KAI</div><Markdown text={streamingText} onOpenFile={onOpenFile} /></article>}
             {pendingQuestion && <InlineQuestion key={pendingQuestion.requestId} question={pendingQuestion} onAnswer={onAnswerQuestion} />}
-            {(running || paused || awaitingApproval) && (
+            {/* The full card only holds the space until the run has something to show; after that the transcript itself is
+                the activity, and one line under the newest message says the run is still going. */}
+            {(running || paused || awaitingApproval) && !liveParts && !streamingText && trailingInlineEvents.length === 0 && (
               <ActivityCard events={recentEvents} activity={activity} running={running} paused={paused} task={latestRequest} elapsedSeconds={elapsedSeconds} tokenEstimate={liveTokenEstimate} onOpenFile={onOpenFile} />
+            )}
+            {(running || paused || awaitingApproval) && (liveParts || streamingText || trailingInlineEvents.length > 0) && (
+              <div className="flex items-center gap-2 px-1 py-1 text-xs text-[var(--text-dim)]" role="status" aria-live="polite">
+                {running && !paused ? <Loader2 className="spin" size={12} /> : <Pause size={12} />}
+                <span className="min-w-0 truncate">{paused ? 'Paused' : liveStep ?? activity.label}</span>
+                <small>{elapsedSeconds}s</small>
+              </div>
             )}
             {/* The run in progress shows its changes as they happen; a finished one keeps them closed. */}
             {/* Commands and edits stay folded to one line while the run is live too; opening one is the reader's choice. */}
@@ -2691,11 +2718,27 @@ function isExecutableCommandTool(name: string): boolean {
   return EXECUTABLE_COMMAND_TOOLS.has(name.toLowerCase());
 }
 
-/** Keep the transcript's order, but turn a noisy streak of shell calls into one readable disclosure. */
+/** A call that reads as a step rather than a card: a shell command, or a tool with no preview of its own. */
+function isFoldedStep(name: string): boolean {
+  return isExecutableCommandTool(name) || !isPreviewableTool(name);
+}
+
+/** A tool call as a short line: the tool's plain name and what it was pointed at. */
+export function toolStepLabel(event: Extract<PersistedEvent, { type: 'tool.call' }>): string {
+  const name = event.name.replace(/^mcp_{1,2}[^_]+(?:-[^_]+)*_{1,2}/, '').replace(/_/g, ' ');
+  const input = event.input && typeof event.input === 'object' ? event.input as Record<string, unknown> : {};
+  const target = [input.command, input.path, input.file_path, input.pattern, input.query, input.url]
+    .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+  if (!target) return name;
+  const short = target.replace(/\s+/g, ' ').trim();
+  return `${name} · ${short.length > 90 ? `${short.slice(0, 89)}…` : short}`;
+}
+
+/** Keep the transcript's order, but turn a noisy streak of shell calls and tool steps into one readable disclosure. */
 export function groupExecutableCommands(events: readonly PersistedEvent[]): InlineEventGroup[] {
   const groups: InlineEventGroup[] = [];
   for (const event of events) {
-    const isCommand = event.type === 'tool.call' && isExecutableCommandTool(event.name);
+    const isCommand = event.type === 'tool.call' && isFoldedStep(event.name);
     const previous = groups[groups.length - 1];
     if (isCommand && previous?.kind === 'commands') {
       previous.events.push(event);
@@ -2720,13 +2763,18 @@ function ExecutableCommandsGroup({ events, runActive, children }: { events: Arra
       : interrupted > 0
         ? `${interrupted} interrupted`
         : 'Done';
+  const allCommands = events.every((event) => isExecutableCommandTool(event.name));
+  const noun = allCommands ? 'command' : 'step';
+  // While the streak is still growing, the line names the step in hand, so the reader sees what is happening now.
+  const latest = runningCount > 0 ? events[events.length - 1] : undefined;
   return (
-    <section className={`command-group${failed > 0 ? ' failed' : ''}`} aria-label={`${events.length} executable command${events.length === 1 ? '' : 's'}`}>
+    <section className={`command-group${failed > 0 ? ' failed' : ''}`} aria-label={`${events.length} ${allCommands ? 'executable command' : 'step'}${events.length === 1 ? '' : 's'}`}>
       <UiButton type="button" className="command-group-toggle" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)} title={expanded ? 'Hide executable commands' : 'Show executable commands'}>
         <ChevronDown className="command-group-chevron" size={14} />
         <span className="tool-call-icon"><Terminal size={13} /></span>
-        <strong>{events.length} command{events.length === 1 ? '' : 's'}</strong>
+        <strong>{events.length} {noun}{events.length === 1 ? '' : 's'}</strong>
         <small>{summary}</small>
+        {latest && <small className="min-w-0 truncate">{toolStepLabel(latest)}</small>}
       </UiButton>
       {expanded && <div className="command-group-list">{children}</div>}
     </section>
@@ -2920,7 +2968,7 @@ function RunEventCardBase({ event, originalRequest, projectId, reviewMode, defau
     if (isPreviewableTool(event.name)) return <ToolCallCard event={event} defaultExpanded={defaultExpanded} runActive={runActive} />;
     return (
       <div className={`run-event tool ${event.status}`}>
-        <span>Tool</span><strong>{event.name}</strong><small>{toolCallStatus(event.status, runActive).word}</small>
+        <span>Tool</span><strong title={event.name}>{toolStepLabel(event)}</strong><small>{toolCallStatus(event.status, runActive).word}</small>
       </div>
     );
   }
@@ -3051,7 +3099,10 @@ function isRunDetailEvent(event: PersistedEvent): boolean {
   if (event.type === 'turn.changes') return event.files.length === 0;
   // Edits stay inline where they happened; executable commands live in Activity so the transcript
   // stays compact and the full command is available inside its larger disclosure.
-  if (event.type === 'tool.call') return isExecutableCommandTool(event.name) || !isPreviewableTool(event.name);
+  // Every call stays in the transcript where it happened, the way a Claude session reads: edits and searches as cards,
+  // commands and other tools folded into one line per streak. They used to go only into a card pinned under the
+  // chat, so a run that worked through terminal tools showed its prose and nothing of what it did.
+  if (event.type === 'tool.call') return false;
   return event.type === 'diff.proposal'
     || event.type === 'file.edit.applied'
     || event.type === 'file.change'

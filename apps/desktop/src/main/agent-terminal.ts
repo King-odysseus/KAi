@@ -155,6 +155,12 @@ function tail(text: string, limit: number): string {
 export class AgentTerminal {
   /** One reusable session per shell and folder, so `cd` and environment carry from one command to the next. */
   private readonly reusable = new Map<string, string>();
+  /**
+   * Sessions whose last command has not finished (a dev server, or anything that outlived its wait), by session id,
+   * with that command. Text sent to one goes to the running program, not to a shell: a `curl` typed into a session
+   * that held a dev server waited behind it forever. Such a session is never handed out again on its own.
+   */
+  private readonly busy = new Map<string, string>();
 
   constructor(
     private readonly terminal: AgentTerminalPort,
@@ -187,6 +193,9 @@ export class AgentTerminal {
     if (!command) throw new Error('`command` is empty.');
     const timeoutMs = Math.min(Math.max(input.timeoutMs ?? DEFAULT_TIMEOUT_MS, 1_000), MAX_TIMEOUT_MS);
     if (isDevServerCommand(command)) await this.refuseSecondServer(command, input);
+    if (input.sessionId && this.busy.has(input.sessionId) && this.terminal.get(input.sessionId)) {
+      throw new Error(`Session ${input.sessionId} is still running \`${this.busy.get(input.sessionId)!.slice(0, 120)}\`, so a command sent there would wait behind it. Run this without session_id (KAI opens a free session), or stop that session first with terminal_stop.`);
+    }
     const session = await this.sessionFor(input);
     const shell = this.shellOf(session);
     // A reused session still sits wherever the last task `cd`'d to. Without an explicit session, every call starts in
@@ -204,6 +213,7 @@ export class AgentTerminal {
         stopOutput();
         stopExit();
         const text = cleanOutput(stripAnsi(seen), nonce, command);
+        if (timedOut) this.markBusy(session.id, command, pattern, seen);
         resolve({ sessionId: session.id, shell, exitCode, timedOut, output: tail(text, MAX_OUTPUT_CHARS), ...(folder ? { startedIn: folder } : {}) });
       };
       const stopOutput = this.terminal.onOutput((id, data) => {
@@ -298,6 +308,24 @@ export class AgentTerminal {
     return tail(stripAnsi(buffer), Math.min(Math.max(maxChars, 200), MAX_OUTPUT_CHARS));
   }
 
+  /**
+   * A session whose command outlived its wait: it leaves the reusable set, and is free again only when that command's
+   * end marker finally prints (a long build that finishes later) or the session exits.
+   */
+  private markBusy(sessionId: string, command: string, pattern: RegExp, seenSoFar: string): void {
+    if (!this.terminal.get(sessionId)) return;
+    this.busy.set(sessionId, command);
+    for (const [key, id] of this.reusable) if (id === sessionId) this.reusable.delete(key);
+    let seen = seenSoFar;
+    const release = (): void => { this.busy.delete(sessionId); stopOutput(); stopExit(); };
+    const stopOutput = this.terminal.onOutput((id, data) => {
+      if (id !== sessionId) return;
+      seen = (seen + data).slice(-20_000);
+      if (pattern.test(stripAnsi(seen))) release();
+    });
+    const stopExit = this.terminal.onExit((id) => { if (id === sessionId) release(); });
+  }
+
   /** Raw keystrokes, for a prompt a command stopped on. End a line with `\r` to press Enter. */
   write(sessionId: string, input: string): void {
     if (!this.terminal.write(sessionId, input)) throw new Error(`There is no terminal session ${sessionId}.`);
@@ -335,7 +363,7 @@ export class AgentTerminal {
     const cwd = input.cwd?.trim() || project?.path || '';
     const key = `${shell}|${cwd}`;
     const kept = this.reusable.get(key);
-    const live = kept ? this.terminal.get(kept) : null;
+    const live = kept && !this.busy.has(kept) ? this.terminal.get(kept) : null;
     if (live) return live;
     const started = await this.start({ shell, ...(cwd ? { cwd } : {}) });
     this.reusable.set(key, started.id);

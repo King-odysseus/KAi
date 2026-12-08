@@ -330,3 +330,22 @@ describe('the real terminal', () => {
     expect(events.some((event) => event.kind === 'agent-session')).toBe(true);
   });
 });
+
+describe('a session still running a command', () => {
+  it('is not handed the next command, which gets a free session instead', async () => {
+    const port = fakePort();
+    const write = port.write;
+    // A dev server never prints the end marker: it keeps the session.
+    port.write = (id, data) => (data.includes('npm run dev') ? true : write(id, data));
+    const terminal = new AgentTerminal(port, context, () => ['gitbash']);
+    const server = await terminal.run({ command: 'npm run dev', cwd: os.homedir(), timeoutMs: 1_000 });
+    expect(server.timedOut).toBe(true);
+    const curl = await terminal.run({ command: 'curl -s localhost:3000/login', cwd: os.homedir() });
+    expect(curl.exitCode).toBe(0);
+    expect(curl.sessionId).not.toBe(server.sessionId);
+    await expect(terminal.run({ command: 'curl -s localhost:3000', sessionId: server.sessionId })).rejects.toThrow(/still running `npm run dev`/);
+    // Once the server's session is gone, nothing is held against it.
+    terminal.stop(server.sessionId);
+    expect((await terminal.run({ command: 'echo again', cwd: os.homedir() })).exitCode).toBe(0);
+  });
+});
