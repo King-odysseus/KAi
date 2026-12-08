@@ -105,6 +105,8 @@ export interface AutoSessionPorts {
   /** The step file for a local builder: written per stepped brief, ticked per step, its notes read by the Architect. */
   writeSteps?(projectId: string, conversationId: string, brief: ArchitectBrief, task: string): Promise<string>;
   tickStep?(projectId: string, conversationId: string, index: number): Promise<void>;
+  /** Makes the brief's steps the task plan (and ticking a step ticks the plan), so the plan is the Architect's. */
+  seedPlan?(projectId: string, conversationId: string, steps: readonly string[]): Promise<void>;
   stepNotes?(projectId: string, conversationId: string): Promise<string>;
   getConversation(conversationId: string): Promise<ConversationRecord | null>;
   saveConversation(conversation: ConversationRecord): Promise<ConversationRecord>;
@@ -864,6 +866,7 @@ export class DesktopAutoSession {
       return implementPrompt(brief, input.prompt, label);
     }
     if (this.ports.writeSteps) await this.ports.writeSteps(input.projectId, conversationId, brief, input.prompt).catch(() => undefined);
+    await this.ports.seedPlan?.(input.projectId, conversationId, steps).catch(() => undefined);
     arch.step = 0;
     this.record(conversationId, active.ownerWindowId, 'info', `${label} is a local model, so the brief runs as ${steps.length} short steps, each a fresh turn.`);
     return stepPrompt(brief, input.prompt, label, 0, this.ports.writeSteps ? stepFilePath(conversationId) : undefined);

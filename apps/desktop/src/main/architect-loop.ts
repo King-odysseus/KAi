@@ -433,6 +433,7 @@ export function stepInPrompt(brief: ArchitectBrief, task: string, why: string, m
     `Original request:\n${task}`,
     `Current brief:\n${briefText(brief)}`,
     `What changed in the project so far:\n${material || '(nothing yet)'}`,
+    'Break the work that is left into smaller, more concrete pieces than the last brief did: name the exact file and the exact change in each, so the Implementer cannot get stuck on the same thing again. Anything that needs a command, a browser or an edit goes to the Implementer as a step, never to you.',
     `Finish your reply with its own line, a new brief that includes whatever the Implementer was missing:\n${ARCHITECT_BRIEF_SENTINEL} ${briefShape(workerLabel, smallBuilder)}`,
     ...(smallBuilder ? [`${STEPS_NOTE} Steps already done stay done: list only what is left.`] : []),
     ...(workerLabel ? [WORKER_PLAN_NOTE(workerLabel)] : []),

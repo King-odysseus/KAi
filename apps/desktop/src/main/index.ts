@@ -41,7 +41,7 @@ import { ensureOpenPencilRunning, readOpenPencilDiscovery } from './open-pencil-
 import { DesktopChangeReviewer } from './change-review';
 import { loadFileAgents, withFileAgents } from './file-agents';
 import { configureCopyCheckpoints } from './copy-checkpoints';
-import { readPlan, writePlan } from './plan-store';
+import { readPlan, seedPlanFromSteps, tickNextPlanItem, writePlan } from './plan-store';
 import { DesktopPlanReviewer, mergePlanItems } from './plan-review';
 import { coverageNote, isSourceNeedingCoverage, testNamedFor } from './check-coverage';
 import { jobFileFromArgv, processHeadlessJobFile } from './headless';
@@ -1770,7 +1770,12 @@ async function startApplication(): Promise<void> {
       return isLocalProvider(connection.provider) || modelHostOf(connection, current) === 'own-hardware';
     },
     writeSteps: async (projectId, conversationId, brief, task) => writeStepFile(await projectRootFor(projectId), conversationId, brief, task),
-    tickStep: async (projectId, conversationId, index) => tickStepInFile(await projectRootFor(projectId), conversationId, index),
+    tickStep: async (projectId, conversationId, index) => {
+      const root = await projectRootFor(projectId);
+      await tickStepInFile(root, conversationId, index);
+      await tickNextPlanItem(root, conversationId, new Date().toISOString()).catch(() => undefined);
+    },
+    seedPlan: async (projectId, conversationId, steps) => { await seedPlanFromSteps(await projectRootFor(projectId), conversationId, steps, new Date().toISOString()); },
     stepNotes: async (projectId, conversationId) => readStepNotes(await projectRootFor(projectId), conversationId),
     getConversation: (conversationId) => conversations.get(conversationId),
     saveConversation: async (conversation) => { await conversations.save(conversation); return conversation; },

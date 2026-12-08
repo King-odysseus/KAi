@@ -69,3 +69,26 @@ export async function writePlan(root: string, conversationId: string | undefined
   await fs.writeFile(target, `${JSON.stringify(planSchema.parse(plan), null, 2)}\n`, 'utf8');
   return plan;
 }
+
+/**
+ * The Architect's steps become the task plan, so the plan is the Architect's and not whatever the builder wrote for itself.
+ * Steps already done stay done (a re-brief lists only what is left), the new ones follow as pending, and the first is
+ * marked active. Replaces the plan: the Architect's brief is the authority while a split run is stepping.
+ */
+export async function seedPlanFromSteps(root: string, conversationId: string, steps: readonly string[], now: string): Promise<Plan | null> {
+  const texts = steps.map((step) => step.replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, 300)).filter(Boolean).slice(0, 40);
+  if (texts.length === 0) return null;
+  const kept = ((await readPlan(root, conversationId))?.items ?? []).filter((item) => item.state === 'done').slice(0, 10);
+  const items: PlanItem[] = [...kept, ...texts.map((text, index): PlanItem => ({ text, state: index === 0 ? 'active' : 'pending' }))];
+  return writePlan(root, conversationId, items, now);
+}
+
+/** Marks the next unfinished plan item done and the one after it active. Steps are ticked in order, so position is enough. */
+export async function tickNextPlanItem(root: string, conversationId: string, now: string): Promise<Plan | null> {
+  const plan = await readPlan(root, conversationId);
+  if (!plan) return null;
+  const at = plan.items.findIndex((item) => item.state !== 'done');
+  if (at < 0) return plan;
+  const items = plan.items.map((item, index): PlanItem => (index === at ? { ...item, state: 'done' } : index === at + 1 ? { ...item, state: 'active' } : item));
+  return writePlan(root, conversationId, items, now);
+}
