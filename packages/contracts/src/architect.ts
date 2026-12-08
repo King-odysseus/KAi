@@ -136,6 +136,11 @@ export const architectBriefSchema = z
     oneTestCommand: z.string().trim().max(300).optional(),
     /** What has to run before the tests see a change (a build, a compile), when the tests read built output. */
     buildCommand: z.string().trim().max(300).optional(),
+    /**
+     * True when there is nothing left to build: the work is done, and at most a commit or push the run cannot make is
+     * left. The run then finishes instead of sending the Implementer off to invent work around it.
+     */
+    nothingLeft: z.boolean().optional(),
   })
   .strict();
 export type ArchitectBrief = z.infer<typeof architectBriefSchema>;

@@ -101,8 +101,9 @@ import { awaitsTheUser } from './direct-provider-runtime';
 import { parseSupervisionReply, supervisionEligibility, supervisionPrompt, type RuntimeSupervisionCall } from './cloud-supervision';
 import { decideItsOwnApproval, decideRunHealthQuestion, itsOwnCliCommands, safestChoicePrompt } from './run-on-its-own-policy';
 import { lastReplyObject } from './reply-json';
-import { applyExecutionRulesToRequest, buildExecutionRulesBriefing, compactRules, injectRulesIntoProjects, plainDashes, RULES_MARKER, instructionsForTask, shouldCarryRules, withAutopilotException, withBuildException, withCrewException, withCrewReadOnlyException } from './execution-rules';
+import { applyExecutionRulesToRequest, buildExecutionRulesBriefing, compactRules, injectRulesIntoProjects, plainDashes, RULES_MARKER, instructionsForTask, shouldCarryRules, withAutopilotException, withBuildException, withCrewException, withCrewReadOnlyException, withNoRemoteException } from './execution-rules';
 import type { DesktopExecutionRules } from './execution-rules';
+import { asksToPublish, publishingState } from './publishing-state';
 import type { DesktopMcpRuntime } from './mcp-runtime';
 import type { Cognitive1Client } from './cognitive1-client';
 import { dataLocations, type DesktopPaths } from './paths';
@@ -2355,11 +2356,19 @@ export async function runConversationAgent(
     if (!buildGuard.rules(conversation.id)) buildGuard.set(conversation.id, { unattended: false, checkCommand: '' });
   }
   // A crew whose builders do not commit is told so inside the rules, which otherwise call commit and push mandatory.
+  let crewCommits = false;
   if (conversation.origin?.kind === 'crew') {
     const crewRun = await context.crew.get(conversation.origin.runId).catch(() => null);
     if (crewRun && !crewRun.config.commitWork) authoritativeRules = withCrewException(authoritativeRules);
+    crewCommits = crewRun?.config.commitWork === true;
     // The Lead, planners and reviewers only read; the session tools the rules ask for need an approval they cannot get.
     if (crewRun && request.autonomy === 'plan') authoritativeRules = withCrewReadOnlyException(authoritativeRules);
+  }
+  // A project that was never put under git, or has no remote, has nowhere for a push to go. Every run in it, on any
+  // model and from any screen, is told so inside the rules, unless the person's own words ask about committing.
+  const canPublish = await publishingState(workRoot).catch(() => 'remote' as const);
+  if (canPublish !== 'remote' && !asksToPublish(request.prompt ?? '')) {
+    authoritativeRules = withNoRemoteException(authoritativeRules, canPublish, crewCommits);
   }
   // A model on the person's own hardware gets the short form, after any exception has been added to the rules.
   if (ownModelRun) authoritativeRules = compactRules(authoritativeRules);

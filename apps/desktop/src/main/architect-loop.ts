@@ -259,7 +259,29 @@ export function briefText(brief: ArchitectBrief): string {
   return lines.join('\n\n');
 }
 
-export function planPrompt(task: string, label: string, workerLabel?: string, smallBuilder?: boolean): string {
+/**
+ * What the Architect is told when the run cannot commit or push (a build run, or a project with no repository or no
+ * remote). Without it the Architect wrote briefs whose only goal was proof that a refused commit was refused, round
+ * after round, because the standing rules call the commit mandatory and the work was otherwise done.
+ */
+export function noPublishLine(why: string, role: 'plan' | 'review'): string {
+  const finish = role === 'plan'
+    ? 'If the work is already done and only a commit or push would be left, there is nothing to build: set "nothingLeft": true in the brief, with the goal saying what is done.'
+    : 'If the work does what the request asks and only a commit or push is left, approve it.';
+  return `${why} So committing and pushing are never part of this work: do not put them, or proof that they are refused, in a brief, a "Done when" item or a correction, and never send work back because it is not committed or pushed. The person commits. ${finish}`;
+}
+
+/** The line a finished run closes on when it could not commit: the work is the person's to commit, said once. */
+export function readyToCommit(publishNote: string | null | undefined): string {
+  return publishNote ? ` Ready for you to commit: ${publishNote.charAt(0).toLowerCase()}${publishNote.slice(1)}` : '';
+}
+
+/** Why a run ended without building: the Architect found the work done, with at most a commit left for the person. */
+export function nothingLeftMessage(brief: ArchitectBrief, publishNote: string | null | undefined): string {
+  return `Nothing left to build: ${brief.goal}${readyToCommit(publishNote)}`;
+}
+
+export function planPrompt(task: string, label: string, workerLabel?: string, smallBuilder?: boolean, publishNote?: string | null): string {
   return [
     `[Architect · ${label}]`,
     'You are the Architect. Another agent, the Implementer, will write the code; you only plan. You are read-only: do not edit files or run commands that change anything. Read what you need to plan well.',
@@ -270,6 +292,7 @@ export function planPrompt(task: string, label: string, workerLabel?: string, sm
     'Fill "oneTestCommand" with the exact command that runs a single test file here (read package.json scripts and the test setup), and "buildCommand" if the tests read built output. A builder that has to work these out spends most of its turn on it.',
     ...(smallBuilder ? [STEPS_NOTE] : []),
     ...(workerLabel ? [WORKER_PLAN_NOTE(workerLabel)] : []),
+    ...(publishNote ? [noPublishLine(publishNote, 'plan')] : []),
   ].join('\n\n');
 }
 
@@ -374,7 +397,7 @@ export function checkFailedVerdict(check: BriefCheck, summary: string): Architec
   };
 }
 
-export function reviewPrompt(brief: ArchitectBrief, task: string, material: string, implementerNote: string, label: string, check?: BriefCheck | null, withWorker = false): string {
+export function reviewPrompt(brief: ArchitectBrief, task: string, material: string, implementerNote: string, label: string, check?: BriefCheck | null, withWorker = false, publishNote?: string | null): string {
   return [
     `[Architect · ${label}]`,
     'You are the Architect, reviewing the Implementer\'s work. You are read-only: do not edit files. Judge the work against the brief\'s "Done when" list and the original request. Be strict and specific: name what is wrong, not that it "could be better".',
@@ -383,6 +406,7 @@ export function reviewPrompt(brief: ArchitectBrief, task: string, material: stri
     `The Implementer's closing note:\n${implementerNote.slice(-2_500) || '(none)'}`,
     `What changed in the project:\n${material || '(no changes were found in the working tree)'}`,
     ...(check ? [checkSection(check)] : []),
+    ...(publishNote ? [noPublishLine(publishNote, 'review')] : []),
     [
       'Decide:',
       '- "approve": every "Done when" item holds.',
@@ -425,7 +449,7 @@ export function workerCorrectionPrompt(verdict: ArchitectVerdict, brief: Archite
   ].join('\n\n');
 }
 
-export function stepInPrompt(brief: ArchitectBrief, task: string, why: string, material: string, label: string, workerLabel?: string, smallBuilder?: boolean): string {
+export function stepInPrompt(brief: ArchitectBrief, task: string, why: string, material: string, label: string, workerLabel?: string, smallBuilder?: boolean, publishNote?: string | null): string {
   return [
     `[Architect · ${label}]`,
     'You are the Architect, and the Implementer is stuck. You are read-only: do not edit files and do not write the code yourself. Work out what is going wrong, then either give a corrected brief or point the Implementer in the right direction.',
@@ -437,6 +461,7 @@ export function stepInPrompt(brief: ArchitectBrief, task: string, why: string, m
     `Finish your reply with its own line, a new brief that includes whatever the Implementer was missing:\n${ARCHITECT_BRIEF_SENTINEL} ${briefShape(workerLabel, smallBuilder)}`,
     ...(smallBuilder ? [`${STEPS_NOTE} Steps already done stay done: list only what is left.`] : []),
     ...(workerLabel ? [WORKER_PLAN_NOTE(workerLabel)] : []),
+    ...(publishNote ? [noPublishLine(publishNote, 'plan')] : []),
   ].join('\n\n');
 }
 
@@ -522,6 +547,11 @@ export interface TargetReadiness {
 }
 
 export interface ArchitectCoachPorts {
+  /**
+   * Why a run in this conversation cannot commit or push (a build run, or a project with no repository or no remote),
+   * or null when it can. `task` is the person's request: one that asks to commit or push keeps the commit in play.
+   */
+  publishingNote?(projectId: string, conversationId: string, task: string): Promise<string | null>;
   runAgent(request: AgentRunRequest, ownerWindowId: number): Promise<AgentRunResult>;
   /** Whether a target can run right now: a CLI that is signed in, an API with its key or its server reachable. */
   ready(target: RoleTarget): Promise<TargetReadiness>;
@@ -566,6 +596,8 @@ export interface CoachContext {
   onSwitch?: (message: string) => void;
   /** True when the Implementer is a local model: the Architect is asked for steps, and each runs as its own turn. */
   smallBuilder?: boolean;
+  /** Why this run cannot commit or push, when it cannot; set once per run from the `publishingNote` port. */
+  publishNote?: string | null;
 }
 
 /**
@@ -711,15 +743,24 @@ export class ArchitectCoach {
     void Promise.resolve(this.ports.record?.(projectId, note)).catch(() => undefined);
   }
 
+  /** Looks up, once per run, whether it can commit or push; the answer goes into every Architect prompt. */
+  async publishing(context: CoachContext, task: string): Promise<string | null> {
+    if (context.publishNote === undefined) {
+      context.publishNote = (await this.ports.publishingNote?.(context.projectId, context.base.conversationId, task).catch(() => null)) ?? null;
+    }
+    return context.publishNote;
+  }
+
   async plan(context: CoachContext, task: string): Promise<{ brief: ArchitectBrief; readable: boolean; label: string; fallbackUsed: boolean; costUsd: number }> {
-    const answer = await this.ask(context, (label) => planPrompt(task, label, this.workerLabel(context), context.smallBuilder), { ...(context.firstTurn ?? {}), splitRole: 'architect', taskText: task });
+    await this.publishing(context, task);
+    const answer = await this.ask(context, (label) => planPrompt(task, label, this.workerLabel(context), context.smallBuilder, context.publishNote), { ...(context.firstTurn ?? {}), splitRole: 'architect', taskText: task });
     let brief = parseBrief(answer.output);
     let costUsd = answer.costUsd;
     // A reply with no brief line (a refusal, or prose about its role) is asked for once more, in short, before the raw task stands in as the brief.
     if (!brief) {
       const retry = await this.ask(
         context,
-        (label) => `${planPrompt(task, label, this.workerLabel(context), context.smallBuilder)}
+        (label) => `${planPrompt(task, label, this.workerLabel(context), context.smallBuilder, context.publishNote)}
 
 Your last reply had no ${ARCHITECT_BRIEF_SENTINEL} line. Planning is your whole job here: the Implementer, not you, runs commands and edits files, so put anything that needs running or editing into the brief as steps for it. Reply with only a short brief that ends with the ${ARCHITECT_BRIEF_SENTINEL} line.`,
         { ...(context.firstTurn ?? {}), splitRole: 'architect', taskText: task },
@@ -764,6 +805,7 @@ Your last reply had no ${ARCHITECT_BRIEF_SENTINEL} line. Planning is your whole 
     /** The check, when the loop already ran it before asking for a review. */
     ranCheck?: BriefCheck | null,
   ): Promise<{ verdict: ArchitectVerdict; readable: boolean; label: string; fallbackUsed: boolean; costUsd: number; check: BriefCheck | null }> {
+    await this.publishing(context, task);
     const rawMaterial = await this.ports.reviewMaterial(context.projectId).catch(() => '');
     const material = trimReviewMaterial(rawMaterial);
     const check = ranCheck !== undefined ? ranCheck : await this.runBriefCheck(context.projectId, brief, signal);
@@ -771,7 +813,7 @@ Your last reply had no ${ARCHITECT_BRIEF_SENTINEL} line. Planning is your whole 
     const crossCheck = crossCheckReport(parseReport(implementerNote), rawMaterial);
     const guard = testGuardNote(weakenedTestFlags(rawMaterial));
     const note = `${implementerNote.slice(-2_500) || '(none)'}\n\n${crossCheck.lines.join('\n')}${guard ? `\n\n${guard}` : ''}`;
-    const answer = await this.ask(context, (label) => reviewPrompt(brief, task, material, note, label, check, splitWorker(context.split) !== null), { splitRole: 'architect', taskText: task });
+    const answer = await this.ask(context, (label) => reviewPrompt(brief, task, material, note, label, check, splitWorker(context.split) !== null, context.publishNote), { splitRole: 'architect', taskText: task });
     const parsed = parseVerdict(answer.output);
     // A failing check overrules an approval: the Architect read the diff, but the work does not do what the brief said.
     // So does a report that names changes the working tree does not have: an approval cannot rest on a claim nothing backs.
@@ -812,8 +854,9 @@ Your last reply had no ${ARCHITECT_BRIEF_SENTINEL} line. Planning is your whole 
     task: string,
     why: string,
   ): Promise<{ brief: ArchitectBrief; readable: boolean; label: string; fallbackUsed: boolean; costUsd: number }> {
+    await this.publishing(context, task);
     const material = trimReviewMaterial(await this.ports.reviewMaterial(context.projectId).catch(() => ''));
-    const answer = await this.ask(context, (label) => stepInPrompt(brief, task, why, material, label, this.workerLabel(context), context.smallBuilder), { splitRole: 'architect', taskText: task });
+    const answer = await this.ask(context, (label) => stepInPrompt(brief, task, why, material, label, this.workerLabel(context), context.smallBuilder, context.publishNote), { splitRole: 'architect', taskText: task });
     const next = parseBrief(answer.output);
     if (next) this.note(context.projectId, { kind: 'step-in', title: next.goal, lines: [`Why: ${why.slice(0, 400)}`, briefText(next)] });
     return { brief: next ?? brief, readable: next !== null, label: answer.label, fallbackUsed: answer.fallbackUsed, costUsd: answer.costUsd };
@@ -1150,6 +1193,7 @@ export class ArchitectLoop {
       this.record(conversationId, owner, 'architect', planned.readable
         ? `Brief ready (${planned.label}): ${brief.goal}`
         : `${planned.label} did not return a readable brief, so the task itself is the brief.`);
+      if (brief.nothingLeft) return this.settle(conversationId, owner, 'finished', nothingLeftMessage(brief, context.publishNote));
 
       // What one round builds: the Implementer first, then the Worker for the brief's routine steps when there are any.
       let stepCursor = 0;
@@ -1282,7 +1326,7 @@ export class ArchitectLoop {
             turns = turnsFor(brief);
             continue;
           }
-          return this.settle(conversationId, owner, 'finished', `Approved by the Architect after ${state.round} round${state.round === 1 ? '' : 's'}.`);
+          return this.settle(conversationId, owner, 'finished', `Approved by the Architect after ${state.round} round${state.round === 1 ? '' : 's'}.${readyToCommit(context.publishNote)}`);
         }
 
         revisionsInARow = verdict.verdict === 'revise' ? revisionsInARow + 1 : 0;
@@ -1331,6 +1375,7 @@ export class ArchitectLoop {
             stepCursor = 0;
             this.record(conversationId, owner, 'architect', stepped.readable ? `Stepped in with a new brief (${stepped.label}).` : 'Stepped in, but the new brief could not be read; the old one stands.');
           }
+          if (brief.nothingLeft) return this.settle(conversationId, owner, 'finished', nothingLeftMessage(brief, context.publishNote));
           steppedInSinceApproval = true;
           revisionsInARow = 0;
           turns = turnsFor(brief);

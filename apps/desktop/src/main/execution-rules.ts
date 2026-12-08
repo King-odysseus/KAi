@@ -146,7 +146,62 @@ export function instructionsForTask(markdown: string): string {
 }
 
 export function withBuildException(markdown: string): string {
-  return `${markdown.trim()}\n\n${BUILD_EXCEPTION}\n`;
+  return `${withoutCommitStep(markdown, NOT_THIS_RUN).trim()}\n\n${BUILD_EXCEPTION}\n`;
+}
+
+/**
+ * What stands where the commit rule was, for a run that does not commit. A note added at the end lost to a rule that
+ * says "non-negotiable" further up: a model tried the commit, KAI refused it, and later rounds were spent proving the
+ * refusal. So the rule itself is replaced, and the run is told that a commit being all that is left means it is done.
+ */
+export const NOT_THIS_RUN = 'Not in this run: KAI does not commit or push here. Leave your changes in the working tree; the person commits them. Do not run git commit or git push, do not record proof that they are refused, and do not report a missing commit as unfinished work. If committing is all that is left, the task is finished: say so in one line.';
+
+/** For a run that commits in a project with nowhere to push: the commit stays, the push goes. */
+export const COMMIT_WITHOUT_PUSH = 'Commit as the rules below say, but do not push: this project has no remote, so there is nowhere to push to. Do not add a remote or create a repository, and do not report a missing push as unfinished work.';
+
+/** A numbered rule or checklist step whose bold title is about committing and pushing, whatever its number. */
+const COMMIT_STEP = /^([ \t]*)(\d+)\.\s+\*\*[^*\n]*\bcommit\s*(?:and|&)\s*push\b[^*\n]*\*\*.*$/gim;
+
+/**
+ * The rules with every commit-and-push instruction replaced, in place, by `instead`: the numbered rule, the session
+ * checklist step and the Commit & Push section. Matched by wording, not by number, since the person can edit the rules.
+ */
+export function withoutCommitStep(markdown: string, instead: string): string {
+  const title = instead === COMMIT_WITHOUT_PUSH ? 'Commit, but do not push.' : 'Do not commit or push in this run.';
+  const replaced = markdown.replace(COMMIT_STEP, (_line, indent: string, number: string) => `${indent}${number}. **${title}** ${instead}`);
+  const heading = /^## Commit & Push\b.*$/m;
+  const start = replaced.search(heading);
+  if (start < 0) return replaced;
+  // A run that still commits keeps the section's how-to (message, what never to stage); only the push goes.
+  if (instead === COMMIT_WITHOUT_PUSH) return replaced.replace(/^git push[^\n]*\n/m, '');
+  const body = section(replaced.slice(start), heading);
+  return `${replaced.slice(0, start)}## Commit & Push\n\n${instead}\n\n${replaced.slice(start + body.length)}`;
+}
+
+export type NoRemoteState = 'no-repo' | 'no-remote';
+
+/**
+ * What a run in a project that cannot push is told, inside the rules, when the person has not asked about committing.
+ * A project with no repository, or none on GitHub, gets the work left in the folder and one line offering to set it up,
+ * instead of rounds spent on a push that has nowhere to go. `commits` keeps local commits for a run meant to make them
+ * (a Crew set to commit its work), which is possible with no remote but not with no repository.
+ */
+export function noRemoteException(state: NoRemoteState, commits = false): string {
+  const why = state === 'no-repo'
+    ? 'This project is not a git repository. Do not run git init, git add, git commit or git push, and leave your changes in the folder for the person.'
+    : commits
+      ? 'This project has no remote (no GitHub repository), so nothing can be pushed. Commit locally as asked, but do not push, add a remote or create a repository.'
+      : 'This project has no remote (no GitHub repository), so nothing can be pushed. Do not push, do not add a remote and do not create a repository, and do not commit unless the person asks. Leave your changes in the working tree for the person.';
+  const offer = state === 'no-repo'
+    ? 'In your closing reply, say once, in one line, that the project is not under git yet, and ask whether the person wants KAI to set up a repository.'
+    : 'In your closing reply, say once, in one line, that the project has no GitHub repository yet, and ask whether the person wants one created.';
+  return ['## Exception for projects without a remote', '', `${why} Missing commits and pushes are not unfinished work. ${offer} Every other rule still applies.`].join('\n');
+}
+
+/** The rules as a run in a project with no repository or no remote receives them. */
+export function withNoRemoteException(markdown: string, state: NoRemoteState, commits = false): string {
+  const instead = commits && state === 'no-remote' ? COMMIT_WITHOUT_PUSH : NOT_THIS_RUN;
+  return `${withoutCommitStep(markdown, instead).trim()}\n\n${noRemoteException(state, commits)}\n`;
 }
 
 /**
@@ -166,7 +221,7 @@ export function withCrewReadOnlyException(markdown: string): string {
 
 /** The rule set as a crew run receives it when builders are not to commit. */
 export function withCrewException(markdown: string): string {
-  return `${markdown.trim()}\n\n${CREW_EXCEPTION}\n`;
+  return `${withoutCommitStep(markdown, NOT_THIS_RUN).trim()}\n\n${CREW_EXCEPTION}\n`;
 }
 
 /**
@@ -184,7 +239,7 @@ export const SINGLE_STYLESHEET_RULE = [
 
 /** The rule set as an Autopilot run receives it: the standing rules, then the exception that overrides the commit step. */
 export function withAutopilotException(markdown: string): string {
-  return `${markdown.trim()}\n\n${AUTOPILOT_EXCEPTION}\n`;
+  return `${withoutCommitStep(markdown, NOT_THIS_RUN).trim()}\n\n${AUTOPILOT_EXCEPTION}\n`;
 }
 
 /**

@@ -41,12 +41,15 @@ import {
   type CoachContext,
   isSmallBuilder,
   stepPrompt,
+  nothingLeftMessage,
+  readyToCommit,
 } from './architect-loop';
 import { stepFilePath } from './step-file';
 import { formatDuration } from './autopilot';
 import type { WorkState } from './work-state';
 import { cooldownMs, detectRateLimit, RequestPacer, sleepAbortable } from './rate-limit';
 import { diagnoseRun, diagnosisLine } from './run-doctor';
+import { isPublishStep } from './publishing-state';
 
 /**
  * Auto mode: one task, one conversation, worked on its own until the agent says it is finished.
@@ -108,6 +111,11 @@ export interface AutoSessionPorts {
   /** Makes the brief's steps the task plan (and ticking a step ticks the plan), so the plan is the Architect's. */
   seedPlan?(projectId: string, conversationId: string, steps: readonly string[]): Promise<void>;
   stepNotes?(projectId: string, conversationId: string): Promise<string>;
+  /**
+   * Why a run in this conversation cannot commit or push (a build run, or a project with no repository or no remote),
+   * or null when it can. A plan item that is only a commit or push is then left for the person, not chased.
+   */
+  publishingNote?(projectId: string, conversationId: string, task: string): Promise<string | null>;
   getConversation(conversationId: string): Promise<ConversationRecord | null>;
   saveConversation(conversation: ConversationRecord): Promise<ConversationRecord>;
   /** Opens a blank conversation for the task, or for a split's remainder. */
@@ -150,6 +158,8 @@ interface ActiveAutoRun {
   controller: AbortController;
   ownerWindowId: number;
   done: Promise<void>;
+  /** A commit or push this run cannot make has been named for the person once. */
+  publishNoted?: boolean;
   /** The window has been taken to the conversation once; it is not dragged back on every turn. */
   opened: boolean;
   /** Set by `pause`: the loop stops starting turns until `resume`. */
@@ -512,9 +522,16 @@ export class DesktopAutoSession {
         : new Set<string>();
       // With the split on, the Architect plans first and the Implementer works from its brief. Both are checked to be
       // ready before any planning is paid for, so a dead agent fails here with its name on it, not halfway through.
+      // Whether this run can commit or push. When it cannot, a plan item that is only a commit or push is the person's.
+      const publishNote = active.architect
+        ? await this.coach!.publishing(active.architect.context, input.prompt)
+        : (await this.ports.publishingNote?.(input.projectId, conversationId, input.prompt).catch(() => null)) ?? null;
       if (active.architect) prompt = await this.architectPlan(input, conversationId, active);
       for (;;) {
         if (active.controller.signal.aborted) return this.settle(conversationId, owner, 'stopped', 'Auto was stopped.');
+        // The Architect found the work done, at its plan or a step-in: there is nothing for the Implementer to build.
+        const doneBrief = active.architect?.brief;
+        if (doneBrief?.nothingLeft) return this.settle(conversationId, owner, 'finished', nothingLeftMessage(doneBrief, publishNote));
         if (active.paused && !active.pendingAnswer) await this.pauseForHuman(conversationId, active, null, 'Paused. Press Resume and Auto carries on from here.');
         if (active.pendingAnswer) { prompt = active.pendingAnswer; displaySource = 'user'; active.pendingAnswer = null; }
 
@@ -665,8 +682,14 @@ export class DesktopAutoSession {
           }
         }
 
-        if (plan && planIsUnfinished(plan)) {
-          const open = openPlanItems(plan);
+        // A commit or push this run cannot make is left for the person, said once, and not chased round after round.
+        const leftForPerson = publishNote ? openPlanItems(plan).filter((item) => isPublishStep(item.text)) : [];
+        if (leftForPerson.length && !active.publishNoted) {
+          active.publishNoted = true;
+          this.record(conversationId, owner, 'info', `Left for you: ${leftForPerson.map((item) => item.text).join('; ')}.${readyToCommit(publishNote)}`);
+        }
+        const open = openPlanItems(plan).filter((item) => !leftForPerson.includes(item));
+        if (plan && planIsUnfinished(plan) && open.length) {
           this.record(conversationId, owner, 'info', `The plan still has ${open.length} item${open.length === 1 ? '' : 's'}; carrying on with the next one.`);
           // Judged the same way a failing check is: the same items and the same working tree twice running means
           // nothing is moving, however the model describes it.
@@ -692,7 +715,7 @@ export class DesktopAutoSession {
           // Said plainly rather than dressed up as verification that never happened.
           if (!(await this.acceptFinish(input, conversationId, active, changedBefore))) continue;
           return this.settle(conversationId, owner, 'finished',
-            `Finished, not verified: the agent said the task was done after ${turns(state.turnCount)}, with no check command to confirm it.`);
+            `Finished, not verified: the agent said the task was done after ${turns(state.turnCount)}, with no check command to confirm it.${readyToCommit(publishNote)}`);
         }
 
         // A run that only read and answered has nothing for the check to judge. Running it anyway, and handing the
@@ -702,7 +725,7 @@ export class DesktopAutoSession {
           if (sentBack) { prompt = sentBack; continue; }
           if (!(await this.acceptFinish(input, conversationId, active, changedBefore))) continue;
           return this.settle(conversationId, owner, 'finished',
-            `Finished after ${turns(state.turnCount)}. No files changed, so \`${command}\` was not run.`);
+            `Finished after ${turns(state.turnCount)}. No files changed, so \`${command}\` was not run.${readyToCommit(publishNote)}`);
         }
 
         this.phase(conversationId, owner, 'checking', `Checking with \`${command}\`.`);
@@ -719,7 +742,7 @@ export class DesktopAutoSession {
             .catch(() => null);
           if (coverage) this.record(conversationId, owner, 'info', coverage);
           if (!(await this.acceptFinish(input, conversationId, active, changedBefore))) continue;
-          return this.settle(conversationId, owner, 'finished', `Done: \`${command}\` passed after ${turns(state.turnCount)}.`);
+          return this.settle(conversationId, owner, 'finished', `Done: \`${command}\` passed after ${turns(state.turnCount)}.${readyToCommit(publishNote)}`);
         }
 
         const failure = `The check \`${command}\` failed${check.exitCode === null ? '' : ` (exit ${check.exitCode})`}. Fix the cause, do not weaken the check. Output:\n${check.output.slice(-TAIL_CHARS)}`;

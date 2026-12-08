@@ -1,0 +1,141 @@
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  COMMIT_WITHOUT_PUSH,
+  compactRules,
+  NOT_THIS_RUN,
+  withBuildException,
+  withCrewException,
+  withNoRemoteException,
+  withoutCommitStep,
+} from '../apps/desktop/src/main/execution-rules';
+import { asksToPublish, isPublishStep, publishingNote, publishingState } from '../apps/desktop/src/main/publishing-state';
+import { nothingLeftMessage, noPublishLine, planPrompt, readyToCommit, reviewPrompt } from '../apps/desktop/src/main/architect-loop';
+import { planPrompt as crewPlanPrompt } from '../apps/desktop/src/main/crew-prompts';
+
+const bundledRulesPath = path.resolve('apps/desktop/resources/agent-rules/Cognitive1-Rules.md');
+
+describe('commit rules for runs that cannot commit', () => {
+  it('replaces the mandatory commit rule in place, not with a note at the end', async () => {
+    const rules = await fs.readFile(bundledRulesPath, 'utf8');
+    expect(rules).toMatch(/ALWAYS commit and push before session end/);
+    for (const rewritten of [withBuildException(rules), withCrewException(rules), withNoRemoteException(rules, 'no-repo'), withNoRemoteException(rules, 'no-remote')]) {
+      expect(rewritten).not.toMatch(/ALWAYS commit and push/);
+      expect(rewritten).not.toMatch(/\*\*Commit and push\*\*/);
+      expect(rewritten).not.toMatch(/Required before every session end/);
+      expect(rewritten).not.toMatch(/^git push$/m);
+      expect(rewritten).toMatch(/30\. \*\*Do not commit or push in this run\.\*\*/);
+      // The rules around it are untouched.
+      expect(rewritten).toMatch(/31\. \*\*One logical change per commit\*\*/);
+      expect(rewritten).toMatch(/## Agent-Specific Rules/);
+    }
+  });
+
+  it('matches the commit rule by its wording, whatever number the person gave it', () => {
+    const rules = '## Rules\n\n4. **Commit and push often.** Always.\n5. **Be kind.**\n';
+    const rewritten = withoutCommitStep(rules, NOT_THIS_RUN);
+    expect(rewritten).toContain('4. **Do not commit or push in this run.**');
+    expect(rewritten).toContain('5. **Be kind.**');
+  });
+
+  it('keeps local commits, without the push, for a Crew that commits in a project with no remote', async () => {
+    const rules = await fs.readFile(bundledRulesPath, 'utf8');
+    const rewritten = withNoRemoteException(rules, 'no-remote', true);
+    expect(rewritten).toContain(`30. **Commit, but do not push.** ${COMMIT_WITHOUT_PUSH}`);
+    expect(rewritten).toMatch(/git commit -m/);
+    expect(rewritten).not.toMatch(/^git push$/m);
+    // With no repository at all there is nothing to commit to, even for that Crew.
+    expect(withNoRemoteException(rules, 'no-repo', true)).toMatch(/Do not run git init, git add, git commit or git push/);
+  });
+
+  it('offers to set up the repository once instead of chasing it', () => {
+    expect(withNoRemoteException('## Rules\n', 'no-remote')).toMatch(/ask whether the person wants one created/);
+    expect(withNoRemoteException('## Rules\n', 'no-repo')).toMatch(/ask whether the person wants KAI to set up a repository/);
+  });
+
+  it('carries the rewrite into the short form local models get', async () => {
+    const compact = compactRules(withNoRemoteException(await fs.readFile(bundledRulesPath, 'utf8'), 'no-repo'));
+    expect(compact).not.toMatch(/ALWAYS commit and push/);
+    expect(compact).toMatch(/Exception for projects without a remote/);
+  });
+});
+
+describe('publishing state', () => {
+  const git = (cwd: string, ...args: string[]): void => { execFileSync('git', args, { cwd, stdio: 'ignore' }); };
+
+  it('tells a folder never put under git, one with no remote, and one with a remote apart', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kai-publishing-'));
+    try {
+      const plain = path.join(root, 'plain');
+      const local = path.join(root, 'local');
+      const remote = path.join(root, 'remote');
+      await Promise.all([fs.mkdir(plain), fs.mkdir(local), fs.mkdir(remote)]);
+      git(local, 'init', '-q');
+      git(remote, 'init', '-q');
+      git(remote, 'remote', 'add', 'origin', 'https://example.invalid/repo.git');
+      expect(await publishingState(plain, 1)).toBe('no-repo');
+      expect(await publishingState(local, 1)).toBe('no-remote');
+      expect(await publishingState(remote, 1)).toBe('remote');
+      // A folder inside another repository has none of its own.
+      const nested = path.join(local, 'app');
+      await fs.mkdir(nested);
+      expect(await publishingState(nested, 1)).toBe('no-repo');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('names why, or nothing when the project can push', () => {
+    expect(publishingNote('no-repo')).toMatch(/not a git repository/);
+    expect(publishingNote('no-remote')).toMatch(/no remote/);
+    expect(publishingNote('remote')).toBeNull();
+  });
+
+  it('leaves the rules alone when the person asks about committing', () => {
+    expect(asksToPublish('commit this and push it')).toBe(true);
+    expect(asksToPublish('create a GitHub repo for it')).toBe(true);
+    expect(asksToPublish('continue')).toBe(false);
+  });
+
+  it('picks out plan items that are only a commit or push', () => {
+    for (const item of ['Commit the staged changes', 'git push', 'Push to GitHub', 'Stage and commit the work', '- Commit', 'Record the commit refusal as blocked by policy', 'Create a commit for phase 2']) {
+      expect(isPublishStep(item), item).toBe(true);
+    }
+    for (const item of ['Fix the pre-commit hook', 'Write the commit message format doc', 'Add a push notification', 'Build the ledger page']) {
+      expect(isPublishStep(item), item).toBe(false);
+    }
+  });
+});
+
+describe('the Architect when the run cannot commit', () => {
+  const note = 'This is a build run, and KAI never commits or pushes in one.';
+  const brief = { goal: 'Ledger page built', files: [], avoid: [], doneChecks: ['It renders'] };
+
+  it('is told in the plan and the review, and how to finish', () => {
+    const plan = planPrompt('continue', 'Architect', undefined, false, note);
+    expect(plan).toContain(note);
+    expect(plan).toMatch(/"nothingLeft": true/);
+    const review = reviewPrompt(brief, 'continue', '', '', 'Architect', null, false, note);
+    expect(review).toMatch(/never send work back because it is not committed/);
+    expect(review).toMatch(/only a commit or push is left, approve it/);
+    expect(planPrompt('continue', 'Architect')).not.toMatch(/nothingLeft/);
+    expect(noPublishLine(note, 'plan')).toMatch(/The person commits/);
+  });
+
+  it('closes a finished run on one line for the person', () => {
+    expect(readyToCommit(null)).toBe('');
+    expect(readyToCommit(note)).toBe(' Ready for you to commit: this is a build run, and KAI never commits or pushes in one.');
+    expect(nothingLeftMessage(brief, note)).toMatch(/^Nothing left to build: Ledger page built Ready for you to commit/);
+  });
+});
+
+describe('the Crew Lead', () => {
+  it('does not plan commit tasks when builders do not commit', () => {
+    const config = { roles: [], commitWork: false } as unknown as Parameters<typeof crewPlanPrompt>[1];
+    expect(crewPlanPrompt('Build it', config, '', { tasks: [] })).toMatch(/Never plan a task, or write a criterion, to commit/);
+    expect(crewPlanPrompt('Build it', { ...config, commitWork: true }, '', { tasks: [] })).not.toMatch(/Never plan a task, or write a criterion, to commit/);
+  });
+});

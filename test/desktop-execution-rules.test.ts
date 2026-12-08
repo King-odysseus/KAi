@@ -89,7 +89,10 @@ describe('the Autopilot exception to committing', () => {
     const rules = await new DesktopExecutionRules(bundledRulesPath).read();
     const forAutopilot = withAutopilotException(rules);
 
-    expect(forAutopilot.startsWith(rules)).toBe(true);
+    // The commit rule itself is replaced in place, so no "non-negotiable" line above the exception contradicts it.
+    expect(forAutopilot).not.toMatch(/ALWAYS commit and push/);
+    expect(forAutopilot.startsWith(rules.split('12. **Commit and push**')[0]!)).toBe(true);
+    expect(forAutopilot).toContain('31. **One logical change per commit**');
     expect(forAutopilot.trimEnd().endsWith(AUTOPILOT_EXCEPTION)).toBe(true);
     // And it reaches the agent through the same briefing every other run gets, between the same markers.
     const briefing = buildExecutionRulesBriefing(forAutopilot);
