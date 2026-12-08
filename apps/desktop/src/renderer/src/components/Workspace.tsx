@@ -13,6 +13,7 @@ import { steerWaitingNotice } from '../run-controls';
 import { PlanStrip, usePlanProgress } from './PlanStrip';
 import { EqualizerPanel } from './EqualizerPanel';
 import { Markdown } from './Markdown';
+import { ThinkingBox } from './AssistantMarkdown';
 import { useAutoStatus } from './use-auto-status';
 import { useDirectApiModels } from '../use-direct-api-models';
 import { Pill } from './Pill';
@@ -2175,12 +2176,7 @@ export function WorkspaceView({
                 the activity, and one line under the newest message says the run is still going. */}
             {/* A model that reasons before it acts (DeepSeek) shows its reasoning as it streams, so a long think is not
                 a silent screen. It goes as soon as the model acts or answers. */}
-            {running && thinkingText.trim() && (
-              <section className="my-1.5 rounded-md border border-[var(--border-soft)] px-2.5 py-1.5" aria-label="KAI is thinking">
-                <div className="flex items-center gap-2 text-xs text-[var(--text-dim)]"><Loader2 className="spin" size={12} /><span>Thinking</span></div>
-                <p className="m-0 mt-1 max-h-28 overflow-hidden whitespace-pre-wrap text-[11.5px] italic leading-relaxed text-[var(--text-dim)] [mask-image:linear-gradient(to_bottom,transparent,black_30%)]">{thinkingText.slice(-700)}</p>
-              </section>
-            )}
+            {running && <ThinkingBox text={thinkingText} />}
             {(running || paused || awaitingApproval) && !liveParts && !streamingText && !thinkingText.trim() && trailingInlineEvents.length === 0 && (
               <ActivityCard events={recentEvents} activity={activity} running={running} paused={paused} task={latestRequest} elapsedSeconds={elapsedSeconds} tokenEstimate={liveTokenEstimate} onOpenFile={onOpenFile} />
             )}

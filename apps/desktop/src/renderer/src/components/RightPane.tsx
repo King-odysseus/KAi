@@ -19,6 +19,7 @@ import { TabBar } from './ui/TabBar';
 import { UiButton } from './UiButton';
 import { GatewayFeedback } from './GatewayFeedback';
 import { Markdown } from './Markdown';
+import { AssistantMarkdown, ThinkingBox } from './AssistantMarkdown';
 import { Composer, ComposerInput, ComposerSend, ComposerStop, ComposerToolbar } from './ui/Composer';
 import { parseLeadIdeaProposal, type LeadIdeaProposal } from './lead-idea-proposal';
 import type { ConversationRecord, RoleTarget, LeadDeliverySettings, LeadAccess, TaskQueueSettings } from '@kai/contracts';
@@ -59,6 +60,7 @@ type RightPaneProps = ContextProps & {
   onSelectLeadChat: (id: string) => void;
   onNewLeadChat: () => void;
   leadStreamingText: string;
+  leadThinkingText?: string;
   leadRunning: boolean;
   leadError: string | null;
   leadApprovals: LeadApprovalItem[];
@@ -151,6 +153,7 @@ export function RightPane(props: RightPaneProps): ReactNode {
             onSelectConversation={props.onSelectLeadChat}
             onNewConversation={props.onNewLeadChat}
             streamingText={props.leadStreamingText}
+            thinkingText={props.leadThinkingText ?? ""}
             running={props.leadRunning}
             error={props.leadError}
             approvals={props.leadApprovals}
@@ -175,7 +178,7 @@ export function RightPane(props: RightPaneProps): ReactNode {
   );
 }
 
-export function LeadConversationPanel({ projectName, projectId, conversation, conversations = [], builderEnabled = true, onSelectConversation, onNewConversation, streamingText, running, error, approvals, inventory, savedCoach, composerTarget = null, queueSettings, builderConversations = [], onOpenBuilder, onReviewBuilder, onAsk, onStop, onClearError, onRespondApproval, onSendToBuilder, onChangeHandoffMode, onChangeAccess, onDecideEdit, onStartBuilder, onSaveReviewSettings, onReviewIdea }: {
+export function LeadConversationPanel({ projectName, projectId, conversation, conversations = [], builderEnabled = true, onSelectConversation, onNewConversation, streamingText, thinkingText = "", running, error, approvals, inventory, savedCoach, composerTarget = null, queueSettings, builderConversations = [], onOpenBuilder, onReviewBuilder, onAsk, onStop, onClearError, onRespondApproval, onSendToBuilder, onChangeHandoffMode, onChangeAccess, onDecideEdit, onStartBuilder, onSaveReviewSettings, onReviewIdea }: {
   builderConversations?: ConversationRecord[];
   onOpenBuilder?: (id: string) => void;
   onReviewBuilder?: (id: string, handoff: LeadHandoff, target: RoleTarget) => Promise<void>;
@@ -187,6 +190,7 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
   onSelectConversation?: (id: string) => void;
   onNewConversation?: () => void;
   streamingText: string;
+  thinkingText?: string;
   running: boolean;
   error: string | null;
   approvals: LeadApprovalItem[];
@@ -319,17 +323,17 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
             <span className="lead-turn-label">{turn.role === 'assistant' ? conversation?.leadReviewTurnIds?.includes(turn.id) ? 'Reviewer' : 'Lead' : conversation?.leadGeneratedTurns?.some((item) => item.id === turn.id) ? 'KAI' : 'You'}</span>
             {turn.role === 'assistant' ? parseLeadIdeaProposal(turn.text)
               ? <LeadIdeaProposalCard proposal={parseLeadIdeaProposal(turn.text)!} onReview={onReviewIdea} onChange={(message) => setMessage(message)} />
-              : <Markdown text={stripLeadEdit(leadExplanationFromReply(turn.text).replace(/LEAD_RESULT_REVIEW\s*\n[\s\S]*?\nEND_LEAD_RESULT_REVIEW/g, ''))} /> : conversation?.leadGeneratedTurns?.some((item) => item.id === turn.id) ? <details><summary>{conversation.leadGeneratedTurns.find((item) => item.id === turn.id)!.label}</summary><Markdown text={turn.text} /></details> : <p>{turn.text}</p>}
+              : <AssistantMarkdown text={stripLeadEdit(leadExplanationFromReply(turn.text).replace(/LEAD_RESULT_REVIEW\s*\n[\s\S]*?\nEND_LEAD_RESULT_REVIEW/g, ''))} /> : conversation?.leadGeneratedTurns?.some((item) => item.id === turn.id) ? <details><summary>{conversation.leadGeneratedTurns.find((item) => item.id === turn.id)!.label}</summary><AssistantMarkdown text={turn.text} /></details> : <p>{turn.text}</p>}
             {turn.role === 'assistant' && turn.gatewayRequestId && <GatewayFeedback requestId={turn.gatewayRequestId} />}
             {conversation?.leadEditProposals?.filter((proposal) => proposal.turnId === turn.id).map((proposal) => <LeadEditCard key={proposal.id} proposal={proposal} disabled={running || (conversation.leadAccess ?? 'read-only') === 'read-only'} onDecide={onDecideEdit} />)}
             {turn.role === 'assistant' && !hasLeadEdit(turn.text) && !parseLeadIdeaProposal(turn.text) && leadTaskFromReply(turn.text) && <LeadTaskCard task={leadTaskFromReply(turn.text)!} builderEnabled={builderEnabled} onSend={onSendToBuilder} onChange={setMessage} mode={conversation?.leadRecoveryTurnIds?.includes(turn.id) ? leadHandoffMode(conversation) === 'discuss' ? 'discuss' : 'ask' : leadHandoffMode(conversation)} canStart={!running && Boolean(runnableLeadTask(conversation!, turn.id))} sent={conversation?.leadDispatchedTurnIds?.includes(turn.id)} held={Boolean(leadOpenQuestion(turn.text)) && turn.id === conversation?.turns.at(-1)?.id} onStart={onStartBuilder ? () => onStartBuilder(turn.id) : undefined} />}
             {conversation && <LeadRunLinks leadId={conversation.id} turns={conversation.turns} turnId={turn.id} conversations={builderConversations} target={selection.target} reviewerTarget={conversation.leadDeliverySettings?.reviewer ?? null} inventory={inventory} running={running} onOpen={onOpenBuilder} onReview={onReviewBuilder} onRecovery={unavailableReason ? undefined : (builder, handoff, target) => onAsk(leadRecoveryPrompt(builder, handoff), target)} />}
           </article>
         ))}
-        {questionText && <div className="lead-question" role="status"><strong>Lead has a question for you</strong><Markdown text={questionText} /><small>Answer below. A Builder task waits until you have.</small></div>}
-        {streamingText && <article className="lead-turn assistant streaming"><span className="lead-turn-label">{conversation?.leadReplyRole?.role === 'reviewer' ? 'Reviewer' : 'Lead'} · {conversation?.leadReplyRole ? describeRole(conversation.leadReplyRole.target, {}, inventory).label : selectedLabel}</span><Markdown text={streamingText} /></article>}
+        {questionText && <div className="lead-question" role="status"><strong>Lead has a question for you</strong><AssistantMarkdown text={questionText} /><small>Answer below. A Builder task waits until you have.</small></div>}
+        {streamingText && <article className="lead-turn assistant streaming"><span className="lead-turn-label">{conversation?.leadReplyRole?.role === 'reviewer' ? 'Reviewer' : 'Lead'} · {conversation?.leadReplyRole ? describeRole(conversation.leadReplyRole.target, {}, inventory).label : selectedLabel}</span><AssistantMarkdown text={streamingText} /></article>}
         {conversation && projectId && queueSettings && !running && <LeadTaskQueue key={conversation.id} projectId={projectId} conversation={conversation} settings={queueSettings} onOpenTask={onOpenBuilder} />}
-        {running && !streamingText && <div className="lead-thinking"><LoaderCircle size={14} className="animate-spin" /> Thinking…</div>}
+        {running && thinkingText.trim() ? <ThinkingBox text={thinkingText} /> : running && !streamingText ? <div className="lead-thinking"><LoaderCircle size={14} className="animate-spin" /> Thinking…</div> : null}
       </div>
       <form className="lead-compose" onSubmit={(event) => { event.preventDefault(); send(); }}>
         <Composer className="lead-composer">

@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, CircleHelp, ExternalLink, Play, Search, X } from 'lucide-react';
 import { Markdown } from './Markdown';
+import { AssistantMarkdown } from './AssistantMarkdown';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_AWAY_POLICY } from '@kai/contracts';
 import type { CrewAwayPolicy, CrewChatEntry, CrewFeedEntry, CrewRun } from '@kai/contracts';
@@ -265,7 +266,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
             <div key={item.entry.id} className={`studio-bubble ${item.entry.from === 'you' ? 'user' : 'ai'}`}>
               {item.entry.from === 'you' && TAG[item.entry.kind] && <small className="crew-chat-tag">{TAG[item.entry.kind]}</small>}
               {/* The Lead writes in markdown (bold, lists, code); the person's own words are shown as typed. */}
-              {item.entry.from === 'lead' ? <Markdown text={item.entry.text} /> : <span className="crew-chat-text">{item.entry.text}</span>}
+              {item.entry.from === 'lead' ? <AssistantMarkdown text={item.entry.text} /> : <span className="crew-chat-text">{item.entry.text}</span>}
               {/* A message that was taken as a question can be sent again as work, which is what the Lead points to. */}
               {item.entry.from === 'you' && item.entry.kind === 'ask' && (
                 <UiButton type="button" className="composer-text-button crew-run-as-work" disabled={working} onClick={() => void send(phaseRoute, item.entry.text)} title="Send this same message again as work for the crew">

@@ -15,6 +15,7 @@ import { ImageCard } from './ImageAttachment';
 import { Card } from './ui/Card';
 import { buildFoundationPrompt, buildPagePrompt, filterScreens, parseFlows, parsePages, screenRows, screenTitleKey, type DesignContext, type DesignPromptMode } from '../flow-diagram';
 import { Markdown } from './Markdown';
+import { AssistantMarkdown } from './AssistantMarkdown';
 import {
   ARTIFACT_KINDS,
   ARTIFACT_PATHS,
@@ -3465,7 +3466,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
               </label>
               <div className="studio-design-chat-thread" aria-live="polite">
                 {designChatMessages.length === 0 && <p className="studio-note">For example: “Academic sessions and terms already exists at /admin/setup/terms. Please find the existing page and sync the board.”</p>}
-                {designChatMessages.map((item, index) => <p key={`${item.role}-${index}`} className={`studio-chat-message ${item.role}`}><strong>{item.role === 'user' ? 'You' : 'Design AI'}</strong><br />{item.text}</p>)}
+                {designChatMessages.map((item, index) => <div key={`${item.role}-${index}`} className={`studio-chat-message ${item.role}`}><strong>{item.role === 'user' ? 'You' : 'Design AI'}</strong>{item.role === 'user' ? <p>{item.text}</p> : <AssistantMarkdown text={item.text} />}</div>)}
               </div>
               {designChatImage && <p className="studio-note">Screenshot attached: {designChatImage.name} <UiButton type="button" className="composer-text-button" onClick={() => setDesignChatImage(null)}>Remove</UiButton></p>}
               <Composer>
@@ -3751,7 +3752,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                     <p>For example: “Add a parent portal with a report card page.” “Register is the sign-up screen, just named differently.” “The old dashboard is not needed.”</p>
                   </div>
                 )}
-                {planChatMessages.map((item, index) => <p key={`${item.role}-${index}`} className={`studio-chat-message ${item.role}`}><strong>{item.role === 'user' ? 'You' : 'Studio'}</strong><br />{item.text}</p>)}
+                {planChatMessages.map((item, index) => <div key={`${item.role}-${index}`} className={`studio-chat-message ${item.role}`}><strong>{item.role === 'user' ? 'You' : 'Studio'}</strong>{item.role === 'user' ? <p>{item.text}</p> : <AssistantMarkdown text={item.text} />}</div>)}
                 {planPhase && (
                   <p className="studio-chat-message assistant studio-chat-pending" role="status">
                     <strong>Studio</strong><br />

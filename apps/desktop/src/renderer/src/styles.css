@@ -14476,3 +14476,9 @@ button.tool-call-head:hover strong { color: var(--mint); }
 .bwm-summary-files li, .bwm-summary-digest li { padding: 2px 0; overflow-wrap: anywhere; }
 .bwm-summary-files li span { color: var(--text-muted); margin-left: 6px; }
 .bwm-summary p { margin: 8px 0 0; color: var(--text-muted); }
+
+/* The shared thinking box: what the model is reasoning about while it has not yet acted or answered, used by the
+   Workspace, the Lead chat and anywhere else an assistant streams. A dim italic so it reads as a preview, not the reply. */
+.assistant-thinking { margin: 6px 0; padding: 7px 10px; border: 1px dashed var(--border-soft); border-radius: 7px; background: color-mix(in srgb, var(--bg-panel) 60%, transparent); }
+.assistant-thinking-head { display: flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 10.5px; font-weight: 600; }
+.assistant-thinking-body { margin: 4px 0 0; max-height: 7em; overflow: hidden; color: var(--text-dim); font-size: 11px; font-style: italic; line-height: 1.5; white-space: pre-wrap; mask-image: linear-gradient(to bottom, transparent, black 30%); }

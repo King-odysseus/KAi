@@ -3605,6 +3605,7 @@ export function App(): ReactNode {
                 onStartLeadBuilder={(turnId) => leadHandoff.dispatch(turnId)}
                 onNewLeadChat={() => { void createLeadChat(); }}
                 leadStreamingText={leadConversation ? streamingTextByConversation[leadConversation.id] ?? '' : ''}
+                leadThinkingText={leadConversation ? thinkingByConversation[leadConversation.id] ?? '' : ''}
                 leadRunning={Boolean(leadConversation && runningConversationIds.includes(leadConversation.id))}
                 leadError={leadConversation ? leadErrors[leadConversation.id] ?? null : null}
                 leadApprovals={pendingApprovals.filter((item) => item.conversationId === leadConversation?.id)}
