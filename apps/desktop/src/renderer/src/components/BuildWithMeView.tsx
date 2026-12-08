@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AssistantMarkdown } from './AssistantMarkdown';
+import { AssistantMarkdown, ThinkingBox } from './AssistantMarkdown';
 import { buildChoice, defaultBuildMode, BUILD_STEPS, type AgentCapability, type AppSettings, type BuildAccess, type BuildCommit, type BuildMode, type BuildPace, type BuildTask, type BuildView, type IpcResponse, type RoleTarget } from '@kai/contracts';
 import { Cloud, GitCommitHorizontal, Settings2, Gauge, LoaderCircle, RotateCcw, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
 import { unwrap } from '../types';
@@ -29,7 +29,9 @@ const rememberedCommit = (): BuildCommit => (globalThis.localStorage?.getItem(CO
  * "Build with me": one conversation from a sentence to a checked change. The work is held by the main process; this
  * screen shows it and passes on what the person decides.
  */
-export function BuildWithMeView({ project, settings, agentCapabilities, approvals, onRespond, onTaskConversations, onOpenConversation, onReviewChanges }: {
+export function BuildWithMeView({ project, settings, agentCapabilities, approvals, onRespond, onTaskConversations, onOpenConversation, onReviewChanges, streams }: {
+  /** What each running conversation is writing and thinking right now, by conversation id. */
+  streams?: { text: Record<string, string>; thinking: Record<string, string> };
   project: { id: string; name: string } | null;
   settings: AppSettings;
   agentCapabilities: AgentCapability[];
@@ -247,6 +249,8 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
       {watchedTask && watching ? <div className="bwm-column"><BuildTaskWatch conversationId={watching} title={watchedTask.title} running={watchedTask.state === 'running'} decisions={taskDecisions.filter((item) => item.conversationId === watching).map((item) => item.message)} onBack={() => setWatching(null)} onOpenInWorkspace={onOpenConversation} /><BuildApprovals requests={waiting} onRespond={onRespond} /></div> : <div className="bwm-column">
         {!session && <p className="bwm-empty">Say what you want to build or change. The Planner reads the project, asks what it needs to know, and writes a one-page brief for you to correct. Nothing changes until you approve the tasks.</p>}
         {session?.messages.map((item) => <div key={item.id} className={`bwm-message ${item.role}`}><small>{item.role === 'you' ? 'You' : item.role === 'planner' ? 'Planner' : 'KAI'}</small>{item.role === 'you' ? <p>{item.text}</p> : <AssistantMarkdown text={item.text} />}</div>)}
+        {session?.planning && streams?.thinking[session.planning] && <ThinkingBox text={streams.thinking[session.planning]!} live={planning} role="Planner" />}
+        {planning && session?.planning && streams?.text[session.planning] && <div className="bwm-message planner"><small>Planner</small><AssistantMarkdown text={streams.text[session.planning]!} /></div>}
         {(error ?? session?.error) && <div className="bwm-card bwm-attention" role="alert">{error ?? session?.error}</div>}
 
         {!planning && session && step === 'describe' && session.questions.length > 0 && <QuestionsCard key={session.messages.at(-1)?.id} questions={session.questions} busy={busy || Boolean(blocked)} onAnswer={(text) => void send(text)} />}

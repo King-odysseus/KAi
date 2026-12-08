@@ -33,6 +33,7 @@ import { lenient, lenientIfZod } from '@kai/contracts';
 import { teachingDraftJsonSchema, teachingDraftPrompt } from './teaching-library';
 import { loadLearningStudioContext } from './learning-studio-context';
 import { modelFetch } from './model-transport';
+import { modelStream, readChatCompletionStream } from './model-stream';
 import type { ModelWaitStatus } from './model-transport';
 import { resolveGatewayAddress } from './gateway-address';
 import { rankProjectContextFiles } from './context-relevance';
@@ -881,6 +882,9 @@ export class DesktopLearningTutor {
     signal?: AbortSignal,
   ): Promise<{ ok: true; content: string; usage: LearningProviderUsage | null } | { ok: false; status: number; empty?: boolean; error: Error }> {
     try {
+      // A caller that wants to show the reply as it is written wraps the request in `modelStream.run`.
+      const sink = modelStream.getStore();
+      sink?.reset();
       const response = await fetchModel(chatCompletionsUrl(baseUrl), {
         method: 'POST',
         headers: {
@@ -890,6 +894,7 @@ export class DesktopLearningTutor {
         },
         body: JSON.stringify({
           model,
+          ...(sink ? { stream: true, stream_options: { include_usage: true } } : {}),
           // DeepSeek enables thinking by default. Structured tutor replies need the output budget for visible JSON.
           ...(new URL(baseUrl).hostname === 'api.deepseek.com' ? { thinking: { type: 'disabled' } } : {}),
           messages: [
@@ -911,7 +916,9 @@ export class DesktopLearningTutor {
         signal: requestSignal(signal, this.requestTimeoutMs),
       });
       if (!response.ok) return { ok: false, status: response.status, error: await providerFailure(response) };
-      const value = await response.json() as Record<string, unknown>;
+      const value = sink
+        ? (await readChatCompletionStream(response, sink, sink.replyField ?? null)).raw
+        : await response.json() as Record<string, unknown>;
       const content = chatOutputText(value);
       if (!content?.trim()) {
         return {

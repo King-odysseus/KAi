@@ -1,4 +1,4 @@
-import { ImageCard, ImageChip } from './ImageAttachment';
+import { AttachmentCard, ImageCard, ImageChip } from './ImageAttachment';
 import { TabBar } from './ui/TabBar';
 import { BuilderOutcome } from './BuilderOutcome';
 
@@ -7,6 +7,7 @@ import { AutoSettings } from './AutoSettings';
 import { ComposerRunDetails, ComposerRunLine, useComposerRun } from './ComposerRunLine';
 import { autoAccessNote, buildAutoStartRequest, readAutoSettings, taskScopeForFiles } from './auto-settings';
 import { kaiNote } from './kai-note';
+import { speakerOf } from './speaker';
 import { settleWithin } from '../async-deadline';
 import { composerLimitPolicy } from '../cost-visibility';
 import { steerWaitingNotice } from '../run-controls';
@@ -152,6 +153,7 @@ import { ActionsMenu } from './ui/ActionsMenu';
 import { PageHeader } from './ui/PageHeader';
 import { NoticeBanner } from './ui/NoticeBanner';
 import { OptionMenu, type OptionMenuOption } from './ui/OptionMenu';
+import { AnchoredPopover } from './ui/AnchoredPopover';
 import { OptionSection } from './ui/OptionSection';
 import type { LeadApiProviderChoice } from './lead-model-selection';
 import { withComposerModel } from '../conversation-api-provider';
@@ -525,6 +527,8 @@ export function WorkspaceView({
   const [sideOpen, setSideOpen] = useState(false);
   const [sideDraft, setSideDraft] = useState('');
   const [contextPickerOpen, setContextPickerOpen] = useState(false);
+  const plusButtonRef = useRef<HTMLButtonElement>(null);
+  const closeContextPicker = useCallback(() => { setContextPickerOpen(false); setFileQuery(''); }, []);
   const [fileQuery, setFileQuery] = useState('');
   const [fileResults, setFileResults] = useState<string[]>([]);
   const [contextBusy, setContextBusy] = useState(false);
@@ -1801,7 +1805,16 @@ export function WorkspaceView({
   const runActive = running || paused || awaitingApproval;
   const fixFindingStable = useLatestHandler(fixFinding);
   const renderInlineEvent = (event: PersistedEvent, defaultExpanded: boolean): ReactNode => <RunEventCard key={event.id} event={event} originalRequest={event.type === 'turn.changes' ? activeConversation?.turns.find((turn) => turn.id === event.turnId)?.text ?? '' : ''} projectId={activeProject?.id ?? null} reviewMode={profile.reviewMode} defaultExpanded={defaultExpanded} runActive={runActive} onAskKai={askKaiStable} onFixFinding={fixFindingStable} onOpenFile={onOpenFile} onReview={reviewTurnChanges} onUndo={restoreTurnChanges} onOpenVerification={onOpenVerification} />;
-  const renderInlineEvents = (events: readonly PersistedEvent[]): ReactNode => events.map((event) => isStepBlock(event)
+  const lastRunEvent = activeConversation?.events[activeConversation.events.length - 1];
+  /** The reasoning in each stretch of the run stays where it happened, folded; the one still being written is open. */
+  const renderThinking = (event: Extract<PersistedEvent, { type: 'text.delta' }>): ReactNode => {
+    const request = [...(activeConversation?.turns ?? [])].reverse().find((turn) => turn.role === 'user' && turn.createdAt <= event.timestamp)?.text;
+    const speaker = speakerOf(request);
+    return <ThinkingBox key={event.id} text={event.text} live={running && lastRunEvent?.id === event.id} {...(speaker ? { role: speaker } : {})} />;
+  };
+  const renderInlineEvents = (events: readonly PersistedEvent[]): ReactNode => events.map((event) => event.type === 'text.delta' && event.channel === 'thinking'
+    ? renderThinking(event)
+    : isStepBlock(event)
     ? <ToolStepBlock key={event.id} event={event} runActive={runActive} />
     : renderInlineEvent(event, isEditCall(event)));
   const timelineSummary = runDetails.reduce((summary, event) => {
@@ -1812,6 +1825,9 @@ export function WorkspaceView({
   }, { tools: 0, edits: 0, usage: 0 });
   const activity = deriveAgentActivity(recentEvents, running, paused, awaitingApproval, autoWaiting);
   const latestRequestText = [...(activeConversation?.turns ?? [])].reverse().find((turn) => turn.role === 'user')?.text ?? '';
+  /** The role the run in hand is working as, from the request it was given; saved replies take it from their own request. */
+  const liveSpeaker = running ? speakerOf(latestRequestText) : undefined;
+  const speakerFor = (turnIndex: number): string | undefined => visibleConversationTurns[turnIndex]?.role === 'assistant' ? speakerOf(visibleConversationTurns[turnIndex - 1]?.text) : undefined;
   const latestRequest = latestRequestText.replace(/\s+/g, ' ').trim().slice(0, 80) || undefined;
   // The composer's status line names only the step in hand ("Editing payment.service.ts"); the card holds the rest.
   const liveStep = running ? currentStep(deriveActivitySteps(recentEvents)) : null;
@@ -2131,13 +2147,13 @@ export function WorkspaceView({
                   const parts = runParts.get(turn.id);
                   const awaiting = Boolean(turn.awaitingAnswer) && !running && !pendingUser && index === visibleConversationTurns.length - 1;
                   if (!parts) {
-                    return <MessageTurn turn={turn} brainReady={brainReady} onSaveToBrain={setBrainDraft} onBranch={onBranchTurn} onRewind={onRewindTurn} onSaveRecipe={saveTurnAsRecipeStable} onOpenFile={onOpenFile} awaitingAnswer={awaiting} onAnswer={queueOrSendStable} />;
+                    return <MessageTurn turn={turn} speaker={speakerFor(index)} brainReady={brainReady} onSaveToBrain={setBrainDraft} onBranch={onBranchTurn} onRewind={onRewindTurn} onSaveRecipe={saveTurnAsRecipeStable} onOpenFile={onOpenFile} awaitingAnswer={awaiting} onAnswer={queueOrSendStable} />;
                   }
                   const lastText = parts.map((part) => part.kind).lastIndexOf('text');
                   const firstText = parts.findIndex((part) => part.kind === 'text');
                   return parts.map((part, partIndex) => part.kind === 'events'
                     ? <Fragment key={`events-${partIndex}`}>{renderInlineEvents(part.events)}</Fragment>
-                    : <MessageTurn key={`text-${partIndex}`} turn={turn} partText={part.text} partFirst={partIndex === firstText} partLast={partIndex === lastText} brainReady={brainReady} onSaveToBrain={setBrainDraft} onBranch={onBranchTurn} onRewind={onRewindTurn} onSaveRecipe={saveTurnAsRecipeStable} onOpenFile={onOpenFile} awaitingAnswer={awaiting} onAnswer={queueOrSendStable} />);
+                    : <MessageTurn key={`text-${partIndex}`} turn={turn} speaker={speakerFor(index)} partText={part.text} partFirst={partIndex === firstText} partLast={partIndex === lastText} brainReady={brainReady} onSaveToBrain={setBrainDraft} onBranch={onBranchTurn} onRewind={onRewindTurn} onSaveRecipe={saveTurnAsRecipeStable} onOpenFile={onOpenFile} awaitingAnswer={awaiting} onAnswer={queueOrSendStable} />);
                 })()}
               </Fragment>
             ))}
@@ -2167,17 +2183,16 @@ export function WorkspaceView({
               ? liveParts.map((part, partIndex) => part.kind === 'events'
                 ? <Fragment key={`live-events-${partIndex}`}>{renderInlineEvents(part.events)}</Fragment>
                 : <article key={`live-text-${partIndex}`} className={`message assistant${partIndex === liveParts.length - 1 ? ' streaming' : ''}${partIndex === liveParts.findIndex((item) => item.kind === 'text') ? '' : ' continued'}`}>
-                    {partIndex === liveParts.findIndex((item) => item.kind === 'text') && <div className="message-role">KAI</div>}
+                    {partIndex === liveParts.findIndex((item) => item.kind === 'text') && <div className="message-role">{liveSpeaker ?? 'KAI'}</div>}
                     <Markdown text={part.text} onOpenFile={onOpenFile} />
                   </article>)
-              : streamingText && <article className="message assistant streaming"><div className="message-role">KAI</div><Markdown text={streamingText} onOpenFile={onOpenFile} /></article>}
+              : streamingText && <article className="message assistant streaming"><div className="message-role">{liveSpeaker ?? 'KAI'}</div><Markdown text={streamingText} onOpenFile={onOpenFile} /></article>}
             {pendingQuestion && <InlineQuestion key={pendingQuestion.requestId} question={pendingQuestion} onAnswer={onAnswerQuestion} />}
             {/* The full card only holds the space until the run has something to show; after that the transcript itself is
                 the activity, and one line under the newest message says the run is still going. */}
             {/* A model that reasons before it acts (DeepSeek) shows its reasoning as it streams, so a long think is not
                 a silent screen. The reasoning stays after the run, folded away, so the steps can still be traced. */}
-            {thinkingText.trim() && <ThinkingBox text={thinkingText} live={running} />}
-            {(running || paused || awaitingApproval) && !liveParts && !streamingText && !thinkingText.trim() && trailingInlineEvents.length === 0 && (
+            {(running || paused || awaitingApproval) && !liveParts && !streamingText && trailingInlineEvents.length === 0 && (
               <ActivityCard events={recentEvents} activity={activity} running={running} paused={paused} task={latestRequest} elapsedSeconds={elapsedSeconds} tokenEstimate={liveTokenEstimate} onOpenFile={onOpenFile} />
             )}
             {(running || paused || awaitingApproval) && (liveParts || streamingText || trailingInlineEvents.length > 0) && (
@@ -2349,28 +2364,6 @@ export function WorkspaceView({
             ))}
           </div>
         )}
-        <div className="context-chip-row">
-          {selectedFiles.map((file) => (
-            <Pill className="context-chip" key={file} title={file}><File size={11} /><span className="truncate">{file}</span><UiButton type="button" aria-label={`Remove ${file}`} onClick={() => setSelectedFiles((current) => current.filter((item) => item !== file))}><X size={11} /></UiButton></Pill>
-          ))}
-          {contextChips.map((chip) => chip.type === 'image' && chip.dataUrl ? (
-            <ImageChip
-              key={contextChipKey(chip)}
-              name={chip.name}
-              dataUrl={chip.dataUrl}
-              onRemove={() => setContextChips((current) => current.filter((item) => contextChipKey(item) !== contextChipKey(chip)))}
-            />
-          ) : (
-            <Pill className={`context-chip ${chip.type}-chip`} key={contextChipKey(chip)} title={contextChipLabel(chip)}>
-              {contextChipIcon(chip.type)}
-              <span className="truncate">{contextChipLabel(chip)}</span>
-              <UiButton type="button" aria-label={`Remove ${contextChipLabel(chip)}`} onClick={() => setContextChips((current) => current.filter((item) => contextChipKey(item) !== contextChipKey(chip)))}><X size={11} /></UiButton>
-            </Pill>
-          ))}
-          {selectedSkills.map((skill) => (
-            <Pill className="context-chip skill-chip" key={skill.name}>${skill.name}<UiButton type="button" aria-label={`Remove ${skill.name}`} onClick={() => setSelectedSkills((current) => current.filter((item) => item.name !== skill.name))}><X size={11} /></UiButton></Pill>
-          ))}
-        </div>
         {contextChips.filter((chip): chip is Extract<ContextChip, { type: 'memory' }> => chip.type === 'memory').map((chip) => (
           <div className="brain-brief" key={`brief:${chip.query}`} role="status">
             <Brain size={14} />
@@ -2378,25 +2371,20 @@ export function WorkspaceView({
             <UiButton type="button" className="icon-button compact" aria-label="Remove Brain brief" title="Remove Brain brief" onClick={() => setContextChips((current) => current.filter((item) => item !== chip))}><X size={12} /></UiButton>
           </div>
         ))}
-        {contextPickerOpen && activeProject && (
-          <div className="skills-overlay" role="dialog" aria-modal="true" aria-label="Add context">
-          <div className="context-picker skills-panel">
-            <div className="context-picker-head">
-              <div><strong>Add context</strong><span>Files, selections, changes, memory, or an attachment</span></div>
-              <UiButton type="button" className="icon-button compact" aria-label="Close context picker" onClick={() => setContextPickerOpen(false)}><X size={14} /></UiButton>
-            </div>
-            <div className="context-picker-actions">
-              <UiButton type="button" disabled={contextBusy} onClick={() => void addSelectionContext()}><Braces size={14} /><span>Current selection</span></UiButton>
-              <UiButton type="button" disabled={contextBusy} onClick={() => void addGitDiffContext()}><FileDiff size={14} /><span>Uncommitted changes</span></UiButton>
-              <UiButton type="button" disabled={contextBusy} onClick={() => void addMemoryContext()}><Brain size={14} /><span>Search memory</span></UiButton>
-              <UiButton type="button" disabled={contextBusy} onClick={() => imageInputRef.current?.click()}><Paperclip size={14} /><span>Attach file</span></UiButton>
-              <UiButton type="button" onClick={() => { setContextPickerOpen(false); setPresetsOpen(true); }}><Hash size={14} /><span>Saved prompts and commands</span></UiButton>
-              {activeConversation && <UiButton type="button" onClick={() => { setContextPickerOpen(false); setSideOpen(true); }}><MessageCircleQuestion size={14} /><span>Side question</span></UiButton>}
+        <AnchoredPopover anchorRef={plusButtonRef} open={contextPickerOpen && Boolean(activeProject)} onClose={closeContextPicker} label="Add context" width={320}>
+          <div className="context-popover">
+            <div className="context-popover-list">
+              <UiButton type="button" onClick={() => { closeContextPicker(); imageInputRef.current?.click(); }}><Paperclip size={14} /><span>Attach file or image</span></UiButton>
+              <UiButton type="button" disabled={contextBusy} onClick={() => { closeContextPicker(); void addSelectionContext(); }}><Braces size={14} /><span>Current selection</span></UiButton>
+              <UiButton type="button" disabled={contextBusy} onClick={() => { closeContextPicker(); void addGitDiffContext(); }}><FileDiff size={14} /><span>Uncommitted changes</span></UiButton>
+              <UiButton type="button" disabled={contextBusy} onClick={() => { closeContextPicker(); void addMemoryContext(); }}><Brain size={14} /><span>Search memory</span></UiButton>
+              <UiButton type="button" onClick={() => { closeContextPicker(); setPresetsOpen(true); }}><Hash size={14} /><span>Saved prompts and commands</span></UiButton>
+              {activeConversation && <UiButton type="button" onClick={() => { closeContextPicker(); setSideOpen(true); }}><MessageCircleQuestion size={14} /><span>Side question</span></UiButton>}
             </div>
             <label className="input-with-icon context-file-search"><FileSearch size={14} /><UiTextInput autoFocus value={fileQuery} onChange={(event) => setFileQuery(event.target.value)} placeholder="Search project files" /></label>
             <div className="context-file-results">
-              {fileResults.map((file) => (
-                <UiButton type="button" key={file} onClick={() => { setSelectedFiles((current) => [...new Set([...current, file])]); setContextPickerOpen(false); setFileQuery(''); setPrompt((current) => current.replace(/@[^\s]*$/, '').trimEnd()); }}>
+              {fileResults.slice(0, 8).map((file) => (
+                <UiButton type="button" key={file} title={file} onClick={() => { setSelectedFiles((current) => [...new Set([...current, file])]); closeContextPicker(); setPrompt((current) => current.replace(/@[^\s]*$/, '').trimEnd()); }}>
                   <AtSign size={12} /><span className="truncate">{file}</span>
                 </UiButton>
               ))}
@@ -2404,8 +2392,7 @@ export function WorkspaceView({
               {!contextBusy && fileResults.length === 0 && <div className="empty-list">No matching files</div>}
             </div>
           </div>
-          </div>
-        )}
+        </AnchoredPopover>
         {presetsOpen && (
           <div className="skills-overlay" role="dialog" aria-modal="true" aria-label="Saved prompts">
           <div className="context-picker skills-panel">
@@ -2535,6 +2522,7 @@ export function WorkspaceView({
         {soundsLikeBigJob(prompt) && dismissedBigJob !== (activeConversation?.id ?? 'new') && <p className="composer-task-guidance" role="note">This sounds like a bigger job. <UiButton type="button" className="secondary-button" onClick={() => { try { window.sessionStorage.setItem('kai.buildDraft', prompt.trim()); } catch { /* Keep the draft in the composer if storage is unavailable. */ } setPrompt(''); onOpenBuild(); }}>Build it step by step</UiButton> <UiButton type="button" className="composer-text-button" onClick={() => setDismissedBigJob(activeConversation?.id ?? 'new')}>Dismiss</UiButton></p>}
         <Composer
           className={crewLog ? '!hidden' : ''}
+          onFiles={(files) => void attachComposerFiles(files)}
           tone={composerRun?.line.state ?? 'idle'}
           onItsOwn={runOnItsOwn && selectedAutonomy !== 'plan'}
           status={composerRun ? (
@@ -2548,6 +2536,35 @@ export function WorkspaceView({
             />
           ) : undefined}
         >
+          {(selectedFiles.length > 0 || contextChips.some((chip) => chip.type !== 'memory') || selectedSkills.length > 0) && <div className="context-chip-row composer-attachments">
+            {selectedFiles.map((file) => (
+              <Pill className="context-chip" key={file} title={file}><File size={11} /><span className="truncate">{file}</span><UiButton type="button" aria-label={`Remove ${file}`} onClick={() => setSelectedFiles((current) => current.filter((item) => item !== file))}><X size={11} /></UiButton></Pill>
+            ))}
+            {contextChips.map((chip) => chip.type === 'image' && chip.dataUrl ? (
+              <ImageChip
+                key={contextChipKey(chip)}
+                name={chip.name}
+                dataUrl={chip.dataUrl}
+                onRemove={() => setContextChips((current) => current.filter((item) => contextChipKey(item) !== contextChipKey(chip)))}
+              />
+            ) : chip.type === 'attachment' ? (
+              <AttachmentCard
+                key={contextChipKey(chip)}
+                name={chip.name}
+                mimeType={chip.mimeType}
+                onRemove={() => setContextChips((current) => current.filter((item) => contextChipKey(item) !== contextChipKey(chip)))}
+              />
+            ) : (
+              <Pill className={`context-chip ${chip.type}-chip`} key={contextChipKey(chip)} title={contextChipLabel(chip)}>
+                {contextChipIcon(chip.type)}
+                <span className="truncate">{contextChipLabel(chip)}</span>
+                <UiButton type="button" aria-label={`Remove ${contextChipLabel(chip)}`} onClick={() => setContextChips((current) => current.filter((item) => contextChipKey(item) !== contextChipKey(chip)))}><X size={11} /></UiButton>
+              </Pill>
+            ))}
+            {selectedSkills.map((skill) => (
+              <Pill className="context-chip skill-chip" key={skill.name}>${skill.name}<UiButton type="button" aria-label={`Remove ${skill.name}`} onClick={() => setSelectedSkills((current) => current.filter((item) => item.name !== skill.name))}><X size={11} /></UiButton></Pill>
+            ))}
+          </div>}
           <ComposerInput
             ref={promptRef}
             value={prompt}
@@ -2597,7 +2614,7 @@ export function WorkspaceView({
           />
           <ComposerToolbar
             leading={<>
-              <IconButton aria-label="Add context" title="Add files or context, use a saved prompt or command, or ask a side question" active={contextPickerOpen || presetsOpen || sideOpen} onClick={() => setContextPickerOpen((current) => !current)} icon={<Plus size={15} />} />
+              <IconButton ref={plusButtonRef} aria-label="Add context" title="Add files or context, use a saved prompt or command, or ask a side question" active={contextPickerOpen || presetsOpen || sideOpen} onClick={() => setContextPickerOpen((current) => !current)} icon={<Plus size={15} />} />
               {activeConversation && <ContextRing tokens={liveTokenEstimate} fixed={fixedContext} limit={compactLimit} busy={busy} running={running} onCompact={onCompactConversation} />}
               <OptionMenu ariaLabel="Access level" disabled={busy} icon={<ShieldCheck size={13} />} onChange={onSelectAutonomy} options={ACCESS_OPTIONS} title="Choose how much access KAI has" value={selectedAutonomy} />
               <label className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-xs text-[var(--text-muted)]" title="Other command-line agents keep asking."><span>On its own</span><Switch checked={runOnItsOwn} disabled={!activeConversation || busy || selectedAutonomy === 'plan'} onChange={(event) => void changeRunOnItsOwn(event.target.checked)} /></label>
@@ -2744,8 +2761,10 @@ export function toolStepLabel(event: Extract<PersistedEvent, { type: 'tool.call'
   return `${name} · ${target.length > 90 ? `${target.slice(0, 89)}…` : target}`;
 }
 
-const MessageTurn = memo(function MessageTurn({ turn, brainReady, onSaveToBrain, onBranch, onRewind, onSaveRecipe, onOpenFile, awaitingAnswer, onAnswer, partText, partFirst = true, partLast = true }: {
+const MessageTurn = memo(function MessageTurn({ turn, speaker, brainReady, onSaveToBrain, onBranch, onRewind, onSaveRecipe, onOpenFile, awaitingAnswer, onAnswer, partText, partFirst = true, partLast = true }: {
   turn: ConversationTurn;
+  /** Which split role wrote this reply ("Architect · model"), when the request was addressed to one. */
+  speaker?: string | undefined;
   /** Set when the reply is drawn in pieces with its activity between them: this piece's text, and whether it opens or closes the reply. */
   partText?: string;
   partFirst?: boolean;
@@ -2775,7 +2794,7 @@ const MessageTurn = memo(function MessageTurn({ turn, brainReady, onSaveToBrain,
   return (
     <article className={`message ${turn.role}${partFirst ? '' : ' continued'}`}>
       {partFirst && <div className="message-role">
-        {turn.displaySource === 'kai' ? 'KAI' : turn.role === 'user' ? 'You' : 'KAI'}
+        {turn.displaySource === 'kai' ? 'KAI' : turn.role === 'user' ? 'You' : speaker ?? 'KAI'}
         {turn.role === 'assistant' && brainReady && (
           <UiButton type="button" className="message-action" title="Save this answer to the C1 brain" aria-label="Save to Brain" onClick={() => onSaveToBrain(turn.text)}>
             <BookmarkPlus size={12} /><span>Save to Brain</span>
@@ -2928,7 +2947,7 @@ function RunEventCardBase({ event, originalRequest, projectId, reviewMode, defau
   if (event.type === 'text.delta') return null;
   if (event.type === 'tool.call') {
     // An edit or a command carries the change itself, so it is worth the space in the transcript.
-    if (isPreviewableTool(event.name)) return <ToolCallCard event={event} defaultExpanded={defaultExpanded} runActive={runActive} />;
+    if (isPreviewableTool(event.name)) return <ToolCallCard event={event} defaultExpanded={defaultExpanded} runActive={runActive} onOpenFile={onOpenFile} />;
     return (
       <div className={`run-event tool ${event.status}`}>
         <span>Tool</span><strong title={event.name}>{toolStepLabel(event)}</strong><small>{toolCallStatus(event.status, runActive).word}</small>
@@ -2940,7 +2959,7 @@ function RunEventCardBase({ event, originalRequest, projectId, reviewMode, defau
   }
   if (event.type === 'file.edit.applied' || event.type === 'file.change') {
     const path = event.type === 'file.edit.applied' ? event.filePath : event.path;
-    return <div className="run-event diff"><span>Changed</span><strong>{path}</strong>{event.type === 'file.change' && <small>{event.action}</small>}</div>;
+    return <div className="run-event diff"><span>Changed</span><strong className="tool-call-file" role="link" tabIndex={0} title={`Open ${path} in the editor`} onClick={() => onOpenFile(path)} onKeyDown={(keyEvent) => { if (keyEvent.key === 'Enter') onOpenFile(path); }}>{path}</strong>{event.type === 'file.change' && <small>{event.action}</small>}</div>;
   }
   if (event.type === 'context.snapshot') {
     return (

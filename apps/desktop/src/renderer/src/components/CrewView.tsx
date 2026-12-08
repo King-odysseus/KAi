@@ -1,4 +1,5 @@
 import { Textarea } from 'flowbite-react';
+import { AssistantMarkdown, ThinkingBox } from './AssistantMarkdown';
 import { Switch } from './ui/Switch';
 import {
   Activity, AlertTriangle, ClipboardList, Coins, Compass, FileCheck, FileText, FlaskConical, Kanban, Lock, MessageSquare, Minus, Palette, Pause, Pencil, Play, Plus, RefreshCw, Rocket, RotateCcw, Save, Scale, ScanSearch, ShieldAlert, ShieldCheck, Square, Trash2, Users, Wrench,
@@ -714,11 +715,25 @@ function LiveActivity({ run }: { run: CrewRun }): ReactNode {
   const live = run.liveConversations ?? [];
   const liveKey = live.join('|');
 
+  // What the role answering now is thinking and writing, as it does. It restarts when another role takes over, and
+  // the last reasoning stays (folded) until the next one starts, so the steps can still be traced.
+  const [stream, setStream] = useState<{ id: string; thinking: string; writing: string }>({ id: '', thinking: '', writing: '' });
+
   useEffect(() => window.kaiDesktop.onAgentEvent(({ conversationId, event }) => {
     if (!live.includes(conversationId)) return;
     lastAt.current = Date.now();
     const text = describeEvent(event);
     if (text) setStep(text);
+    if (event.type === 'text.delta' && (event.channel === 'thinking' || event.channel === 'assistant')) {
+      const piece = event.text;
+      const isThinking = event.channel === 'thinking';
+      setStream((current) => {
+        const base = current.id === conversationId ? current : { id: conversationId, thinking: '', writing: '' };
+        return isThinking
+          ? { ...base, thinking: (base.thinking + piece).slice(-12_000) }
+          : { ...base, writing: (base.writing + piece).slice(-6_000) };
+      });
+    }
   }), [liveKey]);
 
   useEffect(() => {
@@ -740,6 +755,7 @@ function LiveActivity({ run }: { run: CrewRun }): ReactNode {
         : `${lead} is choosing the next task`;
   const quiet = now - (lastAt.current ?? Date.parse(run.updatedAt));
   return (
+    <>
     <div className="crew-live" role="status" aria-live="polite">
       <span className="crew-live-dot" aria-hidden="true" />
       <div className="crew-live-body">
@@ -752,6 +768,9 @@ function LiveActivity({ run }: { run: CrewRun }): ReactNode {
       </small>
       <span className="crew-live-bar" aria-hidden="true" />
     </div>
+    {stream.thinking && <ThinkingBox text={stream.thinking} live={stream.writing === ''} />}
+    {stream.writing && <div className="crew-live-writing"><AssistantMarkdown text={stream.writing} /></div>}
+    </>
   );
 }
 

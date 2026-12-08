@@ -1028,3 +1028,19 @@ div.composer > :not(input):not(.kai-composer) { width: 100%; max-width: var(--co
 div.composer > .plan-strip { text-align: left; }
 div.composer > .plan-strip .plan-strip-head { justify-content: flex-start; text-align: left; }
 .bwm div.composer > :not(input):not(.kai-composer) { max-width: var(--composer-max); }
+
+/* The plus button's panel: a short list beside the button, not a dialog over the page. */
+.kai-anchored-popover { position: fixed; z-index: 10000; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-raised); box-shadow: 0 14px 34px rgba(0, 0, 0, 0.4); }
+.context-popover { display: flex; min-height: 0; flex-direction: column; gap: 6px; padding: 6px; overflow-y: auto; }
+.context-popover-list { display: flex; flex-direction: column; gap: 1px; }
+.context-popover-list > button { display: flex; width: 100%; align-items: center; justify-content: flex-start; gap: 9px; padding: 7px 9px; border: 0; border-radius: 8px; color: var(--text-muted); background: transparent; font-size: 12px; text-align: left; cursor: pointer; }
+.context-popover-list > button:hover:not(:disabled) { color: var(--text); background: var(--bg-hover); }
+.context-popover-list > button:disabled { opacity: 0.5; cursor: default; }
+.context-popover .context-file-search { margin: 0 2px; }
+.context-popover .context-file-results { min-height: 0; max-height: 168px; }
+.composer-drop-target { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.attachment-file-tile { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border-radius: 6px; color: var(--accent); background: var(--selection); }
+.composer-attachments { margin-bottom: 8px; }
+.tool-call-file { cursor: pointer; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; }
+.tool-call-file:hover, .tool-call-file:focus-visible { color: var(--accent); text-decoration-color: currentColor; outline: none; }
+.crew-live-writing { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg-panel); font-size: 12px; max-height: 14rem; overflow-y: auto; }

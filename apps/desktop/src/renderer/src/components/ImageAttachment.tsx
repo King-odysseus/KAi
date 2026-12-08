@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { FileText, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { UiButton } from './UiButton';
@@ -12,6 +12,22 @@ function useImageSize(): { size: string | null; onLoad: (event: { currentTarget:
       if (naturalWidth > 0 && naturalHeight > 0) setSize(`${naturalWidth}×${naturalHeight}`);
     },
   };
+}
+
+/** A non-image file attached in the composer: a file tile with its name and kind, so it is plain that something is attached. */
+export function AttachmentCard({ name, mimeType, onRemove }: { name: string; mimeType?: string | undefined; onRemove: () => void }): ReactNode {
+  const extension = /\.([a-z0-9]{1,6})$/i.exec(name)?.[1]?.toUpperCase();
+  const kind = extension ?? mimeType?.split('/')[1]?.toUpperCase() ?? 'FILE';
+  return (
+    <span className="attachment-chip kai-pill" title={name}>
+      <span className="attachment-file-tile" aria-hidden="true"><FileText size={18} /></span>
+      <span className="attachment-meta">
+        <strong className="truncate">{name}</strong>
+        <small>{kind} file</small>
+      </span>
+      <UiButton type="button" aria-label={`Remove ${name}`} onClick={onRemove}><X size={12} /></UiButton>
+    </span>
+  );
 }
 
 /** An attached image in the composer: a thumbnail with its name and pixel size, and a way to remove it. */

@@ -1,4 +1,5 @@
 import { isWorkspaceConversation, scopeConversationRequest } from './conversation-scope';
+import { modelStream, type ModelStreamSink } from './model-stream';
 import { prepareLeadEdit, decideLeadEdit, type LeadEditStore } from './lead-edits';
 import * as crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -1082,9 +1083,10 @@ export function registerIpc(context: IpcContext): IpcRegistry {
       context.windows.broadcast('agents:event', payload);
     }));
   handle(context, 'studio:plan-chat', async ({ projectId, message, intent }) =>
-    context.studio.planChat(projectId, message, intent, (stage) => {
-      context.windows.broadcast('studio:plan-progress', { projectId, stage });
-    }));
+    modelStream.run(streamingTo(context, `studio-plan:${projectId}`, 'reply'), () =>
+      context.studio.planChat(projectId, message, intent, (stage) => {
+        context.windows.broadcast('studio:plan-progress', { projectId, stage });
+      })));
   handle(context, 'studio:plan-apply', async ({ projectId, actions }) => {
     const applied = await context.studio.applyPlanActions(projectId, actions);
     announceBoard(context, projectId, applied.board);
@@ -2534,6 +2536,9 @@ export async function runConversationAgent(
       if (event.channel === 'assistant') {
         event = { ...event, text: plainDashes(event.text) };
         streamedChars += event.text.length;
+      } else if (event.channel === 'thinking') {
+        // Where in the reply this reasoning began, so the window can place it between the prose around it.
+        event = { ...event, textOffset: streamedChars };
       }
     } else {
       eventOffsets.set(event.id, streamedChars);
@@ -4086,6 +4091,19 @@ async function gitDiffForProject(context: IpcContext, projectId: string): Promis
   if (!(await isGitRepo(project.path))) return { stat: '', error: 'The active project is not a Git repository.' };
   const stat = await gitDiffStat(project.path);
   return { stat: stat || 'No uncommitted changes.' };
+}
+
+/**
+ * Sends what a one-shot chat request writes to the window, under the scope of the chat that asked. Put around the
+ * request with `modelStream.run`; a request that cannot stream never calls it and the chat just waits for its reply.
+ */
+function streamingTo(context: IpcContext, scope: string, replyField: string): ModelStreamSink {
+  return {
+    replyField,
+    text: (text) => context.windows.broadcast('model-stream:event', { scope, kind: 'text', text }),
+    thinking: (text) => context.windows.broadcast('model-stream:event', { scope, kind: 'thinking', text }),
+    reset: () => context.windows.broadcast('model-stream:event', { scope, kind: 'reset', text: '' }),
+  };
 }
 
 async function saveAttachment(context: IpcContext, name: string, dataUrl: string): Promise<ContextChip> {

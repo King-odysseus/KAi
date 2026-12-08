@@ -1300,6 +1300,17 @@ export function App(): ReactNode {
     }
       if (event.type === 'text.delta' && event.channel === 'thinking') {
         setThinkingByConversation((current) => ({ ...current, [conversationId]: `${current[conversationId] ?? ''}${event.text}`.slice(-12_000) }));
+        // And into the conversation itself, where it happened: one folded block per stretch of thinking, joined as it
+        // streams. The saved record carries the same blocks, so nothing disappears when the run ends.
+        setConversations((current) => current.map((conversation) => {
+          if (conversation.id !== conversationId) return conversation;
+          const last = conversation.events[conversation.events.length - 1];
+          if (last && last.type === 'text.delta' && last.channel === 'thinking') {
+            if (last.text.length >= 40_000) return conversation;
+            return { ...conversation, events: [...conversation.events.slice(0, -1), { ...last, text: last.text + event.text }] };
+          }
+          return { ...conversation, events: [...conversation.events, event] };
+        }));
         return;
       }
       // The reasoning stays for the whole run. It used to be dropped as soon as a tool call or the reply arrived,
@@ -3188,7 +3199,7 @@ export function App(): ReactNode {
         );
       case 'build':
         return <BuildWithMeView project={activeProject ?? null} settings={bootstrap.settings} agentCapabilities={agentCapabilities}
-          approvals={pendingApprovals} onRespond={(requestId, approved, answer) => { void respondToApproval(approved, false, answer, requestId); }} onTaskConversations={setBuildConversationIds}
+          approvals={pendingApprovals} onRespond={(requestId, approved, answer) => { void respondToApproval(approved, false, answer, requestId); }} onTaskConversations={setBuildConversationIds} streams={{ text: streamingTextByConversation, thinking: thinkingByConversation }}
           onOpenConversation={(id) => void openConversation(id)} onReviewChanges={() => setView('git')} />;
       case 'crew':
         return <CrewView onBuildProject={(id) => void openProjectInBuild(id)} goalRequest={crewGoalRequest} focusConversation={crewConversationFocus} activeProject={activeProject} agentCapabilities={agentCapabilities} settings={bootstrap.settings} onOpenGit={() => setView('git')} onOpenPreview={() => setPreviewOpen(true)} onOpenConversation={(id) => void openConversation(id)} onRunCommand={(command) => { setTerminalCommand({ command, nonce: Date.now() }); setTerminalOpen(true); }} />;

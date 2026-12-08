@@ -2161,6 +2161,7 @@ export class DesktopDirectProviderRuntime {
             roundReasoning += reasoning;
             timeline.firstReasoningContentAt ??= nowIso();
             onEvent?.(thinkingEvent(request, reasoning));
+            recordThinking(events, request, reasoning, () => outputParts.join('').length);
           }
           // On the person's own gateway a suspected loop is never acted on: the reply is not cut, and what the model did in this
           // round (a plan, a tool call) is kept rather than thrown away and answered with a nudge.
@@ -2682,6 +2683,7 @@ ${describedToolPictureNote(told)}`;
               if (thinking) {
                 roundThinking = true;
                 onEvent?.(thinkingEvent(request, thinking));
+                recordThinking(events, request, thinking, () => outputParts.join('').length);
               }
             } else if (delta?.type === 'text_delta') {
               const text = stringValue(delta.text);
@@ -5187,7 +5189,24 @@ function immediateFailure(request: AgentRunRequest, message: string): AgentExecu
   };
 }
 
-/** A piece of the model's reasoning, for the window only: it goes to `onEvent`, never into the saved events. */
+/** The most reasoning kept with one stretch of a run, so a model that thinks for a very long time cannot bloat the record. */
+const SAVED_THINKING_CHARS = 40_000;
+
+/**
+ * Keeps the model's reasoning with the run, where it happened. Consecutive pieces join into one event, so the record
+ * holds one entry per stretch of thinking (between two tool calls or replies), not one per streamed fragment. The
+ * transcript draws each as a folded block at its place in the run.
+ */
+function recordThinking(events: PersistedEvent[], request: AgentRunRequest, text: string, replyLength: () => number): void {
+  const last = events[events.length - 1];
+  if (last && last.type === 'text.delta' && last.channel === 'thinking') {
+    if (last.text.length < SAVED_THINKING_CHARS) events[events.length - 1] = { ...last, text: last.text + text };
+    return;
+  }
+  events.push({ ...thinkingEvent(request, text), textOffset: replyLength() } as PersistedEvent);
+}
+
+/** A piece of the model's reasoning as it streams: it goes to `onEvent` for the live view; `recordThinking` keeps it. */
 function thinkingEvent(request: AgentRunRequest, text: string): PersistedEvent {
   return { ...textEvent(request, text), channel: 'thinking' } as PersistedEvent;
 }

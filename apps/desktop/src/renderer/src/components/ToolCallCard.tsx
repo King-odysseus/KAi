@@ -26,7 +26,7 @@ export function toolCallStatus(status: ToolCallEvent['status'], runActive: boole
  * command, and the body shows the lines that changed. While the run is live the body is open;
  * once the turn ends the card is a single line that opens when the user asks for it.
  */
-export const ToolCallCard = memo(function ToolCallCard({ event, defaultExpanded, runActive }: { event: ToolCallEvent; defaultExpanded: boolean; runActive: boolean }): ReactNode {
+export const ToolCallCard = memo(function ToolCallCard({ event, defaultExpanded, runActive, onOpenFile }: { event: ToolCallEvent; defaultExpanded: boolean; runActive: boolean; /** Opens the file an edit or write names in the editor. */ onOpenFile?: (path: string) => void }): ReactNode {
   // A user who opens or closes a card outranks the default, so the body does not move under them
   // when the run ends.
   const [override, setOverride] = useState<boolean | null>(null);
@@ -57,6 +57,8 @@ export const ToolCallCard = memo(function ToolCallCard({ event, defaultExpanded,
     );
   }
 
+  // An edit or a write names a file; a deleted one is gone, so there is nothing to open.
+  const openablePath = preview.kind === 'edit' || preview.kind === 'write' ? preview.path : null;
   const failed = event.status === 'failed';
   const unapplied = failed && preview.kind !== 'command' && preview.kind !== 'explore';
   const hasBody = view.lines.length > 0 || view.note !== null || unapplied;
@@ -67,7 +69,19 @@ export const ToolCallCard = memo(function ToolCallCard({ event, defaultExpanded,
       {hasBody && <ChevronDown className="tool-call-chevron" size={13} />}
       <span className="tool-call-icon">{iconFor(preview)}</span>
       <span className="tool-call-verb">{view.verb}</span>
-      <strong className="truncate" title={view.target}>{view.target}</strong>
+      {openablePath && onOpenFile
+        ? (
+          // A span, not a button: the header is already a button, and one cannot sit inside another.
+          <strong
+            className="tool-call-file truncate"
+            role="link"
+            tabIndex={0}
+            title={`Open ${openablePath} in the editor`}
+            onClick={(clickEvent) => { clickEvent.stopPropagation(); onOpenFile(openablePath); }}
+            onKeyDown={(keyEvent) => { if (keyEvent.key === 'Enter' || keyEvent.key === ' ') { keyEvent.preventDefault(); keyEvent.stopPropagation(); onOpenFile(openablePath); } }}
+          >{view.target}</strong>
+        )
+        : <strong className="truncate" title={view.target}>{view.target}</strong>}
       {view.added > 0 && <span className="diff-add">+{view.added}</span>}
       {view.removed > 0 && <span className="diff-remove">-{view.removed}</span>}
       <span className="tool-call-status" title={status.word}>{statusMark(status.mark)}</span>

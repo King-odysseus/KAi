@@ -9,7 +9,7 @@ import { leadHandoffMode, runnableLeadTask, type LeadHandoffMode } from './lead-
 import { LeadRunLinks } from './LeadRunLinks';
 import { LeadTaskQueue } from './LeadTaskQueue';
 import type { LeadHandoff } from './lead-delivery';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, ArrowLeft, History, LoaderCircle, Plus, ShieldCheck, X } from 'lucide-react';
 import { Textarea } from 'flowbite-react';
 import { describeRole } from './guided-build-engine';
@@ -318,8 +318,12 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
           </section>
         ))}
         {!conversation?.turns.length && !running && <p className="lead-empty">Ask about this project's code, why it works this way, or a small change you are considering.</p>}
-        {(conversation?.turns ?? []).map((turn) => (
-          <article className={`lead-turn ${turn.role}`} key={turn.id}>
+        {(conversation?.turns ?? []).map((turn, turnIndex, allTurns) => (
+          <Fragment key={turn.id}>
+          {turn.role === 'assistant' && (conversation?.events ?? [])
+            .filter((event) => event.type === 'text.delta' && event.channel === 'thinking' && event.timestamp <= turn.createdAt && event.timestamp >= (allTurns[turnIndex - 1]?.createdAt ?? ''))
+            .map((event) => event.type === 'text.delta' ? <ThinkingBox key={event.id} text={event.text} /> : null)}
+          <article className={`lead-turn ${turn.role}`}>
             <span className="lead-turn-label">{turn.role === 'assistant' ? conversation?.leadReviewTurnIds?.includes(turn.id) ? 'Reviewer' : 'Lead' : conversation?.leadGeneratedTurns?.some((item) => item.id === turn.id) ? 'KAI' : 'You'}</span>
             {turn.role === 'assistant' ? parseLeadIdeaProposal(turn.text)
               ? <LeadIdeaProposalCard proposal={parseLeadIdeaProposal(turn.text)!} onReview={onReviewIdea} onChange={(message) => setMessage(message)} />
@@ -329,11 +333,12 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
             {turn.role === 'assistant' && !hasLeadEdit(turn.text) && !parseLeadIdeaProposal(turn.text) && leadTaskFromReply(turn.text) && <LeadTaskCard task={leadTaskFromReply(turn.text)!} builderEnabled={builderEnabled} onSend={onSendToBuilder} onChange={setMessage} mode={conversation?.leadRecoveryTurnIds?.includes(turn.id) ? leadHandoffMode(conversation) === 'discuss' ? 'discuss' : 'ask' : leadHandoffMode(conversation)} canStart={!running && Boolean(runnableLeadTask(conversation!, turn.id))} sent={conversation?.leadDispatchedTurnIds?.includes(turn.id)} held={Boolean(leadOpenQuestion(turn.text)) && turn.id === conversation?.turns.at(-1)?.id} onStart={onStartBuilder ? () => onStartBuilder(turn.id) : undefined} />}
             {conversation && <LeadRunLinks leadId={conversation.id} turns={conversation.turns} turnId={turn.id} conversations={builderConversations} target={selection.target} reviewerTarget={conversation.leadDeliverySettings?.reviewer ?? null} inventory={inventory} running={running} onOpen={onOpenBuilder} onReview={onReviewBuilder} onRecovery={unavailableReason ? undefined : (builder, handoff, target) => onAsk(leadRecoveryPrompt(builder, handoff), target)} />}
           </article>
+          </Fragment>
         ))}
         {questionText && <div className="lead-question" role="status"><strong>Lead has a question for you</strong><AssistantMarkdown text={questionText} /><small>Answer below. A Builder task waits until you have.</small></div>}
         {streamingText && <article className="lead-turn assistant streaming"><span className="lead-turn-label">{conversation?.leadReplyRole?.role === 'reviewer' ? 'Reviewer' : 'Lead'} · {conversation?.leadReplyRole ? describeRole(conversation.leadReplyRole.target, {}, inventory).label : selectedLabel}</span><AssistantMarkdown text={streamingText} /></article>}
         {conversation && projectId && queueSettings && !running && <LeadTaskQueue key={conversation.id} projectId={projectId} conversation={conversation} settings={queueSettings} onOpenTask={onOpenBuilder} />}
-        {thinkingText.trim() ? <ThinkingBox text={thinkingText} live={running} /> : running && !streamingText ? <div className="lead-thinking"><LoaderCircle size={14} className="animate-spin" /> Thinking…</div> : null}
+        {running && thinkingText.trim() ? <ThinkingBox text={thinkingText} live /> : running && !streamingText ? <div className="lead-thinking"><LoaderCircle size={14} className="animate-spin" /> Thinking…</div> : null}
       </div>
       <form className="lead-compose" onSubmit={(event) => { event.preventDefault(); send(); }}>
         <Composer className="lead-composer">

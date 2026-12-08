@@ -15,7 +15,8 @@ import { ImageCard } from './ImageAttachment';
 import { Card } from './ui/Card';
 import { buildFoundationPrompt, buildPagePrompt, filterScreens, parseFlows, parsePages, screenRows, screenTitleKey, type DesignContext, type DesignPromptMode } from '../flow-diagram';
 import { Markdown } from './Markdown';
-import { AssistantMarkdown } from './AssistantMarkdown';
+import { AssistantMarkdown, ThinkingBox } from './AssistantMarkdown';
+import { useModelStream } from '../use-model-stream';
 import {
   ARTIFACT_KINDS,
   ARTIFACT_PATHS,
@@ -247,7 +248,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
   // The Studio chat works on the plan, not on the drawing: it explains what a drawn page is or what changed, and
   // answers with a change set the person ticks before anything is written.
   const [planChatText, setPlanChatText] = useState('');
-  const [planChatMessages, setPlanChatMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string }>>([]);
+  const [planChatMessages, setPlanChatMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string; /** The model's reasoning for this reply, kept with it. */ thinking?: string }>>([]);
   const [planActions, setPlanActions] = useState<StudioPlanAction[] | null>(null);
   const [planSelected, setPlanSelected] = useState<boolean[]>([]);
   const [planDropped, setPlanDropped] = useState(0);
@@ -324,6 +325,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
   // plain "fill in what's missing" build; Redraw, Fix & redraw and Restart all keep their own modes.
   const [scaffoldOnly, setScaffoldOnly] = useState(false);
   const projectId = screen === 'project' ? viewedProjectId : screen === 'new' ? draftProjectId : null;
+  const planStream = useModelStream(projectId ? `studio-plan:${projectId}` : null);
   // The live run, for the banner above the board. The Autopilot panel subscribes to the same status for its own
   // detail; the banner needs it here because "is anything waiting on me right now" is a question about the run, not
   // about the board, and the board's own strip cannot answer it.
@@ -2475,6 +2477,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
     const message = (override ?? planChatText).trim();
     if (!message) return;
     const requestId = ++planRequestSeq.current;
+    planStream.clear();
     setLastPlanRequest(message);
     setPlanChatMessages((items) => [...items, { role: 'user', text: message }]);
     setPlanChatText('');
@@ -2491,7 +2494,8 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
     try {
       const result = unwrap(await window.kaiDesktop.chatWithStudioPlan({ projectId, message, intent: planIntent }));
       if (planRequestSeq.current !== requestId) return;
-      setPlanChatMessages((items) => [...items, { role: 'assistant', text: result.reply }]);
+      const thought = planStream.latest().thinking;
+      setPlanChatMessages((items) => [...items, { role: 'assistant', text: result.reply, ...(thought ? { thinking: thought } : {}) }]);
       setPlanActions(result.actions);
       setPlanSelected(result.actions.map(() => true));
       setPlanDropped(result.dropped);
@@ -3774,15 +3778,19 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                     <p>For example: “Add a parent portal with a report card page.” “Register is the sign-up screen, just named differently.” “The old dashboard is not needed.”</p>
                   </div>
                 )}
-                {planChatMessages.map((item, index) => <div key={`${item.role}-${index}`} className={`studio-chat-message ${item.role}`}><strong>{item.role === 'user' ? 'You' : 'Studio'}</strong>{item.role === 'user' ? <p>{item.text}</p> : <AssistantMarkdown text={item.text} />}</div>)}
+                {planChatMessages.map((item, index) => <div key={`${item.role}-${index}`} className={`studio-chat-message ${item.role}`}><strong>{item.role === 'user' ? 'You' : 'Studio'}</strong>{item.role === 'user' ? <p>{item.text}</p> : <>{item.thinking && <ThinkingBox text={item.thinking} />}<AssistantMarkdown text={item.text} /></>}</div>)}
                 {planPhase && (
-                  <p className="studio-chat-message assistant studio-chat-pending" role="status">
-                    <strong>Studio</strong><br />
-                    <Loader2 className="spin" size={13} />{' '}
-                    {planPhase === 'applying'
-                      ? 'Applying the changes...'
-                      : `${PLAN_STAGE_LABEL[planStage]}${planElapsed > 0 ? ` (${planElapsed}s)` : ''}`}
-                  </p>
+                  <div className="studio-chat-message assistant studio-chat-pending" role="status">
+                    <strong>Studio</strong>
+                    {planPhase === 'thinking' && planStream.thinking && <ThinkingBox text={planStream.thinking} live />}
+                    {planPhase === 'thinking' && planStream.text && <AssistantMarkdown text={planStream.text} />}
+                    <p className="studio-note">
+                      <Loader2 className="spin" size={13} />{' '}
+                      {planPhase === 'applying'
+                        ? 'Applying the changes...'
+                        : `${PLAN_STAGE_LABEL[planStage]}${planElapsed > 0 ? ` (${planElapsed}s)` : ''}`}
+                    </p>
+                  </div>
                 )}
               </div>
               <div className="studio-chat-dock">

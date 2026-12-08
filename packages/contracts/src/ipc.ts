@@ -491,6 +491,13 @@ import {
   type WorkflowRun,
 } from './workbench';
 
+/** One piece of a streamed reply. `text` carries the whole reply so far; `thinking` carries only the new piece. */
+export interface ModelStreamEvent {
+  scope: string;
+  kind: 'text' | 'thinking' | 'reset';
+  text: string;
+}
+
 export const ipcChannels = [
   'app:get-bootstrap',
   'projects:choose',
@@ -1954,6 +1961,11 @@ export interface KaiDesktopBridge {
    * the person approves the set before `applyStudioPlanChanges` runs it.
    */
   chatWithStudioPlan(input: StudioPlanChatInput): Promise<IpcResponse<StudioPlanChatResult>>;
+  /**
+   * What a one-shot chat request (the Studio chat, Build with me, the Crew chat) is writing while it writes it: the
+   * reply so far, and the model's reasoning when the provider sends it. `scope` names the chat, so each only reads its own.
+   */
+  onModelStream(listener: (payload: ModelStreamEvent) => void): () => void;
   /** Which part of the chat turn is running: reading, asking, extracting or done. */
   onStudioPlanProgress(listener: (payload: StudioPlanProgress) => void): () => void;
   /** Applies the approved changes. Each action is independent, so one failure does not discard the rest. */

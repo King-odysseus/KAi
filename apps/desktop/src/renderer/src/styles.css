@@ -14487,3 +14487,4 @@ button.tool-call-head:hover strong { color: var(--mint); }
 .assistant-thinking-chevron { flex: 0 0 auto; transition: transform 120ms ease; }
 .assistant-thinking[open] .assistant-thinking-chevron { transform: rotate(90deg); }
 .assistant-thinking-body { margin: 6px 0 0; max-height: 12em; overflow-y: auto; color: var(--text-dim); font-size: 11px; font-style: italic; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.assistant-role-tag { margin-left: auto; padding: 0 7px; border: 1px solid var(--border-soft); border-radius: 999px; color: var(--text-muted); font-size: 10px; font-weight: 600; white-space: nowrap; }

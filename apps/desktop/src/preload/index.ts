@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron';
-import type { AgentRunEvent, AgentRunState, KaiDesktopBridge, OpenConversationEvent, ProxyLiveEvent, SharedDesktopState, StudioPlanProgress, TerminalEvent, UpdateState } from '@kai/contracts';
+import type { AgentRunEvent, AgentRunState, KaiDesktopBridge, ModelStreamEvent, OpenConversationEvent, ProxyLiveEvent, SharedDesktopState, StudioPlanProgress, TerminalEvent, UpdateState } from '@kai/contracts';
 
 const bridge: KaiDesktopBridge = {
   bootstrap: () => ipcRenderer.invoke('app:get-bootstrap', {}),
@@ -250,6 +250,11 @@ const bridge: KaiDesktopBridge = {
   chatWithStudioDesign: (input) => ipcRenderer.invoke('studio:design-chat', input),
   captureStudioDesignScreenshot: (input) => ipcRenderer.invoke('studio:design-screenshot', input),
   chatWithStudioPlan: (input) => ipcRenderer.invoke('studio:plan-chat', input),
+  onModelStream: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: ModelStreamEvent): void => listener(payload);
+    ipcRenderer.on('model-stream:event', handler);
+    return () => ipcRenderer.removeListener('model-stream:event', handler);
+  },
   onStudioPlanProgress: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: StudioPlanProgress): void => listener(payload);
     ipcRenderer.on('studio:plan-progress', handler);
