@@ -154,11 +154,13 @@ export function ProjectFilesPanel({
 
   const rows = useMemo(() => visibleRows(tree, collapsed), [tree, collapsed]);
   const search = query.trim().toLowerCase();
+  // Searching reaches every file in the project, whichever mode the panel is showing, so a name can be found
+  // without first switching to All files.
   const matches = useMemo(() => {
-    if (!search || effectiveMode !== 'all') return [];
+    if (!search) return [];
     const paths = new Set([...files, ...changeByPath.keys()]);
     return [...paths].filter((path) => path.toLowerCase().includes(search)).sort().slice(0, 300);
-  }, [search, effectiveMode, files, changeByPath]);
+  }, [search, files, changeByPath]);
 
   function toggle(path: string): void {
     setCollapsed((current) => {
@@ -198,14 +200,12 @@ export function ProjectFilesPanel({
         </div>
       )}
 
-      {effectiveMode === 'all' && (
-        <label className="files-search"><Search size={13} /><UiTextInput value={query} placeholder="Find a file" onChange={(event) => setQuery(event.target.value)} /></label>
-      )}
+      <label className="files-search"><Search size={13} /><UiTextInput value={query} placeholder="Find a file" aria-label="Find a file" onChange={(event) => setQuery(event.target.value)} /></label>
 
       {error && <div className="proxy-error" role="alert"><span>{error}</span></div>}
 
       <div className="files-list kai-scroll-hidden" role="tree" aria-label="Project files">
-        {search && effectiveMode === 'all' ? (
+        {search ? (
           matches.length > 0
             ? matches.map((path) => {
               const change = changeByPath.get(path) ?? null;
