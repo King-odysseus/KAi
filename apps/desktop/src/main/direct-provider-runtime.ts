@@ -78,7 +78,7 @@ import { RateLimitError, RequestPacer } from './rate-limit';
 import { DEFAULT_MAX_RUN_COST_USD, maxRunCostFromEnvironment, type RunGuard } from './run-guard';
 import { createParallelSession, isParallelCopy } from './parallel-session';
 import { runCheckCommand, suggestTestCommand } from './verification';
-import { describeOutcome, runWritingHelpers, type WritingBatchResult, type WritingTask } from './writing-helpers';
+import { copyReferencedKaiFiles, describeOutcome, runWritingHelpers, type WritingBatchResult, type WritingTask } from './writing-helpers';
 import { CloudSupervisionObserver, safeSupervisionExcerpt, type RuntimeSupervisionCall, type SupervisionLookReport } from './cloud-supervision';
 import { buildCommandRisk, isPrivateFile } from './build-safety';
 import { ARCHITECT_STUCK_SENTINEL } from '@kai/contracts';
@@ -106,7 +106,9 @@ type TaskResult = { answer: string; costUsd: number; provider?: string; model?: 
  * of writing helpers in separate copies of the project and merges them. A nested helper has neither, so it cannot
  * start helpers of its own.
  */
-type TaskRun = ((prompt: string, model: string | undefined, options?: { write?: boolean }) => Promise<TaskResult>) & {
+/** How a parent reaches a helper while it works: its Stop ends the helper, and the helper says what it is doing. */
+type HelperControl = { signal?: AbortSignal; onProgress?: (text: string) => void };
+type TaskRun = ((prompt: string, model: string | undefined, options?: { write?: boolean } & HelperControl) => Promise<TaskResult>) & {
   writeBatch?: (tasks: WritingTask[], signal: AbortSignal, limit?: number) => Promise<WritingBatchResult>;
 };
 
@@ -1198,12 +1200,13 @@ export class DesktopDirectProviderRuntime {
         throw new Error('A helper cannot start another helper.');
       };
     }
-    const run: TaskRun = (prompt, model, options) => this.runTaskQuery(prompt, model, request, projectRoot, contextText, options?.write === true);
+    const run: TaskRun = (prompt, model, options) => this.runTaskQuery(prompt, model, request, projectRoot, contextText, options?.write === true, options ?? {});
     // The project's check is found once per round, and run in each helper's copy before anything is merged.
     let command: Promise<string | null> | undefined;
     run.writeBatch = (tasks, signal, limit) => runWritingHelpers(tasks, {
       prepare: () => createParallelSession(projectRoot, `helpers-${randomUUID()}`),
-      run: (prompt, model, folder) => this.runTaskQuery(prompt, model, request, folder ?? projectRoot, contextText, true),
+      run: (prompt, model, folder, task) => this.runTaskQuery(prompt, model, request, folder ?? projectRoot, contextText, true, { signal, ...(task?.onProgress ? { onProgress: task.onProgress } : {}) }),
+      share: async (folder, prompt) => { await copyReferencedKaiFiles(projectRoot, folder, prompt); },
       check: async (folder, checkSignal) => {
         command ??= suggestTestCommand(projectRoot).catch(() => null);
         const found = await command;
@@ -1222,7 +1225,9 @@ export class DesktopDirectProviderRuntime {
     projectRoot: string,
     contextText: string | undefined,
     write = false,
+    control: HelperControl = {},
   ): Promise<TaskResult> {
+    if (control.signal?.aborted) throw new Error('Stopped: the run that started this helper was stopped.');
     const nested = new DesktopDirectProviderRuntime(this.settings, this.credentials, this.externalTools, {
       ...this.options,
       allowSubagents: false,
@@ -1241,7 +1246,23 @@ export class DesktopDirectProviderRuntime {
       autonomy: write ? request.autonomy === 'full' ? 'full' : 'autoEdit' : 'plan',
       ...(model ? { model } : {}),
     };
-    const result = await nested.run(childRequest, projectRoot, undefined, undefined, undefined, contextText);
+    // The parent's Stop ends the helper. The helper registers its run as it starts, so a Stop that lands first is
+    // tried again until it has something to stop.
+    let finished = false;
+    const stop = (): void => {
+      if (finished) return;
+      if (!nested.cancel(childRequest.conversationId)) setTimeout(stop, 100);
+    };
+    control.signal?.addEventListener('abort', stop, { once: true });
+    const progress = control.onProgress ? helperProgressReporter(control.onProgress) : undefined;
+    let result: AgentExecutionResult;
+    try {
+      result = await nested.run(childRequest, projectRoot, undefined, progress, undefined, contextText);
+    } finally {
+      finished = true;
+      control.signal?.removeEventListener('abort', stop);
+    }
+    if (control.signal?.aborted) throw new Error('Stopped: the run that started this helper was stopped.');
     if (result.status === 'failed' && !result.cancelled) {
       throw new Error(result.error ?? 'The helper could not finish.');
     }
@@ -1904,8 +1925,11 @@ export class DesktopDirectProviderRuntime {
     // On the person's own gateway, web search, page reading and project search are the gateway's own tools, run with the
     // run's key. They are in the list from the first request, in one place, so the list never changes between jobs.
     let gatewaySync = { root: projectRoot, project: '', baseUrl: capability.baseUrl, apiKey };
+    // The gateway answers one request at a time: helpers there would only wait their turn and read their prompts cold.
+    let soloOnGateway = false;
     if (ownGateway) {
       const loadedNow = await this.settings.load().catch(() => undefined);
+      soloOnGateway = loadedNow?.gatewayNoHelpers ?? true;
       const web = loadedNow?.webSearch;
       // The same name every chat request already carries as gateway_project, so the search looks in the project the job is in.
       const project = await gatewayProjectName(projectRoot, loadedNow?.gatewayProjectNames).catch(() => 'project');
@@ -1915,6 +1939,9 @@ export class DesktopDirectProviderRuntime {
       requestGatewaySync(gatewaySync);
     }
     let builtinTools: readonly unknown[] = availableBuiltinTools(toolRuntime, request, !ownGateway);
+    if (soloOnGateway) {
+      builtinTools = builtinTools.filter((definition) => providerToolName(definition) !== 'task');
+    }
     if (ownGateway) {
       // The list a job opened with is kept. A server that is late to connect or that drops out for a minute used to
       // replace it (61 tools, then 45), and each replacement made the gateway read the whole prompt again. Only a tool
@@ -2015,7 +2042,7 @@ export class DesktopDirectProviderRuntime {
       try {
         jobLane = await acquireJobLane(gatewayModelKey(capability.baseUrl, capability.model), `${request.conversationId}:${randomUUID()}`, controller.signal, () => {
           emit(lifecycleEvent(request, 'starting', 'Waiting for the gateway: another job is using it.'));
-        });
+        }, ancestorConversations(request.conversationId));
       } catch (error) {
         if (controller.signal.aborted) { this.activeRuns.delete(request.conversationId); return cancelledEarly(request); }
         throw error;
@@ -2023,6 +2050,8 @@ export class DesktopDirectProviderRuntime {
       approvals = lanePausedWhileAsking(approvals, jobLane, controller.signal);
     }
 
+    // Joined here, right before the try whose finally leaves it, so an early exit cannot leave the run marked.
+    if (soloOnGateway) soloGatewayRuns.add(request.conversationId);
     try {
       for (let providerRound = 0; providerRound < providerRoundLimit; providerRound += 1) {
         await this.waitIfPaused(request.conversationId, controller.signal);
@@ -2313,7 +2342,7 @@ export class DesktopDirectProviderRuntime {
           externalPort,
           emit,
           (question) => this.runExploreQuery(question, projectRoot, capability, apiKey, controller.signal, contextText),
-          this.taskRunner(request, projectRoot, contextText),
+          jobLane ? laneLentToHelpers(this.taskRunner(request, projectRoot, contextText), jobLane, controller.signal) : this.taskRunner(request, projectRoot, contextText),
           chatToolOutput,
         );
         // Chat APIs generally require text-only tool messages; deliver images in a user message
@@ -2345,7 +2374,7 @@ ${describedToolPictureNote(told)}`;
         previousToolStepFailed = (toolResults as ChatMessage[]).some((result) => typeof result.content === 'string' && toolResultFailed(result.content));
         segmentRounds += 1;
         // What this step changed goes up to the gateway's copy of the project, in the background.
-        if (ownGateway && toolCalls.some((call) => MUTATING_PROJECT_TOOLS.has(call.name) || call.name === 'run_command')) requestGatewaySync(gatewaySync);
+        if (ownGateway && toolCalls.some((call) => MUTATING_PROJECT_TOOLS.has(call.name ?? '') || call.name === 'run_command')) requestGatewaySync(gatewaySync);
         const leadNeedsAnswer = isLeadRun(request) && (toolRuntime.guard.wrapUpRequested || toolRounds >= totalToolRoundLimit || segmentRounds >= segmentLimit || (!memory && shouldCompactRun(messages, segmentStart, compactAt, lastContextTokens, fixedTokens())));
         if (!forceFinalAnswer && leadNeedsAnswer) {
           // Keep the actual evidence for the answer. A 200-character tool summary caused Lead to reread it all.
@@ -2435,6 +2464,7 @@ ${describedToolPictureNote(told)}`;
       if (!aborted) errors.push(error instanceof Error ? error.message : String(error));
     } finally {
       jobLane?.finish();
+      soloGatewayRuns.delete(request.conversationId);
       this.activeRuns.delete(request.conversationId);
     }
 
@@ -4125,7 +4155,11 @@ async function executeTaskToolCall(
   emit(helperNotice(request, parsed.data.prompt, parsed.data.write === true));
   let output: (TaskResult & Record<string, unknown>) | { error: string };
   try {
-    output = await taskRun(parsed.data.prompt, parsed.data.model, parsed.data.write ? { write: true } : undefined);
+    output = await taskRun(parsed.data.prompt, parsed.data.model, {
+      ...(parsed.data.write ? { write: true } : {}),
+      signal,
+      onProgress: (text) => emit(toolCallEvent(request, 'task', 'updated', argumentsValue, { progress: text }, callId)),
+    });
   } catch (error) {
     output = { error: error instanceof Error ? error.message : String(error) };
   }
@@ -4138,8 +4172,17 @@ function writingRefusal(request: AgentRunRequest, write: boolean): string | null
   return `A helper that writes code needs Auto-edit or Full access, and this run is in ${request.autonomy} mode, where edits are approved one by one. Make the edit yourself, or use a read-only helper to look something up.`;
 }
 
+/**
+ * Runs on the person's own gateway that start no helpers (Settings: "No helpers on this gateway", on by default). The
+ * gateway serves one request at a time, so a helper there runs after its parent, not beside it, and starts cold; the
+ * parent, whose prompt is already read, writes faster itself.
+ */
+const soloGatewayRuns = new Set<string>();
+export const SOLO_GATEWAY_REFUSAL = 'Helpers are not used on this gateway: it answers one request at a time, so a helper would only wait its turn. Write the code yourself.';
+
 /** Why no helper may be started in this run, or null when helpers are allowed. The composer's Agents choice of 1 means none. */
 function helpersOffRefusal(request: AgentRunRequest): string | null {
+  if (soloGatewayRuns.has(request.conversationId)) return SOLO_GATEWAY_REFUSAL;
   if (helperLimitOf(request.helpers) !== 0) return null;
   return 'Helpers are switched off for this run (the composer\'s Agents choice is 1). Do the work yourself.';
 }
@@ -4253,7 +4296,10 @@ async function executeTaskBatch(
       const parsed = taskInputSchema.parse(entry.argumentsValue);
       emit(toolCallEvent(request, 'task', 'started', entry.argumentsValue, undefined, entry.callId));
       emit(helperNotice(request, parsed.prompt, true));
-      tasks.push({ id: `helper-${tasks.length + 1}`, prompt: parsed.prompt, model: parsed.model });
+      tasks.push({
+        id: `helper-${tasks.length + 1}`, prompt: parsed.prompt, model: parsed.model,
+        onProgress: (text) => emit(toolCallEvent(request, 'task', 'updated', entry.argumentsValue, { progress: text }, entry.callId)),
+      });
     }
     const batch = await writeBatch(tasks, signal, helperLimit ?? undefined).catch((error: unknown): WritingBatchResult => ({
       outcomes: tasks.map((task) => ({
@@ -5242,6 +5288,75 @@ export function growToolLists(
 }
 
 /** While a question waits for the person, the job lets the next one use the model, and queues again once it is answered. */
+/** The runs that started this one, nearest first. A helper's conversation id is `sub_<parent>_<uuid>`. */
+export function ancestorConversations(conversationId: string): string[] {
+  const ancestors: string[] = [];
+  let current = conversationId;
+  while (current.startsWith('sub_')) {
+    const cut = current.lastIndexOf('_');
+    if (cut <= 4) break;
+    current = current.slice(4, cut);
+    ancestors.push(current);
+  }
+  return ancestors;
+}
+
+/** A helper's step every this many milliseconds at most; waiting, failing and finishing always get through. */
+const HELPER_PROGRESS_SPACING_MS = 2_000;
+
+/**
+ * Turns a helper's own events into the few words its parent's panel shows for it. A helper used to run with no way
+ * to say anything, so a helper waiting for the gateway showed as a spinner for half an hour.
+ */
+export function helperProgressReporter(report: (text: string) => void, now: () => number = Date.now): (event: PersistedEvent) => void {
+  let last = Number.NEGATIVE_INFINITY;
+  return (event) => {
+    let text: string | null = null;
+    let urgent = false;
+    if (event.type === 'agent.lifecycle' && event.detail) {
+      text = event.detail;
+      urgent = event.status !== 'running' || /waiting/i.test(event.detail);
+    } else if (event.type === 'tool.call' && event.status === 'started') {
+      const input = event.input && typeof event.input === 'object' ? event.input as Record<string, unknown> : {};
+      const what = [input.path, input.file_path, input.query, input.pattern, input.command].find((value) => typeof value === 'string' && value.trim());
+      text = what ? `${event.name.replace(/_/g, ' ')} ${String(what).replace(/\s+/g, ' ').slice(0, 90)}` : event.name.replace(/_/g, ' ');
+    } else if (event.type === 'error') {
+      text = event.message;
+      urgent = true;
+    }
+    if (!text) return;
+    const at = now();
+    if (!urgent && at - last < HELPER_PROGRESS_SPACING_MS) return;
+    last = at;
+    report(text.slice(0, 200));
+  };
+}
+
+/**
+ * A job that starts helpers lets go of the gateway while they work, and takes it back when the last one is done. A
+ * helper is a job of its own on the same model: if the parent kept the lane, the helpers would queue behind it while
+ * it waited for them, and neither would ever move.
+ */
+export function laneLentToHelpers(taskRun: TaskRun, lane: Pick<JobLane, 'pause' | 'resume'>, signal: AbortSignal): TaskRun {
+  let working = 0;
+  const lent = async <T>(work: () => Promise<T>): Promise<T> => {
+    if (working === 0) lane.pause();
+    working += 1;
+    try {
+      return await work();
+    } finally {
+      working -= 1;
+      if (working === 0) await lane.resume(signal, () => undefined);
+    }
+  };
+  const wrapped: TaskRun = (prompt, model, options) => lent(() => taskRun(prompt, model, options));
+  if (taskRun.writeBatch) {
+    const batch = taskRun.writeBatch;
+    wrapped.writeBatch = (tasks, batchSignal, limit) => lent(() => batch(tasks, batchSignal, limit));
+  }
+  return wrapped;
+}
+
 function lanePausedWhileAsking(approvals: DirectApiApprovalPort | undefined, lane: JobLane, signal: AbortSignal): DirectApiApprovalPort | undefined {
   if (!approvals) return approvals;
   const away = async <T>(ask: () => Promise<T>): Promise<T> => {

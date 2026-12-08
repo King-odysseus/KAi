@@ -97,9 +97,27 @@ function nextJobTurn(key: string, lane: JobLaneState): void {
   if (!lane.handles.size) jobLanes.delete(key);
 }
 
-function waitForJobTurn(key: string, lane: JobLaneState, jobId: string, signal: AbortSignal, onWaiting: () => void): Promise<void> {
+/**
+ * A job that would queue behind a job of its own parent (or the parent's parent). The parent is waiting for it, so
+ * neither would ever move: the job fails at once instead of waiting forever.
+ */
+export class LaneHeldByAncestorError extends Error {
+  constructor() {
+    super('This helper needs the gateway, but the run that started it is holding the gateway while it waits for this helper. KAI stopped the helper instead of letting both wait forever.');
+    this.name = 'LaneHeldByAncestorError';
+  }
+}
+
+/** The conversation a job id belongs to: job ids are `<conversation id>:<random>`. */
+function conversationOfJob(jobId: string): string {
+  const at = jobId.lastIndexOf(':');
+  return at > 0 ? jobId.slice(0, at) : jobId;
+}
+
+function waitForJobTurn(key: string, lane: JobLaneState, jobId: string, signal: AbortSignal, onWaiting: () => void, ancestors: readonly string[] = []): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Cancelled.'));
   if (lane.owner === undefined) { lane.owner = jobId; return Promise.resolve(); }
+  if (ancestors.includes(conversationOfJob(lane.owner))) return Promise.reject(new LaneHeldByAncestorError());
   onWaiting();
   return new Promise<void>((resolve, reject) => {
     const turn: JobTurn = {
@@ -115,13 +133,17 @@ function waitForJobTurn(key: string, lane: JobLaneState, jobId: string, signal: 
   });
 }
 
-export async function acquireJobLane(key: string, jobId: string, signal: AbortSignal, onWaiting: () => void): Promise<JobLane> {
+/**
+ * `ancestors` are the conversation ids of the runs that started this job, nearest first. A lane one of them holds is
+ * never waited for: see LaneHeldByAncestorError.
+ */
+export async function acquireJobLane(key: string, jobId: string, signal: AbortSignal, onWaiting: () => void, ancestors: readonly string[] = []): Promise<JobLane> {
   if (signal.aborted) throw signal.reason ?? new Error('Cancelled.');
   let lane = jobLanes.get(key);
   if (!lane) { lane = { queue: [], handles: new Map() }; jobLanes.set(key, lane); }
   const state = lane;
   const known = state.handles.get(jobId);
-  if (known) { if (state.owner !== jobId) await waitForJobTurn(key, state, jobId, signal, onWaiting); return known; }
+  if (known) { if (state.owner !== jobId) await waitForJobTurn(key, state, jobId, signal, onWaiting, ancestors); return known; }
   let finished = false;
   const handle: JobLane = {
     hold: () => { let released = false; return () => { released = true; void released; }; },
@@ -142,7 +164,7 @@ export async function acquireJobLane(key: string, jobId: string, signal: AbortSi
   };
   state.handles.set(jobId, handle);
   try {
-    await waitForJobTurn(key, state, jobId, signal, onWaiting);
+    await waitForJobTurn(key, state, jobId, signal, onWaiting, ancestors);
   } catch (error) {
     state.handles.delete(jobId);
     if (!state.handles.size && state.owner === undefined && !state.queue.length) jobLanes.delete(key);

@@ -225,7 +225,8 @@ export function activeAgentCount(events: readonly PersistedEvent[]): number {
   for (const event of events) {
     if (event.type !== 'tool.call' || !SUB_AGENT_TOOL_NAMES.has(event.name.toLowerCase()) || !event.callId) continue;
     if (event.status === 'started') started.add(event.callId);
-    else started.delete(event.callId);
+    // A helper's progress report is not its end.
+    else if (event.status !== 'updated') started.delete(event.callId);
   }
   return started.size;
 }

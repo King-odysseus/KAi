@@ -1138,6 +1138,12 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
                 options={GATEWAY_EFFORTS.map((value) => ({ value, label: GATEWAY_EFFORT_LABEL[value] }))}
                 onChange={(value) => setDraft({ ...draft, gatewayEffort: value as AppSettings['gatewayEffort'] })}
               />
+              <NotificationToggle
+                label="No helpers on this gateway"
+                hint="It answers one request at a time, so a run here writes the code itself instead of starting helpers that would only wait their turn."
+                checked={draft.gatewayNoHelpers}
+                onChange={(gatewayNoHelpers) => setDraft({ ...draft, gatewayNoHelpers })}
+              />
               {activeProject?.path && <TextField
                 label={`Gateway project name for ${activeProject.name} (blank uses the repository folder name)`}
                 value={draft.gatewayProjectNames[activeProject.path] ?? ''}

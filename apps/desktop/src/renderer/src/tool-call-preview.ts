@@ -16,7 +16,7 @@ export type ToolCallPreview =
   | { kind: 'delete'; path: string }
   | { kind: 'move'; from: string; to: string }
   | { kind: 'command'; command: string; cwd: string | null; output: string; exitCode: number | null }
-  | { kind: 'explore'; question: string; answer: string | null }
+  | { kind: 'explore'; question: string; answer: string | null; progress?: string }
   | { kind: 'search'; query: string; results: ReadonlyArray<{ title: string; url: string; snippet: string }>; error: string | null }
   | { kind: 'fetch'; url: string; title: string | null; text: string; truncated: boolean; error: string | null };
 
@@ -138,7 +138,8 @@ export function describeToolCall(name: string, input: unknown, output: unknown):
       if (!question) return null;
       const result = asRecord(output);
       const answer = result && typeof result.answer === 'string' ? result.answer : result && typeof result.error === 'string' ? `Could not finish: ${result.error}` : null;
-      return { kind: 'explore', question, answer };
+      const progress = result && typeof result.progress === 'string' ? result.progress : undefined;
+      return { kind: 'explore', question, answer, ...(progress ? { progress } : {}) };
     }
     case 'web_search': {
       const query = typeof args.query === 'string' ? args.query : null;
@@ -214,7 +215,7 @@ export function renderToolCallPreview(preview: ToolCallPreview): ToolCallPreview
     for (const line of tail(preview.output, MAX_OUTPUT_CHARS).split(/\r?\n/)) push('context', line);
     if (preview.exitCode !== null && preview.exitCode !== 0) note = `Exit code ${preview.exitCode}`;
   } else if (preview.kind === 'explore') {
-    for (const line of (preview.answer ?? 'Still exploring…').split(/\r?\n/)) push('context', line);
+    for (const line of (preview.answer ?? (preview.progress ? `Helper: ${preview.progress}` : 'Still exploring…')).split(/\r?\n/)) push('context', line);
   } else if (preview.kind === 'search') {
     if (preview.error) {
       push('removed', preview.error);

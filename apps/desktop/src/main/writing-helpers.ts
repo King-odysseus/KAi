@@ -1,3 +1,5 @@
+import { promises as fs } from 'node:fs';
+import * as path from 'node:path';
 import type { ParallelSession } from './parallel-session';
 
 /**
@@ -25,13 +27,17 @@ export interface WritingTask {
   id: string;
   prompt: string;
   model: string | undefined;
+  /** What the helper is doing now, in a few words, for the parent's panel. */
+  onProgress?: (text: string) => void;
 }
 
 export interface WritingHelperPorts {
   /** Separate copies of the project, or null when it is not a git repository with a commit. */
   prepare(): Promise<ParallelSession | null>;
   /** One helper run. `folder` is the copy it works in; undefined is the project itself. */
-  run(prompt: string, model: string | undefined, folder: string | undefined): Promise<HelperRunResult>;
+  run(prompt: string, model: string | undefined, folder: string | undefined, task?: WritingTask): Promise<HelperRunResult>;
+  /** Puts into a fresh copy what the helper's prompt points at that git does not carry (ignored notes such as .kai/). */
+  share?(folder: string, prompt: string): Promise<void>;
   /** The project's check command run in a folder; null when the project has none. */
   check(folder: string, signal: AbortSignal): Promise<{ passed: boolean; output: string } | null>;
 }
@@ -119,13 +125,15 @@ export async function runWritingHelpers(
       drafts.set(task.id, draft);
       try {
         const folder = await session.checkout(task.id);
-        let run = await ports.run(task.prompt, task.model, folder);
+        await ports.share?.(folder, task.prompt).catch(() => undefined);
+        let run = await ports.run(task.prompt, task.model, folder, task);
         draft.costUsd += run.costUsd;
+        if (signal.aborted) throw new Error('Stopped: the run that started this helper was stopped.');
         let check = await ports.check(folder, signal).catch(() => null);
         if (check && !check.passed) {
           // One more turn with the failure, here in the copy, before anything is merged: cheaper than hearing it
           // from the project's own check after the merge.
-          run = await ports.run(checkFailurePrompt(task.prompt, check.output), task.model, folder);
+          run = await ports.run(checkFailurePrompt(task.prompt, check.output), task.model, folder, task);
           draft.costUsd += run.costUsd;
           check = await ports.check(folder, signal).catch(() => null);
         }
@@ -189,7 +197,7 @@ export async function runWritingHelpers(
       continue;
     }
     try {
-      const again = await ports.run(clashPrompt(task.prompt, files), task.model, undefined);
+      const again = await ports.run(clashPrompt(task.prompt, files), task.model, undefined, task);
       outcomes.push({ ...base, costUsd: draft.costUsd + again.costUsd, answer: again.answer, applied: true, reran: true, check: 'not run', checkOutput: '' });
     } catch (error) {
       outcomes.push({ ...base, answer: draft.run.answer, applied: false, reran: true, error: message(error) });
@@ -199,11 +207,39 @@ export async function runWritingHelpers(
 }
 
 /** No copies to be had: the helpers share the project, so they run in turn rather than over each other's edits. */
+/** A `.kai/...` path written in a prompt, up to the first space, quote or bracket. */
+const KAI_PATH = /(?:^|[^A-Za-z0-9_.-])(\.kai[\\/][^\s'"`<>()[\]{}]+)/g;
+/** A notes file worth copying is text; anything larger is not something a prompt points a helper at. */
+const MAX_SHARED_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Copies the .kai/ files a helper's prompt names from the project into the helper's copy. .kai/ is ignored by git,
+ * so a copy made from a snapshot never has it: a model that put the API contract in .kai/migration-contract.md and
+ * pointed two helpers at it sent them looking for a file that was not there. Only files inside the project's .kai/
+ * are copied. Returns the paths copied, relative to the project.
+ */
+export async function copyReferencedKaiFiles(projectRoot: string, folder: string, prompt: string): Promise<string[]> {
+  const notes = path.resolve(projectRoot, '.kai');
+  const copied: string[] = [];
+  const named = new Set([...prompt.matchAll(KAI_PATH)].map((match) => match[1]!.replace(/[.,;:!?]+$/, '')));
+  for (const relative of named) {
+    const source = path.resolve(projectRoot, relative);
+    if (!source.toLowerCase().startsWith(notes.toLowerCase() + path.sep)) continue;
+    const stat = await fs.stat(source).catch(() => null);
+    if (!stat?.isFile() || stat.size > MAX_SHARED_BYTES) continue;
+    const target = path.join(folder, path.relative(projectRoot, source));
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.copyFile(source, target);
+    copied.push(path.relative(projectRoot, source).split(path.sep).join('/'));
+  }
+  return copied;
+}
+
 async function runOneAtATime(tasks: readonly WritingTask[], ports: WritingHelperPorts): Promise<WritingBatchResult> {
   const outcomes: WritingHelperOutcome[] = [];
   for (const task of tasks) {
     try {
-      const run = await ports.run(task.prompt, task.model, undefined);
+      const run = await ports.run(task.prompt, task.model, undefined, task);
       outcomes.push({
         id: task.id, answer: run.answer, costUsd: run.costUsd, files: [], check: 'not run', checkOutput: '', applied: true, reran: false,
         ...(run.provider ? { provider: run.provider } : {}),

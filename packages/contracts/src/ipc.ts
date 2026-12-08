@@ -893,6 +893,7 @@ export const ipcInputSchemas = {
       diagnosticsEnabled: z.boolean().optional(),
       gatewayOwnHardware: z.boolean().optional(),
       gatewayEffort: z.enum(GATEWAY_EFFORTS).optional(),
+      gatewayNoHelpers: z.boolean().optional(),
       // The whole map is sent, so clearing a name removes it.
       gatewayProjectNames: z.record(z.string().min(1).max(1_000), z.string().min(1).max(100)).optional(),
       localFirst: z.boolean().optional(),
@@ -1577,6 +1578,7 @@ export interface SettingsUpdate {
   directApi?: Partial<AppSettings['directApi']>;
   gatewayOwnHardware?: AppSettings['gatewayOwnHardware'];
   gatewayEffort?: AppSettings['gatewayEffort'];
+  gatewayNoHelpers?: AppSettings['gatewayNoHelpers'];
   gatewayProjectNames?: AppSettings['gatewayProjectNames'];
   localFirst?: AppSettings['localFirst'];
   localFirstHelperChoices?: AppSettings['localFirstHelperChoices'];

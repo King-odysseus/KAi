@@ -9,6 +9,10 @@ const VERBS: Record<string, string> = {
 /** What a tool call is doing, in a few words. */
 export function activityLine(event: PersistedEvent): string | null {
   if (event.type === 'agent.lifecycle') return event.detail?.startsWith('Waiting for your hardware:') ? event.detail : null;
+  if (event.type === 'tool.call' && event.status === 'updated') {
+    const progress = event.output && typeof event.output === 'object' ? (event.output as Record<string, unknown>).progress : undefined;
+    return typeof progress === 'string' && progress.trim() ? `Helper: ${progress.trim().slice(0, 120)}` : null;
+  }
   if (event.type !== 'tool.call' || event.status !== 'started') return null;
   const input = event.input && typeof event.input === 'object' ? event.input as Record<string, unknown> : {};
   const what = [input.path, input.file_path, input.query, input.pattern, input.command].find((value) => typeof value === 'string' && value.trim());

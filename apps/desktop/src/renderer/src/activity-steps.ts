@@ -19,6 +19,8 @@ export interface ActivityStep {
   removed?: number;
   /** The unified diff of an edit, once the agent has said what it changed. */
   diff?: string;
+  /** What a helper says it is doing now, such as waiting for the gateway. */
+  progress?: string;
 }
 
 const READ_TOOL = /(read|search|grep|glob|list|find|open|cat|view)/;
@@ -39,6 +41,13 @@ function pathOf(input: unknown): string {
     if (typeof value === 'string' && value) return value;
   }
   return '';
+}
+
+/** The line a running helper sent up about itself, carried on its call's `updated` event. */
+export function progressOf(event: PersistedEvent): string | null {
+  if (event.type !== 'tool.call' || event.status !== 'updated') return null;
+  const value = inputRecord(event.output).progress;
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
 function commandOf(input: unknown): string {
@@ -79,6 +88,8 @@ export function deriveActivitySteps(events: readonly PersistedEvent[]): Activity
       const known = event.callId ? byCall.get(event.callId) : undefined;
       if (known) {
         known.state = state;
+        const progress = progressOf(event);
+        if (progress) known.progress = progress;
         continue;
       }
       let step: ActivityStep | null = null;
@@ -130,7 +141,7 @@ export function stepSentence(step: ActivityStep): { verb: string; target: string
   if (step.kind === 'read') return { verb: active ? 'Reading' : 'Read', target: name };
   if (step.kind === 'edit') return { verb: step.state === 'failed' ? 'Could not update' : active ? 'Editing' : 'Updated', target: name };
   if (step.kind === 'command') return { verb: step.state === 'failed' ? 'Command failed' : active ? 'Running' : 'Ran', target: 'a command' };
-  if (step.kind === 'agent') return { verb: active ? 'Exploring' : 'Explored', target: 'the project' };
+  if (step.kind === 'agent') return active && step.progress ? { verb: 'Helper:', target: step.progress } : { verb: active ? 'Exploring' : 'Explored', target: 'the project' };
   return { verb: active ? 'Using' : 'Used', target: step.target };
 }
 
