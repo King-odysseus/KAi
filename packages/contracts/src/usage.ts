@@ -14,11 +14,13 @@ export const usageBudgetSchema = z
     monthlyUsd: usdSchema.default(0),
     providerDailyUsd: z.record(z.string().min(1), usdSchema).default({}),
     // When a conversation's history reaches about this many tokens, KAI summarises the older turns before the next
-    // request. It applies to every place an agent runs (composer, Crew, Studio, workflows). Zero turns it off.
-    compactAtTokens: z.number().int().min(0).max(2_000_000).default(60_000),
+    // request. Hosted models (Claude, DeepSeek, Codex, Z.ai) hold far more than a local one and lose detail and their
+    // prompt cache at every fold, so they fold late. It applies to every place an agent runs (composer, Crew, Studio, workflows). Zero turns it off.
+    compactAtTokens: z.number().int().min(0).max(2_000_000).default(150_000),
     // The same, for a model running on this machine or the home network (LM Studio, Ollama and the like). Those have
-    // small context windows and slow prompt processing, so they fold much earlier. Zero uses the size above instead.
-    compactAtTokensLocal: z.number().int().min(0).max(2_000_000).default(20_000),
+    // small context windows and slow prompt processing. A model that reports its window folds at half of it instead, and
+    // gateway models always do, so this applies only to a local model whose window is not known. Zero uses the size above.
+    compactAtTokensLocal: z.number().int().min(0).max(2_000_000).default(150_000),
     // A job on the person's own gateway whose prompt (as the gateway counts it) passes this many tokens is handed off: the
     // model writes a short note and the work goes on as a fresh job that starts from it. Writing slows as the prompt grows
     // (26 tokens a second at 20-40k, 16 at 120-140k). Zero turns it off.
@@ -82,8 +84,8 @@ export const defaultUsageBudget: UsageBudget = {
   dailyUsd: 0,
   monthlyUsd: 0,
   providerDailyUsd: {},
-  compactAtTokens: 60_000,
-  compactAtTokensLocal: 20_000,
+  compactAtTokens: 150_000,
+  compactAtTokensLocal: 150_000,
   gatewayHandoffTokens: 100_000,
 };
 

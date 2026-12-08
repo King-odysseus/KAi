@@ -711,9 +711,22 @@ export class ArchitectCoach {
 
   async plan(context: CoachContext, task: string): Promise<{ brief: ArchitectBrief; readable: boolean; label: string; fallbackUsed: boolean; costUsd: number }> {
     const answer = await this.ask(context, (label) => planPrompt(task, label, this.workerLabel(context), context.smallBuilder), { ...(context.firstTurn ?? {}), splitRole: 'architect', taskText: task });
-    const brief = parseBrief(answer.output);
+    let brief = parseBrief(answer.output);
+    let costUsd = answer.costUsd;
+    // A reply with no brief line (a refusal, or prose about its role) is asked for once more, in short, before the raw task stands in as the brief.
+    if (!brief) {
+      const retry = await this.ask(
+        context,
+        (label) => `${planPrompt(task, label, this.workerLabel(context), context.smallBuilder)}
+
+Your last reply had no ${ARCHITECT_BRIEF_SENTINEL} line. Planning is your whole job here: the Implementer, not you, runs commands and edits files, so put anything that needs running or editing into the brief as steps for it. Reply with only a short brief that ends with the ${ARCHITECT_BRIEF_SENTINEL} line.`,
+        { ...(context.firstTurn ?? {}), splitRole: 'architect', taskText: task },
+      );
+      costUsd += retry.costUsd;
+      brief = parseBrief(retry.output);
+    }
     if (brief) this.note(context.projectId, { kind: 'plan', title: brief.goal, lines: [briefText(brief)] });
-    return { brief: brief ?? fallbackBrief(task), readable: brief !== null, label: answer.label, fallbackUsed: answer.fallbackUsed, costUsd: answer.costUsd };
+    return { brief: brief ?? fallbackBrief(task), readable: brief !== null, label: answer.label, fallbackUsed: answer.fallbackUsed, costUsd };
   }
 
   /**

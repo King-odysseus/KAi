@@ -2292,6 +2292,9 @@ export async function runConversationAgent(
   const project = projectId ? (await context.projects.list()).find((item) => item.id === projectId) : undefined;
   if (!project) throw new NotFoundError('Open a project before sending a message.');
   const runOnItsOwn = request.runOnItsOwn === true;
+  // The Architect always runs in plan mode, which switches Run on its own off for the run, so its questions (who should
+  // run these steps?) went to the person although the conversation was on its own. Only its questions are answered here.
+  const questionsOnItsOwn = runOnItsOwn || (request.splitRole === 'architect' && conversation.runOnItsOwn === true && ownerWindowId !== null);
   // One place for every agent run (composer, Crew, Studio, workflows): a history past the chosen size is summarised
   // first. A failure never blocks the run; it simply goes ahead with the full history.
   // The connection this run actually uses: a role's own, or the one in Settings.
@@ -2709,7 +2712,7 @@ export async function runConversationAgent(
       return answer && typeof answer === 'object' ? answer : null;
     },
     settleChoice: async (approval) => {
-      if (runOnItsOwn) {
+      if (questionsOnItsOwn) {
         const result = await cloudApprovalDecision(approval, true);
         const answer = result?.answer ?? null;
         recordItsOwnDecision(answer ? `chose “${answer}” for ${approval.title}.` : `refused to choose for ${approval.title}: ${result?.reason ?? 'no eligible cloud decision model is available for this project.'}`);
@@ -2836,7 +2839,9 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
   // A run started while a plan is unfinished is very often a diversion: the person steered, or asked a question, and
   // the run that was doing the work is gone. Told what it interrupted, it can answer and then carry on; without this
   // the plan would sit in the project unread while the model dealt with the new request and stopped.
-  const planNote = planBriefingFor(await readPlan(workRoot, conversation.id).catch(() => null), executionMode === 'cli' ? conversation.id : undefined);
+  // The Architect only plans and is read-only: told to keep the plan with update_plan and carry on with the open items
+  // (which are the builder's commands and edits), it refuses them as outside its role and never writes its brief.
+  const planNote = request.splitRole === 'architect' ? '' : planBriefingFor(await readPlan(workRoot, conversation.id).catch(() => null), executionMode === 'cli' ? conversation.id : undefined);
   if (planNote) effectivePrompt = `${planNote}\n\n${effectivePrompt}`;
   const historyTurns = conversation.compaction
     ? conversation.turns.slice(conversation.compaction.throughTurnIndex + 1)
@@ -3419,7 +3424,9 @@ async function cloudSupervisorForRun(
     const personItems = (session?.messages ?? []).filter((message) => message.role === 'you').slice(-8).map((message) => message.text);
     declined = personItems.filter((item) => /\b(?:declin(?:e|ed)|skip|leave it out|do not|don't|avoid)\b/i.test(item)).map((item) => item.slice(0, 300));
     personContext = [session?.brief, ...personItems].filter(Boolean).join('\n').slice(0, 1_500);
-  } else if (request.splitRole === 'implementer') {
+  } else if (request.splitRole === 'implementer' || request.splitRole === 'architect') {
+    // The Architect decides for both roles; looking at the composer's provider instead found only the gateway for the
+    // Architect's own run, no cloud model, and so passed its question to the person although the run was on its own.
     target = conversation.architect?.architect ?? null;
   } else {
     target = {
