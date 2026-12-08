@@ -14480,5 +14480,10 @@ button.tool-call-head:hover strong { color: var(--mint); }
 /* The shared thinking box: what the model is reasoning about while it has not yet acted or answered, used by the
    Workspace, the Lead chat and anywhere else an assistant streams. A dim italic so it reads as a preview, not the reply. */
 .assistant-thinking { margin: 6px 0; padding: 7px 10px; border: 1px dashed var(--border-soft); border-radius: 7px; background: color-mix(in srgb, var(--bg-panel) 60%, transparent); }
-.assistant-thinking-head { display: flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 10.5px; font-weight: 600; }
-.assistant-thinking-body { margin: 4px 0 0; max-height: 7em; overflow: hidden; color: var(--text-dim); font-size: 11px; font-style: italic; line-height: 1.5; white-space: pre-wrap; mask-image: linear-gradient(to bottom, transparent, black 30%); }
+.assistant-thinking.live { border-color: color-mix(in srgb, var(--mint) 35%, var(--border-soft)); }
+.assistant-thinking-head { display: flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 10.5px; font-weight: 600; cursor: pointer; list-style: none; user-select: none; }
+.assistant-thinking-head::-webkit-details-marker { display: none; }
+.assistant-thinking-head:hover { color: var(--text-muted); }
+.assistant-thinking-chevron { flex: 0 0 auto; transition: transform 120ms ease; }
+.assistant-thinking[open] .assistant-thinking-chevron { transform: rotate(90deg); }
+.assistant-thinking-body { margin: 6px 0 0; max-height: 12em; overflow-y: auto; color: var(--text-dim); font-size: 11px; font-style: italic; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }

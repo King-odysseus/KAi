@@ -55,7 +55,7 @@ import type {
   PlaywrightViewportStatus,
   TeamPlanDraft,
 } from '@kai/contracts';
-import { compactThresholdFor, modelContextFor, experienceProfile, CLI_EFFORT_LEVELS, COMPACTION_WARNING_TOKENS, REASONING_LABEL, helperChoiceSchema, responseStyleSchema, effortFitsAgent, modelBelongsToOtherAgent, contextChipSchema, estimateConversationTokens, skillSummarySchema, THEME_MODES, themeFamily, architectSplitActive, boardCardSchema, type ThemeMode } from '@kai/contracts';
+import { compactThresholdFor, modelContextFor, experienceProfile, CLI_EFFORT_LEVELS, COMPACTION_WARNING_TOKENS, REASONING_LABEL, helperChoiceSchema, responseStyleSchema, effortFitsAgent, modelBelongsToOtherAgent, contextChipSchema, estimateConversationTokens, skillSummarySchema, THEME_MODES, themeFamily, architectSplitActive, boardCardSchema, RESPONSE_STYLES, HELPER_CHOICES, ACCESS_LEVELS, type ThemeMode } from '@kai/contracts';
 import { StatusBar } from './components/StatusBar';
 import { applyColorOverrides, loadColorOverrides } from './custom-colors';
 import { applyAppearance, clampScale, loadAppearance, saveAppearance, type Appearance } from './appearance';
@@ -152,6 +152,11 @@ const LAST_TASK_KEY = 'kai.composer.intent';
 const LAST_RECIPES_KEY = 'kai.composer.recipes';
 const COMPOSER_DRAFTS_KEY = 'kai.composerDrafts.v1';
 const COMPOSER_CONTEXTS_KEY = 'kai.composerContexts.v1';
+/**
+ * The composer choices last used anywhere, across windows: agent, mode, route, access and the model for that pair.
+ * Window storage is per-window on purpose, so a window opened anew would otherwise start at the app's defaults.
+ */
+const LAST_COMPOSER_CHOICE_KEY = 'kai.composerChoice.last.v1';
 /** How long startup may wait on its own calls before saying so, generous because it starts services as well. */
 const STARTUP_TIMEOUT_MS = 60_000;
 
@@ -263,6 +268,26 @@ function loadLastTaskChoice(): { intent: TaskIntent; recipes: Record<string, str
     return { intent: savedTaskIntent(window.localStorage.getItem(LAST_TASK_KEY)), recipes };
   } catch {
     return { intent: 'ask', recipes: {} };
+  }
+}
+
+/** The last composer choices used in any window, read once at startup for a window with no choices of its own. */
+function loadLastComposerChoice(): { autonomy?: AutonomyMode; agent?: AgentId; execution?: ExecutionMode; model?: string; style?: ResponseStyle; helpers?: HelperChoice } {
+  try {
+    const raw: unknown = JSON.parse(window.localStorage.getItem(LAST_COMPOSER_CHOICE_KEY) ?? '{}');
+    if (!raw || typeof raw !== 'object') return {};
+    const value = raw as Record<string, unknown>;
+    const autonomy = ACCESS_LEVELS.find((level) => level.value === value.autonomy)?.value;
+    return {
+      ...(autonomy ? { autonomy } : {}),
+      ...(typeof value.agent === 'string' ? { agent: value.agent as AgentId } : {}),
+      ...(value.execution === 'cli' || value.execution === 'api' ? { execution: value.execution } : {}),
+      ...(typeof value.model === 'string' ? { model: value.model } : {}),
+      ...(typeof value.style === 'string' && RESPONSE_STYLES.includes(value.style as ResponseStyle) ? { style: value.style as ResponseStyle } : {}),
+      ...(typeof value.helpers === 'string' && HELPER_CHOICES.includes(value.helpers as HelperChoice) ? { helpers: value.helpers as HelperChoice } : {}),
+    };
+  } catch {
+    return {};
   }
 }
 
@@ -427,6 +452,13 @@ export function App(): ReactNode {
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>(loadComposerDrafts);
   const [composerContexts, setComposerContexts] = useState<Record<string, ComposerContextDraft>>(loadComposerContexts);
   const [composerSelections, setComposerSelections] = useState<Record<string, ComposerSelection>>(loadComposerSelections);
+  /**
+   * A synchronous mirror of `composerSelections`. A run starts in the same tick the tab it belongs to is created,
+   * before React has rendered the entry that tab was given; reading the ref is what lets that first run use the
+   * choices the person had on screen instead of the defaults the new record carries.
+   */
+  const composerSelectionsRef = useRef<Record<string, ComposerSelection>>({});
+  composerSelectionsRef.current = composerSelections;
   /** The last Task/Recipe used, so a new conversation starts where the person left off. */
   const [lastTaskChoice, setLastTaskChoice] = useState(loadLastTaskChoice);
   const [queuedPromptsByConversation, setQueuedPromptsByConversation] = useState<Record<string, QueuedPrompt[]>>({});
@@ -707,6 +739,41 @@ export function App(): ReactNode {
       return next;
     });
   }, [activeDraftKey, executionMode, modelChoices, selectedAgent, selectedAutonomy, selectedRoute, windowId]);
+
+  /**
+   * Gives a new conversation the composer the person is looking at, the moment it is created.
+   *
+   * Without its own entry the conversation falls back to whatever its record says it last ran with — the app's
+   * defaults for a thread that has never run — so opening another tab and returning quietly reset the composer.
+   * Writing the entry now is what makes "what I selected stays selected" true for a tab that was just opened.
+   */
+  const carryComposerSelection = useCallback((conversationId: string): void => {
+    const current = composerSelectionsRef.current;
+    if (current[conversationId]) return;
+    const source = current[activeDraftKey];
+    const next = {
+      ...current,
+      [conversationId]: {
+        agent: source?.agent ?? selectedAgent,
+        execution: source?.execution ?? executionMode,
+        route: source?.route ?? selectedRoute,
+        autonomy: source?.autonomy ?? selectedAutonomy,
+        model: source?.model ?? modelChoices[`${executionMode}:${selectedAgent}`] ?? '',
+        ...(source?.reasoning ? { reasoning: source.reasoning } : {}),
+        ...(source?.style ? { style: source.style } : {}),
+        ...(source?.helpers ? { helpers: source.helpers } : {}),
+        ...(source?.apiProvider ? { apiProvider: source.apiProvider } : {}),
+        ...(source?.intent ? { intent: source.intent, recipes: source.recipes } : { intent: lastTaskChoice.intent, recipes: lastTaskChoice.recipes }),
+      },
+    };
+    composerSelectionsRef.current = next;
+    setComposerSelections(next);
+    try {
+      window.localStorage.setItem(windowStorageKey(COMPOSER_SELECTIONS_KEY, windowId), JSON.stringify(next));
+    } catch {
+      // The rendered state remains usable when storage is unavailable.
+    }
+  }, [activeDraftKey, executionMode, lastTaskChoice, modelChoices, selectedAgent, selectedAutonomy, selectedRoute, windowId]);
 
   /**
    * The last Task/Recipe chosen, kept for new conversations. It is not the source of truth for an open conversation:
@@ -1068,10 +1135,33 @@ export function App(): ReactNode {
       setDirectApiCapability(nextDirectApiCapability);
       setSetupStatus(nextSetupStatus);
       setSetupOpen(!nextSetupStatus.complete);
+      // A window with no saved choices of its own — a brand-new window — keeps the choices last used anywhere.
+      const lastChoice = loadLastComposerChoice();
       setSelectedAgent(startChoice.agent);
       setExecutionMode(startChoice.execution);
       setSelectedRoute(startChoice.route);
-      setSelectedAutonomy(nextBootstrap.settings.defaultAutonomy);
+      setSelectedAutonomy(lastChoice.autonomy ?? nextBootstrap.settings.defaultAutonomy);
+      // The remembered model belongs to the agent and mode it was chosen for, so only apply it to that same pair.
+      if (lastChoice.model && lastChoice.agent === startChoice.agent && lastChoice.execution === startChoice.execution) {
+        setModelChoices((current) => ({ ...current, [`${startChoice.execution}:${startChoice.agent}`]: lastChoice.model! }));
+      }
+      // A window with no tab of its own starts on a new tab whose composer is the one last used anywhere: its agent,
+      // mode, route, access, model, reply style and helpers, not the app defaults.
+      const newDraftKey = `__new__:${nextBootstrap.windowId ?? 'boot'}:${nextBootstrap.activeProjectId ?? 'none'}`;
+      setComposerSelections((current) => current[newDraftKey] ? current : ({
+        ...current,
+        [newDraftKey]: {
+          agent: startChoice.agent,
+          execution: startChoice.execution,
+          route: startChoice.route,
+          autonomy: lastChoice.autonomy ?? nextBootstrap.settings.defaultAutonomy,
+          model: lastChoice.agent === startChoice.agent && lastChoice.execution === startChoice.execution ? lastChoice.model ?? '' : '',
+          style: lastChoice.style ?? loadDefaultResponseStyle(),
+          helpers: lastChoice.helpers ?? loadDefaultHelperChoice(),
+          intent: lastTaskChoice.intent,
+          recipes: lastTaskChoice.recipes,
+        },
+      }));
       setAgentNotice(null);
       setError(null);
       void window.kaiDesktop.playwrightViewportStatus().then(unwrap).then(setPlaywrightViewport).catch(() => undefined);
@@ -1209,15 +1299,11 @@ export function App(): ReactNode {
       return;
     }
       if (event.type === 'text.delta' && event.channel === 'thinking') {
-        setThinkingByConversation((current) => ({ ...current, [conversationId]: `${current[conversationId] ?? ''}${event.text}`.slice(-4_000) }));
+        setThinkingByConversation((current) => ({ ...current, [conversationId]: `${current[conversationId] ?? ''}${event.text}`.slice(-12_000) }));
         return;
       }
-      setThinkingByConversation((current) => {
-        if (!(conversationId in current)) return current;
-        const next = { ...current };
-        delete next[conversationId];
-        return next;
-      });
+      // The reasoning stays for the whole run. It used to be dropped as soon as a tool call or the reply arrived,
+      // which left no way to trace how the agent reached its answer. It is cleared when the next run starts.
       if (event.type === 'text.delta' && event.channel === 'assistant') {
         setStreamingTextByConversation((current) => ({ ...current, [conversationId]: `${current[conversationId] ?? ''}${event.text}` }));
         return;
@@ -1240,10 +1326,13 @@ export function App(): ReactNode {
     if (status === 'started') {
       setRunningConversationIds((current) => current.includes(conversationId) ? current : [...current, conversationId]);
       setFailedConversationIds((current) => current.filter((id) => id !== conversationId));
+      // A new run begins a new stretch of reasoning; the previous run's thinking has been read or passed by.
+      setThinkingByConversation((current) => { if (!(conversationId in current)) return current; const next = { ...current }; delete next[conversationId]; return next; });
     } else {
       setRunningConversationIds((current) => current.filter((id) => id !== conversationId));
+      // The reply itself becomes part of the saved turn, but the reasoning is not saved with it: keep it on screen so
+      // the run can still be traced until the next run replaces it.
       setStreamingTextByConversation((current) => { const next = { ...current }; delete next[conversationId]; return next; });
-      setThinkingByConversation((current) => { const next = { ...current }; delete next[conversationId]; return next; });
     }
     // On both ends: the request is saved before the run starts, the reply and its events after it ends.
     void window.kaiDesktop.getConversation(conversationId).then(unwrap).then((record) => {
@@ -1274,7 +1363,19 @@ export function App(): ReactNode {
     // Wait for startup to restore the choice, so the placeholder state never overwrites it.
     if (!applicationLoaded) return;
     rememberAgentChoice({ agent: selectedAgent, route: selectedRoute, execution: executionMode }, window.localStorage, windowId);
-  }, [applicationLoaded, executionMode, selectedAgent, selectedRoute]);
+    try {
+      window.localStorage.setItem(LAST_COMPOSER_CHOICE_KEY, JSON.stringify({
+        agent: selectedAgent,
+        execution: executionMode,
+        autonomy: selectedAutonomy,
+        model: modelChoices[`${executionMode}:${selectedAgent}`] ?? '',
+        style: selectedWorkspaceStyle,
+        helpers: selectedWorkspaceHelpers,
+      }));
+    } catch {
+      // Remembering the last choice is a convenience only.
+    }
+  }, [applicationLoaded, executionMode, selectedAgent, selectedRoute, selectedAutonomy, modelChoices, selectedWorkspaceStyle, selectedWorkspaceHelpers]);
 
   useEffect(() => {
     try {
@@ -1786,6 +1887,7 @@ export function App(): ReactNode {
     if (!conversation) return;
     setConversations((current) => [conversation, ...current]);
     setActiveConversationId(conversation.id);
+    carryComposerSelection(conversation.id);
     setError(null);
     setAgentNotice(null);
     setProxyContinuationAgent(null);
@@ -1803,6 +1905,7 @@ export function App(): ReactNode {
     setConversations((current) => [conversation, ...current]);
     setOpenConversationIds((current) => current.includes(conversation.id) ? current : [...current, conversation.id]);
     setActiveConversationId(conversation.id);
+    carryComposerSelection(conversation.id);
     // The composer keeps the choices it is showing. A new thread is the same person in the same moment, and this used
     // to hand them the app's defaults instead — including a hardcoded CLI, which undid an API choice on the way past.
     // The defaults still have their say where they belong: at startup, and in Settings.
@@ -1861,8 +1964,8 @@ export function App(): ReactNode {
     // Retries, queued messages and side questions arrive without a connection: they follow the conversation's choice too.
     const apiConnection = options.apiConnection ?? (apiRun && conversation.origin?.kind !== 'lead' && !options.learningRun
       ? withComposerModel(
-        workspaceConnection(composerProviders, composerSelections[conversation.id]?.apiProvider, workspaceLocalRoute),
-        options.model ?? composerSelections[conversation.id]?.model,
+        workspaceConnection(composerProviders, composerSelectionsRef.current[conversation.id]?.apiProvider, workspaceLocalRoute),
+        options.model ?? composerSelectionsRef.current[conversation.id]?.model,
       )
       : undefined);
     if (apiRun && !apiConnection && !directApiCapability?.available) {
@@ -1905,6 +2008,7 @@ export function App(): ReactNode {
     setProxyContinuationAgent(null);
     const generation = beginRunGeneration(conversation.id);
     setStreamingTextByConversation((current) => ({ ...current, [conversation.id]: '' }));
+    setThinkingByConversation((current) => { if (!(conversation.id in current)) return current; const next = { ...current }; delete next[conversation.id]; return next; });
     setPendingApprovals((current) => current.filter((approval) => approval.conversationId !== conversation.id));
     setRunningConversationIds((current) => current.includes(conversation.id) ? current : [...current, conversation.id]);
     setPausedConversationIds((current) => current.filter((id) => id !== conversation.id));
@@ -1926,15 +2030,15 @@ export function App(): ReactNode {
           autonomy: runAutonomy,
           ...(apiConnection ? { apiConnection } : {}),
           ...(() => {
-            const saved = composerSelections[conversation.id];
+            const saved = composerSelectionsRef.current[conversation.id];
             const savedFits = saved?.agent === runAgentId && saved?.execution === runExecution;
             const model = modelFor(runAgentId, runExecution, options.model ?? (savedFits ? saved?.model : undefined) ?? modelChoices[`${runExecution}:${runAgentId}`]);
             return model ? { model } : {};
           })(),
-          responseStyle: composerSelections[conversation.id]?.style ?? loadDefaultResponseStyle(),
-          helpers: composerSelections[conversation.id]?.helpers ?? loadDefaultHelperChoice(),
+          responseStyle: composerSelectionsRef.current[conversation.id]?.style ?? loadDefaultResponseStyle(),
+          helpers: composerSelectionsRef.current[conversation.id]?.helpers ?? loadDefaultHelperChoice(),
           ...(() => {
-            const saved = composerSelections[conversation.id];
+            const saved = composerSelectionsRef.current[conversation.id];
             const savedFits = saved?.agent === runAgentId && saved?.execution === runExecution;
             const reasoning = reasoningFor(runAgentId, runExecution, savedFits ? saved?.reasoning : undefined);
             return reasoning ? { reasoning } : {};

@@ -3,6 +3,10 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, 
 import { createPortal } from 'react-dom';
 import { UiButton } from '../UiButton';
 
+/** The range a picker list may take before its descriptions wrap instead of setting the width. */
+const MIN_MENU_WIDTH = 184;
+const MAX_MENU_WIDTH = 352;
+
 export interface OptionMenuOption<T extends string> {
   value: T;
   label: string;
@@ -40,7 +44,7 @@ export function OptionMenu<T extends string>({ ariaLabel, className = '', disabl
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number; maxHeight: number; maxWidth: number } | null>(null);
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value));
   const firstEnabledIndex = options.findIndex((option) => !option.disabled);
   const selectedOption = options[selectedIndex];
@@ -61,8 +65,11 @@ export function OptionMenu<T extends string>({ ariaLabel, className = '', disabl
       const menu = menuRef.current;
       if (!trigger || !menu) return;
       const margin = 8;
-      const maxWidth = Math.max(0, window.innerWidth - margin * 2);
-      const width = Math.min(Math.max(menu.scrollWidth, trigger.width), maxWidth);
+      // The list sits under the trigger it belongs to, so it must never grow wider than a comfortable reading column
+      // and never run off the window. Measuring the rendered list is what made it jump to the window's left edge: the
+      // inline max-width below was the whole viewport, so a long option description set the width instead of wrapping.
+      const viewportWidth = window.innerWidth - margin * 2;
+      const width = Math.min(Math.max(MIN_MENU_WIDTH, trigger.width, Math.min(menu.scrollWidth, MAX_MENU_WIDTH)), MAX_MENU_WIDTH, Math.max(MIN_MENU_WIDTH, viewportWidth));
       const left = Math.min(Math.max(margin, trigger.right - width), window.innerWidth - width - margin);
       const height = Math.min(menu.scrollHeight, window.innerHeight - margin * 2);
       const roomAbove = trigger.top - margin - 6;
@@ -71,11 +78,14 @@ export function OptionMenu<T extends string>({ ariaLabel, className = '', disabl
       const room = Math.max(96, openAbove ? roomAbove : roomBelow);
       const maxHeight = Math.min(height, room);
       const top = openAbove ? Math.max(margin, trigger.top - 6 - maxHeight) : Math.min(window.innerHeight - maxHeight - margin, trigger.bottom + 6);
-      setMenuPosition({ left, top, maxHeight, maxWidth });
+      setMenuPosition({ left, top, width, maxHeight });
     };
     let focusFrame = 0;
+    // The list wraps to its width once it has one, so measure again on the frame after the first placement.
+    let measureFrame = 0;
     const focusTimer = window.setTimeout(() => {
       positionMenu();
+      measureFrame = window.requestAnimationFrame(positionMenu);
       const selected = options[selectedIndex]?.disabled ? -1 : selectedIndex;
       focusFrame = window.requestAnimationFrame(() => optionRefs.current[selected >= 0 ? selected : firstEnabledIndex]?.focus());
     }, 0);
@@ -85,6 +95,7 @@ export function OptionMenu<T extends string>({ ariaLabel, className = '', disabl
     document.addEventListener('keydown', closeOnEscape);
     return () => {
       window.clearTimeout(focusTimer);
+      if (measureFrame) window.cancelAnimationFrame(measureFrame);
       if (focusFrame) window.cancelAnimationFrame(focusFrame);
       window.removeEventListener('resize', positionMenu);
       window.removeEventListener('scroll', positionMenu, true);
@@ -151,7 +162,7 @@ export function OptionMenu<T extends string>({ ariaLabel, className = '', disabl
           role="listbox"
           aria-label={ariaLabel}
           className="kai-option-menu-popup fixed z-[10000] flex min-w-[11.5rem] max-w-[22rem] flex-col gap-px overflow-y-auto rounded-xl border border-[color:var(--border)] bg-[var(--bg-raised)] p-1 shadow-[0_14px_34px_rgba(0,0,0,0.4)]"
-          style={{ left: menuPosition?.left ?? 8, top: menuPosition?.top ?? 8, maxHeight: menuPosition?.maxHeight ?? 'min(18rem, calc(100vh - 16px))', maxWidth: menuPosition?.maxWidth ?? 'calc(100vw - 16px)', visibility: menuPosition ? 'visible' : 'hidden' }}
+          style={{ left: menuPosition?.left ?? 8, top: menuPosition?.top ?? 8, width: menuPosition?.width, maxHeight: menuPosition?.maxHeight ?? 'min(18rem, calc(100vh - 16px))', visibility: menuPosition ? 'visible' : 'hidden' }}
         >
           {options.map((option, index) => {
             const selected = option.value === value;

@@ -1372,12 +1372,16 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
     }
   }
 
-  async function enhanceText(text: string, apply: (next: string) => void): Promise<void> {
+  /**
+   * Rewrites a draft in place, using the Prompt Guide's own intent for that box: an interview answer is a question
+   * being answered, a Studio chat turn is a change to the plan, and the first idea is the project itself.
+   */
+  async function enhanceText(text: string, apply: (next: string) => void, intent: 'ask' | 'plan' | 'build' = 'build'): Promise<void> {
     if (!text.trim() || busy !== null) return;
     setBusy('enhance');
     setError(null);
     try {
-      const result = unwrap(await window.kaiDesktop.refinePrompt({ text: text.trim(), intent: 'build' }));
+      const result = unwrap(await window.kaiDesktop.refinePrompt({ text: text.trim(), intent }));
       apply(result.prompt.slice(0, 4_000));
     } catch (caught) {
       setError(messageOf(caught));
@@ -1386,8 +1390,20 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
     }
   }
 
-  const enhanceDraft = (): Promise<void> => enhanceText(draft, setDraft);
-  const enhanceIdea = (): Promise<void> => enhanceText(idea, setIdea);
+  /** The answer as it would be sent: picked options plus anything typed after them. */
+  const draftAnswer = (): string => {
+    const question = open[step] ?? '';
+    return !correcting && isChecklistInterviewQuestion(question)
+      ? [...selectedOptions, draft.trim()].filter(Boolean).join('; ')
+      : draft;
+  };
+  const enhanceDraft = (): Promise<void> => {
+    // An enhanced checklist answer is one clearer sentence, so its ticks become that sentence once it lands.
+    const clearsTicks = !correcting && isChecklistInterviewQuestion(open[step] ?? '') && selectedOptions.length > 0;
+    return enhanceText(draftAnswer(), (next) => { if (clearsTicks) setSelectedOptions([]); setDraft(next); }, 'ask');
+  };
+  const enhanceIdea = (): Promise<void> => enhanceText(idea, setIdea, 'build');
+  const enhancePlanChat = (): Promise<void> => enhanceText(planChatText, setPlanChatText, 'plan');
 
   async function finish(): Promise<void> {
     if (!projectId) return;
@@ -1518,27 +1534,32 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
   /** How the interview weighed each topic for this project, with its reason, and the person's own say over it. */
   function topicCoverage(current: InterviewState): ReactNode {
     return (
-      <table className="studio-topic-coverage"><thead><tr><th>Topic</th><th>Matters here</th><th>Status</th><th>Source</th></tr></thead><tbody>
+      <div className="studio-topic-coverage">
+        <div className="studio-topic-head" role="row">
+          <span>Topic</span><span>Matters here</span><span>Status</span><span>Answer</span>
+        </div>
         {(Object.entries(INTERVIEW_TOPICS) as Array<[InterviewTopic, string]>).map(([key, label]) => {
           const topic = current.topics[key];
           const weight = current.importance[key];
+          const status = topic?.status ?? 'open';
+          const level = weight?.level ?? null;
           return (
-            <tr key={key}>
-              <th scope="row">{label}</th>
-              <td>
-                <strong>{weight ? IMPORTANCE_LABEL[weight.level] : 'Not weighed'}</strong>
-                {weight?.reason && <small className="studio-importance-reason"> {weight.reason}</small>}
-                <span className="studio-importance-actions">
-                  <UiButton type="button" className="composer-text-button" aria-pressed={weight?.level === 'must'} disabled={busy !== null || weight?.level === 'must'} onClick={() => void setTopicImportance(key, 'must')}>Needs deciding</UiButton>
-                  <UiButton type="button" className="composer-text-button" aria-pressed={weight?.level === 'skip'} disabled={busy !== null || weight?.level === 'skip'} onClick={() => void setTopicImportance(key, 'skip')}>Not needed</UiButton>
-                </span>
-              </td>
-              <td>{topic?.status ?? 'open'}</td>
-              <td>{topic?.source ?? 'Not covered'}</td>
-            </tr>
+            <div key={key} className="studio-topic-row" role="row">
+              <div className="studio-topic-name">{label}</div>
+              <div className="studio-topic-matters">
+                <strong className={`studio-topic-weight ${level ?? ''}`}>{weight ? IMPORTANCE_LABEL[weight.level] : 'Not weighed'}</strong>
+                {weight?.reason && <small className="studio-importance-reason">{weight.reason}</small>}
+                <div className="studio-importance-actions">
+                  <UiButton type="button" className="composer-text-button" aria-pressed={level === 'must'} disabled={busy !== null || level === 'must'} onClick={() => void setTopicImportance(key, 'must')}>Needs deciding</UiButton>
+                  <UiButton type="button" className="composer-text-button" aria-pressed={level === 'skip'} disabled={busy !== null || level === 'skip'} onClick={() => void setTopicImportance(key, 'skip')}>Not needed</UiButton>
+                </div>
+              </div>
+              <div className={`studio-topic-status status-${status}`}>{status}</div>
+              <div className="studio-topic-answer">{topic?.source ?? <em>Not covered</em>}</div>
+            </div>
           );
         })}
-      </tbody></table>
+      </div>
     );
   }
 
@@ -2968,7 +2989,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
       )}
 
       {(!state || state.status !== 'done' || tab === 'interview') && (
-      <section className={`grid min-w-0 grid-cols-1 items-start gap-3${state ? ' lg:grid-cols-2 xl:grid-cols-3' : ''}`}>
+      <section className={`studio-interview-grid grid min-w-0 grid-cols-1 items-start gap-3${state ? ' lg:grid-cols-[minmax(0,0.85fr)_minmax(0,2fr)]' : ''}`}>
         {state && (
           <Card title={<><NotebookPen size={16} /> The idea</>} className="flex flex-col gap-2 !p-3">
             {state.status === 'done' ? (
@@ -3173,6 +3194,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                     disabled={busy !== null}
                     sending={busy === 'answer'}
                     enhancing={busy === 'enhance'}
+                    canEnhance={Boolean(draft.trim() || (!correcting && isChecklistInterviewQuestion(open[step] ?? '') && selectedOptions.length > 0))}
                     onEnhance={() => void enhanceDraft()}
                     extra={(
                       <>
@@ -3203,7 +3225,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
           </Card>
 
         {state && (
-          <aside className="studio-rail lg:col-span-2 xl:col-span-3" aria-label="Studio side panel">
+          <aside className="studio-rail lg:col-span-2" aria-label="Studio side panel">
             <article className="studio-card">
               <h2>Your projects</h2>
               <div className="studio-rail-pills">
@@ -3802,7 +3824,16 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                       {planPhase === 'thinking' && <UiButton type="button" variant="secondary" onClick={stopPlanChat}>Stop waiting</UiButton>}
                       <span className="text-[11px] text-[var(--text-dim)]">It proposes; you decide what to apply.</span>
                     </>}
-                    actions={<ComposerSend label="Ask Studio" disabled={busy !== null || !planChatText.trim()} sending={busy === 'plan-chat'} onClick={() => void sendPlanChat()} />}
+                    actions={<>
+                      <IconButton
+                        aria-label="Enhance"
+                        title="Improve this with the Prompt Guide. You check it before you send it."
+                        disabled={!planChatText.trim() || busy !== null}
+                        onClick={() => void enhancePlanChat()}
+                        icon={busy === 'enhance' ? <Loader2 className="spin" size={14} /> : <Wand2 size={14} />}
+                      />
+                      <ComposerSend label="Ask Studio" disabled={busy !== null || !planChatText.trim()} sending={busy === 'plan-chat'} onClick={() => void sendPlanChat()} />
+                    </>}
                   />
                 </Composer>
               </div>
@@ -4306,7 +4337,7 @@ function BoardCardView({ card, busy, onMove, onCheckUi, onSetRoute, onRememberAp
  * The Studio's composer. It is the same box as the workspace composer (textarea, icon toolbar, round send button,
  * footer hint) so the interview feels like talking to KAI, not filling in a form.
  */
-function StudioComposer({ value, onChange, onSubmit, placeholder, ariaLabel, disabled, canSend, sending, sendTitle, enhancing, onEnhance, extra, footer }: {
+function StudioComposer({ value, onChange, onSubmit, placeholder, ariaLabel, disabled, canSend, canEnhance, sending, sendTitle, enhancing, onEnhance, extra, footer }: {
   value: string;
   onChange: (next: string) => void;
   onSubmit: () => void;
@@ -4314,6 +4345,8 @@ function StudioComposer({ value, onChange, onSubmit, placeholder, ariaLabel, dis
   ariaLabel: string;
   disabled: boolean;
   canSend?: boolean;
+  /** Whether there is anything to rewrite; the interviewer's ticked suggestions count even with an empty box. */
+  canEnhance?: boolean;
   sending: boolean;
   sendTitle?: string;
   enhancing: boolean;
@@ -4343,7 +4376,7 @@ function StudioComposer({ value, onChange, onSubmit, placeholder, ariaLabel, dis
         <ComposerToolbar
           leading={extra}
           actions={<>
-            <IconButton aria-label="Enhance" title="Improve this with the Prompt Guide" disabled={!value.trim() || disabled} onClick={onEnhance} icon={enhancing ? <Loader2 className="spin" size={14} /> : <Wand2 size={14} />} />
+            <IconButton aria-label="Enhance" title="Improve this with the Prompt Guide" disabled={!(canEnhance ?? Boolean(value.trim())) || disabled} onClick={onEnhance} icon={enhancing ? <Loader2 className="spin" size={14} /> : <Wand2 size={14} />} />
             <ComposerSend title={sendTitle ?? 'Send'} disabled={!sendable || disabled} sending={sending} onClick={onSubmit} />
           </>}
         />

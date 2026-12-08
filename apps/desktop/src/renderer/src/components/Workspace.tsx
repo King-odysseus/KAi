@@ -2175,8 +2175,8 @@ export function WorkspaceView({
             {/* The full card only holds the space until the run has something to show; after that the transcript itself is
                 the activity, and one line under the newest message says the run is still going. */}
             {/* A model that reasons before it acts (DeepSeek) shows its reasoning as it streams, so a long think is not
-                a silent screen. It goes as soon as the model acts or answers. */}
-            {running && <ThinkingBox text={thinkingText} />}
+                a silent screen. The reasoning stays after the run, folded away, so the steps can still be traced. */}
+            {thinkingText.trim() && <ThinkingBox text={thinkingText} live={running} />}
             {(running || paused || awaitingApproval) && !liveParts && !streamingText && !thinkingText.trim() && trailingInlineEvents.length === 0 && (
               <ActivityCard events={recentEvents} activity={activity} running={running} paused={paused} task={latestRequest} elapsedSeconds={elapsedSeconds} tokenEstimate={liveTokenEstimate} onOpenFile={onOpenFile} />
             )}

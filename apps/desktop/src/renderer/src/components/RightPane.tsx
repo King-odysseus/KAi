@@ -333,7 +333,7 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
         {questionText && <div className="lead-question" role="status"><strong>Lead has a question for you</strong><AssistantMarkdown text={questionText} /><small>Answer below. A Builder task waits until you have.</small></div>}
         {streamingText && <article className="lead-turn assistant streaming"><span className="lead-turn-label">{conversation?.leadReplyRole?.role === 'reviewer' ? 'Reviewer' : 'Lead'} · {conversation?.leadReplyRole ? describeRole(conversation.leadReplyRole.target, {}, inventory).label : selectedLabel}</span><AssistantMarkdown text={streamingText} /></article>}
         {conversation && projectId && queueSettings && !running && <LeadTaskQueue key={conversation.id} projectId={projectId} conversation={conversation} settings={queueSettings} onOpenTask={onOpenBuilder} />}
-        {running && thinkingText.trim() ? <ThinkingBox text={thinkingText} /> : running && !streamingText ? <div className="lead-thinking"><LoaderCircle size={14} className="animate-spin" /> Thinking…</div> : null}
+        {thinkingText.trim() ? <ThinkingBox text={thinkingText} live={running} /> : running && !streamingText ? <div className="lead-thinking"><LoaderCircle size={14} className="animate-spin" /> Thinking…</div> : null}
       </div>
       <form className="lead-compose" onSubmit={(event) => { event.preventDefault(); send(); }}>
         <Composer className="lead-composer">

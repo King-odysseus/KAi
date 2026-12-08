@@ -510,16 +510,26 @@ html[data-theme]:root .composer textarea {
 .crew-feed > h3 { margin: 0 0 8px; font-size: 14px; font-weight: 650; color: var(--text); }
 .crew-empty { color: var(--text-dim); }
 
-/* Tasks follow their board: the board and the new-task form on top, reviews, handoffs and decisions in three columns. */
+/* Tasks follow their board: the board on the left and the new-task form beside it; reviews, handoffs and decisions
+   use the page's own width rather than being pushed into a fixed right column with the left one left empty. */
 .tasks-board { display: flex; flex-direction: column; gap: 14px; padding: 14px 20px 24px; }
 .tasks-lower { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }
 .tasks-section { min-width: 0; scroll-margin-top: 12px; }
-.tasks-tab-help { display: none; }
-.tasks-board > .tasks-section > .ops-panel { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; align-items: start; }
+.tasks-tab-help { width: auto; margin: -2px 20px 12px; color: var(--text-dim); font-size: 12px; line-height: 1.5; }
+.tasks-board > .tasks-section > .ops-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
 .tasks-board > .tasks-section > .ops-panel > .ops-actions,
 .tasks-board > .tasks-section > .ops-panel > .workbench-notice { grid-column: 1 / -1; }
-.tasks-board > .tasks-section > .ops-panel > .kanban { grid-column: 1; min-width: 0; }
-.tasks-board > .tasks-section > .ops-panel > .settings-section { grid-column: 2; }
+/* The board panel is the one that genuinely has two halves. Everything else keeps the full width. */
+@media (min-width: 1101px) {
+  .tasks-board > .tasks-section > .ops-panel-board { grid-template-columns: minmax(0, 1fr) 320px; }
+  .tasks-board > .tasks-section > .ops-panel-board > .kanban { grid-column: 1; min-width: 0; }
+  .tasks-board > .tasks-section > .ops-panel-board > .settings-section { grid-column: 2; }
+  .tasks-board > .tasks-section > .ops-panel-decisions { grid-template-columns: minmax(0, 1.5fr) minmax(320px, 0.9fr); }
+  .tasks-board > .tasks-section > .ops-panel-decisions > .decision-timeline-section { grid-column: 1; grid-row: 1; min-width: 0; }
+  .tasks-board > .tasks-section > .ops-panel-decisions > .decision-record-section { grid-column: 2; grid-row: 1; min-width: 0; }
+}
+.tasks-board > .tasks-section > .ops-panel-decisions > .ops-actions { grid-column: 1 / -1; }
+.tasks-board > .tasks-section > .ops-panel .decision-timeline { padding-right: 4px; }
 .tasks-board .kanban { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .tasks-board .kanban .kanban-column { min-height: 300px; max-height: min(68vh, 760px); min-width: 0; overflow-y: auto; align-content: start; padding: 12px; border: 1px solid var(--border-soft); border-radius: 14px; background: var(--bg-panel); gap: 10px; }
 .tasks-board .kanban .kanban-column > h3 { margin: 0; color: var(--text-dim); font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
@@ -533,7 +543,7 @@ html[data-theme]:root .composer textarea {
 .ops-view .ops-board { display: block; }
 .ops-view .ops-section.current { display: block; min-width: 0; }
 @media (max-width: 720px) { .list-pagination { align-items: flex-start; flex-direction: column; } .tasks-board .kanban .kanban-column { max-height: 60vh; } }
-@media (max-width: 1100px) { .tasks-board > .tasks-section > .ops-panel { grid-template-columns: minmax(0, 1fr); } .tasks-board > .tasks-section > .ops-panel > .settings-section { grid-column: 1; } }
+@media (max-width: 1100px) { .tasks-board > .tasks-section > .ops-panel > .settings-section { grid-column: 1; } }
 @media (max-width: 1200px) { .tasks-lower { grid-template-columns: minmax(0, 1fr); } }
 
 /* C1 Brain follows its board: the actions and a state pill in the header, one quiet line for the service state. */

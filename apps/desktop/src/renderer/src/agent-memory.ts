@@ -11,13 +11,29 @@ export interface AgentChoice {
   execution: ExecutionMode;
 }
 
+/**
+ * The window's own value, or the last one saved by any window. A window opened anew has no entries of its own yet,
+ * and it should still start with the agent, mode and route the person was just using rather than the app defaults.
+ */
+function readWithFallback(storage: Pick<Storage, 'getItem'> | null, key: string, windowId?: number): string | null {
+  try {
+    if (windowId !== undefined) {
+      const scopedValue = storage?.getItem(scoped(key, windowId));
+      if (scopedValue) return scopedValue;
+    }
+    return storage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** The composer agent, execution mode, and route picked last, or null when nothing valid was saved. */
 export function rememberedAgentChoice(storage: Pick<Storage, 'getItem'> | null = safeStorage(), windowId?: number): AgentChoice | null {
   try {
-    const agent = agentIdSchema.safeParse(storage?.getItem(scoped(AGENT_KEY, windowId)));
+    const agent = agentIdSchema.safeParse(readWithFallback(storage, AGENT_KEY, windowId));
     if (!agent.success) return null;
-    const route = routeModeSchema.safeParse(storage?.getItem(scoped(ROUTE_KEY, windowId)));
-    const execution = executionModeSchema.safeParse(storage?.getItem(scoped(EXECUTION_KEY, windowId)));
+    const route = routeModeSchema.safeParse(readWithFallback(storage, ROUTE_KEY, windowId));
+    const execution = executionModeSchema.safeParse(readWithFallback(storage, EXECUTION_KEY, windowId));
     return { agent: agent.data, route: route.success ? route.data : 'direct', execution: execution.success ? execution.data : 'cli' };
   } catch {
     return null;
@@ -26,9 +42,14 @@ export function rememberedAgentChoice(storage: Pick<Storage, 'getItem'> | null =
 
 export function rememberAgentChoice(choice: AgentChoice, storage: Pick<Storage, 'setItem'> | null = safeStorage(), windowId?: number): void {
   try {
+    // Both: the window-scoped copy is what keeps two windows from moving each other, and the bare copy is what a
+    // window that has never saved anything yet falls back to.
     storage?.setItem(scoped(AGENT_KEY, windowId), choice.agent);
     storage?.setItem(scoped(ROUTE_KEY, windowId), choice.route);
     storage?.setItem(scoped(EXECUTION_KEY, windowId), choice.execution);
+    storage?.setItem(AGENT_KEY, choice.agent);
+    storage?.setItem(ROUTE_KEY, choice.route);
+    storage?.setItem(EXECUTION_KEY, choice.execution);
   } catch {
     // Remembering the last agent is a convenience only.
   }

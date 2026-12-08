@@ -78,6 +78,7 @@ export function TasksView({ activeProject, cognitive1Ready, onStartTask }: {
             type="button"
             role="tab"
             aria-selected={tab === item.id}
+            title={item.help}
             className={`ops-tab ${tab === item.id ? 'active' : ''}`}
             onClick={() => {
               setTab(item.id);
@@ -85,6 +86,7 @@ export function TasksView({ activeProject, cognitive1Ready, onStartTask }: {
           >{item.label}</UiButton>
         ))}
       </div>
+      <p className="tasks-tab-help">{TABS.find((item) => item.id === tab)?.help}</p>
       {!cognitive1Ready && <div className="empty-list">Cognitive1 is not running. Start it from the C1 Brain page to use tasks, reviews and handoffs.</div>}
       {cognitive1Ready && message && <div className="workbench-notice" role="status"><span>{message}</span></div>}
       {cognitive1Ready && error && <div className="workbench-error" role="alert">{error}</div>}
@@ -150,7 +152,7 @@ function TaskBoard({ activeProject, report, onStartTask }: { activeProject: Proj
   }
 
   return (
-    <div className="ops-panel">
+    <div className="ops-panel ops-panel-board">
       <div className="ops-actions">
         <label className="toggle-row history-archive-filter"><span><strong>All projects</strong><small>{projectName ? `Otherwise only ${projectName}` : 'No project open'}</small></span><Checkbox checked={allProjects || !projectName} disabled={!projectName} onChange={(event) => setAllProjects(event.target.checked)} /></label>
         <UiButton type="button" className="secondary-button" onClick={() => void load()}><RefreshCw size={14} /><span>Refresh</span></UiButton>
@@ -223,7 +225,7 @@ function ReviewQueue({ activeProject, report }: { activeProject: ProjectRecord |
   }
 
   return (
-    <div className="ops-panel">
+    <div className="ops-panel ops-panel-reviews">
       <div className="ops-segment" role="group" aria-label="Review state">
         {REVIEW_STATES.map((item) => (
           <UiButton key={item.id} type="button" aria-pressed={status === item.id} className={status === item.id ? 'active' : ''} onClick={() => { setStatus(item.id); setPage(1); }}>{item.label}</UiButton>
@@ -269,7 +271,7 @@ function HandoffInbox({ report }: { report: Report }): ReactNode {
     void load();
   }, [load]);
   return (
-    <div className="ops-panel">
+    <div className="ops-panel ops-panel-handoffs">
       <p className="settings-note">Work another agent handed over. Claiming one tells the brain you are taking it on.</p>
       {handoffs.length === 0 && <div className="empty-list">No handoffs waiting</div>}
       {handoffs.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((handoff) => (
@@ -304,8 +306,8 @@ function DecisionLog({ activeProject, report }: { activeProject: ProjectRecord |
   }, [load]);
 
   return (
-    <div className="ops-panel">
-      <section className="settings-section">
+    <div className="ops-panel ops-panel-decisions">
+      <section className="settings-section decision-record-section">
         <div className="section-title"><span>Record a decision</span></div>
         <div className="field-grid">
           <label className="field"><span>Title</span><UiTextInput value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} /></label>

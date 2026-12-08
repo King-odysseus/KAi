@@ -1,5 +1,5 @@
-import { type ReactNode } from 'react';
-import { Loader2 } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ChevronRight, Loader2 } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { readableMarkers } from '../readable-markers';
 
@@ -13,15 +13,29 @@ export function AssistantMarkdown({ text, onOpenFile }: { text: string; onOpenFi
 }
 
 /**
- * A live preview of what the model is thinking, while it has not yet acted or answered. The same wherever it is shown
- * (Workspace, Lead chat). Gone as soon as text or a tool arrives.
+ * What the model is thinking, kept for the whole run and after it, folded away like a Claude Code thinking block.
+ *
+ * It used to be deleted the moment the model acted or answered, which left no trace of how it reached the answer.
+ * Now the reasoning stays: open while the run is still thinking, collapsed once it stops, and the person can reopen
+ * it to trace the steps. The body scrolls rather than being cut to a fixed tail.
  */
-export function ThinkingBox({ text, label = 'Thinking' }: { text: string; label?: string }): ReactNode {
+export function ThinkingBox({ text, label = 'Thinking', live = false }: { text: string; label?: string; live?: boolean }): ReactNode {
+  const [open, setOpen] = useState(live);
+  // A finished run closes the box, so the transcript keeps its shape; the text is still there, one click away.
+  useEffect(() => { if (!live) setOpen(false); }, [live]);
   if (!text.trim()) return null;
   return (
-    <section className="assistant-thinking" aria-label={`KAI is ${label.toLowerCase()}`}>
-      <div className="assistant-thinking-head"><Loader2 className="spin" size={12} /><span>{label}</span></div>
-      <p className="assistant-thinking-body">{text.slice(-700)}</p>
-    </section>
+    <details
+      className={`assistant-thinking${live ? ' live' : ''}`}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="assistant-thinking-head">
+        <ChevronRight size={12} className="assistant-thinking-chevron" aria-hidden="true" />
+        {live ? <Loader2 className="spin" size={12} /> : null}
+        <span>{live ? label : 'Thought it through'}</span>
+      </summary>
+      <p className="assistant-thinking-body">{text}</p>
+    </details>
   );
 }
