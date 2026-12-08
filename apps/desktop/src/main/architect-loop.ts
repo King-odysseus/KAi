@@ -745,7 +745,8 @@ export class ArchitectCoach {
         // The Architect runs read-only, and a CLI in plan mode refuses any tool that writes, the project plan tool
         // included: three refused calls a turn was all it got. KAI builds the plan from the brief, so it is told not to.
         `${buildPrompt(this.label(target))}\n\nDo not call update_plan or any other tool that writes: you are read-only, and KAI turns your brief into the plan.`,
-        { freshSession: true, ...extra },
+        // KAI wrote this prompt, so the Architect's transcript shows it folded as KAI's, not as a wall of text from the person.
+        { freshSession: true, displaySource: 'kai', ...extra },
       );
       const result = await this.ports.runAgent(request, context.ownerWindowId);
       if (result.cancelled) throw new RunStoppedError();

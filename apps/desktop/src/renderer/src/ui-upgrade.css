@@ -910,7 +910,9 @@ th,
 
 /* The transcript only scrolls up and down. Anything too wide wraps, or scrolls inside its own box. */
 .conversation-canvas { overflow-x: hidden; }
-.conversation-canvas > * { min-width: 0; }
+/* The transcript is a flex column: without this, anything with overflow hidden (a command block, a card) was squeezed
+   to its borders once the transcript outgrew the screen, and drew as a thin line. */
+.conversation-canvas > * { min-width: 0; flex-shrink: 0; }
 .conversation-canvas .message-body { min-width: 0; overflow-wrap: anywhere; }
 .conversation-canvas .message-body pre,
 .conversation-canvas .message-body table { max-width: 100%; overflow-x: auto; }

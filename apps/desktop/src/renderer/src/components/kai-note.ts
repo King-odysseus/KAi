@@ -10,7 +10,11 @@ export function kaiNote(text: string): { summary: string; detail: string } {
   const check = /^The task is not finished: the check `([^`]+)` did not pass/.exec(detail)?.[1];
   const plan = /^Your plan still has (\d+) items? outstanding/.exec(detail)?.[1];
   // Plain words: the heading is not Markdown, so marks around the command would show.
-  const summary = check ? `KAI sent the agent back: ${check} did not pass`
+  // The Architect's own instructions open with its label; its task is the line under "Task:".
+  const architect = /^\[Architect\b/.test(detail);
+  const task = /\nTask:\s*\n([^\n]+)/.exec(detail)?.[1]?.trim();
+  const summary = architect ? `KAI's instructions to the Architect${task ? `: ${task.slice(0, 120)}` : ''}`
+    : check ? `KAI sent the agent back: ${check} did not pass`
     : plan ? `KAI asked the agent to carry on: ${plan} plan ${plan === '1' ? 'item' : 'items'} left`
       : 'KAI gave the agent its next step';
   return { summary, detail };

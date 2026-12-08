@@ -4,6 +4,33 @@ import { compactThresholdFor, modelContextFor } from '../packages/contracts/src'
 import { isStepBlock, toolStepLabel } from '../apps/desktop/src/renderer/src/components/Workspace';
 import { stepInput, stepOutput, toolPlainName } from '../apps/desktop/src/renderer/src/components/ToolStepBlock';
 import { readableMarkers } from '../apps/desktop/src/renderer/src/readable-markers';
+import { kaiNote } from '../apps/desktop/src/renderer/src/components/kai-note';
+
+describe('cloud models compact by their own window', () => {
+  it('knows the published windows of the big hosted models, and leaves the rest on the setting', () => {
+    const budget = { compactAtTokens: 60_000, compactAtTokensLocal: 20_000 };
+    const at = (provider: string, model: string): number => compactThresholdFor(budget, provider, modelContextFor({}, model));
+    expect(at('deepseek', 'deepseek-flash')).toBe(400_000);
+    expect(at('openrouter', 'deepseek/deepseek-v4.1-flash')).toBe(400_000);
+    expect(at('anthropic', 'claude-opus-5-5')).toBe(400_000);
+    expect(at('openrouter', 'anthropic/claude-sonnet-5.5')).toBe(400_000);
+    expect(at('openai', 'gpt-6-astra')).toBe(400_000);
+    expect(at('moonshot', 'kimi-k3')).toBe(400_000);
+    expect(at('zai', 'glm-5.3')).toBe(400_000);
+    expect(at('zai', 'glm-5.1')).toBe(100_000);
+    expect(at('zai', 'glm-4.7')).toBe(60_000);
+    expect(at('anthropic', 'claude-haiku-4-5-20251001')).toBe(60_000);
+    // The person's own override still wins.
+    expect(compactThresholdFor(budget, 'anthropic', modelContextFor({ modelContextOverride: { 'claude-opus-5-5': 200_000 } }, 'claude-opus-5-5'))).toBe(100_000);
+  });
+});
+
+describe("the Architect's instructions in its transcript", () => {
+  it('fold under one line that names its task', () => {
+    const note = kaiNote('[Architect · DeepSeek API · deepseek-v4-pro]\n\nYou are the Architect.\n\nTask:\ncontinue\n\nWrite a brief');
+    expect(note.summary).toBe("KAI's instructions to the Architect: continue");
+  });
+});
 
 type ToolCall = Extract<PersistedEvent, { type: 'tool.call' }>;
 const call = (name: string, input?: unknown, output?: unknown): ToolCall => ({

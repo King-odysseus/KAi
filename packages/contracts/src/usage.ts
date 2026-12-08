@@ -137,13 +137,26 @@ export function modelContextFor(
 }
 
 /**
- * Windows of hosted models whose API does not report one, from the provider's own model notes. DeepSeek V4 (Pro and
- * Flash) take 1M tokens of input on DeepSeek's API.
+ * Windows of hosted models whose API does not report one, as their makers published them (checked 2026-12-08). Only a
+ * figure that was found is listed: a model missing here keeps the person's own compaction setting.
  */
+const HOSTED_WINDOWS: ReadonlyArray<readonly [RegExp, number]> = [
+  // DeepSeek: 1M is the default on every official V4 service, Pro and Flash (and V4.1 Flash).
+  [/^deepseek-(?:v4(?:\.\d+)?(?:-|$)|flash$)/, 1_000_000],
+  // Anthropic: Opus 5.5 and Sonnet 5.5 hold 1M by default.
+  [/^claude-(?:opus|sonnet)-5[.-]5(?:-|$)/, 1_000_000],
+  // OpenAI: GPT-6 Astra's API window.
+  [/^gpt-6(?:\.\d+)?-astra(?:-|$)/, 1_050_000],
+  // Moonshot: Kimi K3.
+  [/^kimi-k3(?:-|$)/, 1_048_576],
+  // Z.ai: GLM-5.3 holds 1M; GLM-5.1 200K.
+  [/^glm-5\.3(?:-|$)/, 1_048_576],
+  [/^glm-5\.1(?:-|$)/, 200_000],
+];
+
 export function hostedContextFor(model: string): number | undefined {
   const id = model.toLowerCase().split('/').at(-1)!;
-  if (/^deepseek-v4(?:-|$)/.test(id)) return 1_000_000;
-  return undefined;
+  return HOSTED_WINDOWS.find(([pattern]) => pattern.test(id))?.[1];
 }
 
 /** Gateway aliases omit context lengths from /v1/models, so use the gateway's configured loaded windows. */
