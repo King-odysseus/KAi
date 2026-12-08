@@ -3606,6 +3606,9 @@ function providerToolsFor(request: AgentRunRequest, definitions: readonly unknow
   const allowedByMode = request.autonomy === 'plan'
     ? definitions.filter((definition) => {
       const name = providerToolName(definition);
+      // The Architect only reads and writes its brief. update_plan ("call this first, it tells KAI whether the task is
+      // finished") and ask_user pulled it into trying them, being refused, and writing about the refusal instead of the brief.
+      if (request.splitRole === 'architect' && (name === 'update_plan' || name === 'ask_user')) return false;
       return !name || (!MUTATING_PROJECT_TOOLS.has(name) && name !== 'run_command');
     })
     : definitions;

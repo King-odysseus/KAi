@@ -266,6 +266,7 @@ export function planPrompt(task: string, label: string, workerLabel?: string, sm
     `Task:\n${task}`,
     `Write a brief the Implementer can work from without asking you anything. Keep it short and concrete. Finish your reply with its own line:\n${ARCHITECT_BRIEF_SENTINEL} ${briefShape(workerLabel, smallBuilder)}`,
     'Every item in "doneChecks" must be something a reviewer can check against the files or a command, not a feeling.',
+    `Work that needs commands, a browser or edits is for the Implementer, not you: put it in the brief as steps. Write the brief once, with the ${ARCHITECT_BRIEF_SENTINEL} line last, and write nothing after it.`,
     'Fill "oneTestCommand" with the exact command that runs a single test file here (read package.json scripts and the test setup), and "buildCommand" if the tests read built output. A builder that has to work these out spends most of its turn on it.',
     ...(smallBuilder ? [STEPS_NOTE] : []),
     ...(workerLabel ? [WORKER_PLAN_NOTE(workerLabel)] : []),
