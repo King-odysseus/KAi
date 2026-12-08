@@ -1227,3 +1227,66 @@ ${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ ...BRIEF, steps: STEPS })}`;
     expect(h.s.requests.filter((r) => !r.freshSession)[0]!.toolRoundLimit).toBeUndefined();
   });
 });
+
+describe('a builder blocked on the project\'s dev server', () => {
+  it('rewrites a blanket ban on stopping processes in the brief it reads', async () => {
+    const { parseBrief: parse, planPrompt: plan, SERVER_PLAN_NOTE: note } = await import('../apps/desktop/src/main/architect-loop');
+    const { SCOPED_SERVER_RULE: rule } = await import('../apps/desktop/src/main/project-servers');
+    const read = parse(`${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ goal: 'Run the app', avoid: ['do not run git push', 'do not kill or stop any node process you did not start, and never stop a server the person started'], doneChecks: ['curl /login returns 200'] })}`);
+    expect(read?.avoid).toEqual(['do not run git push', rule]);
+    expect(plan('Migrate the app', 'Claude')).toContain(note);
+  });
+
+  it('offers the one action that clears it, and carries on once it is done', async () => {
+    const blocked = `The old server on port 3000 is broken.\n${ARCHITECT_STUCK_SENTINEL} the fix requires stopping stale server PID 50356, which the brief forbids`;
+    const s = scripted({ built: [blocked, blocked, 'Built it.'] });
+    const ran: string[] = [];
+    const loop = new ArchitectLoop({
+      ...s.ports,
+      serverBlocker: async () => ({ label: "Stop this project's dev server (port 3000), clear the build cache, and continue", run: async () => { ran.push('stopped'); return 'Stopped PID 50356. Cleared app/.next.'; } }),
+    });
+    await loop.start(input(split()), 1);
+    const asked = await finish(loop);
+    expect(asked.phase).toBe('waiting-for-you');
+    expect(asked.offer?.label).toMatch(/^Stop this project's dev server \(port 3000\)/);
+    expect(asked.message).toMatch(/blocked on this project's dev server/);
+
+    loop.answer('conv-1', true, true);
+    await vi.waitFor(() => { if (loop.isRunning('conv-1')) throw new Error('still running'); }, { timeout: 4_000 });
+    const after = loop.status('conv-1')!;
+    expect(ran).toEqual(['stopped']);
+    expect(after.log.some((entry) => entry.text === 'Stopped PID 50356. Cleared app/.next.')).toBe(true);
+    expect(after.offer ?? null).toBeNull();
+    expect(after.phase).toBe('finished');
+  });
+
+  it('offers nothing for a blocker that is not about servers', async () => {
+    const stuck = `${ARCHITECT_STUCK_SENTINEL} the parser spec contradicts itself`;
+    const s = scripted({ built: [stuck, stuck] });
+    const loop = new ArchitectLoop({ ...s.ports, serverBlocker: async () => ({ label: 'Stop servers', run: async () => 'done' }) });
+    await loop.start(input(split()), 1);
+    const asked = await finish(loop);
+    expect(asked.phase).toBe('waiting-for-you');
+    expect(asked.offer ?? null).toBeNull();
+  });
+});
+
+describe('a run that has wandered off its plan', () => {
+  it('is pointed back at the first open item after two rounds with nothing done', async () => {
+    const { planOffCourse: offCourse } = await import('../apps/desktop/src/main/architect-loop');
+    const items = ['Survey current project state', 'Build Django backend'];
+    expect(offCourse(0, 1, items)).toBeNull();
+    expect(offCourse(1, 3, items)).toBeNull();
+    expect(offCourse(0, 2, items)).toMatch(/Nothing in the plan is done yet after 2 rounds \(2 items\)\. The first open item is: "Survey current project state"/);
+    expect(offCourse(0, 2, items)).toMatch(/old app or its dev server/);
+  });
+
+  it('tells the stepping-in Architect so', async () => {
+    const s = scripted({ verdicts: [verdict('revise'), verdict('revise'), verdict('revise'), verdict('approve')] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    await finish(loop);
+    const stepIn = s.architectPrompts.find((prompt) => prompt.includes('the Implementer is stuck'));
+    expect(stepIn).toContain('Nothing in the plan is done yet');
+  });
+});

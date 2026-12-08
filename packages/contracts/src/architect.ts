@@ -231,6 +231,8 @@ export const architectStatusSchema = z
     startedAt: z.string().nullable(),
     updatedAt: z.string().min(1),
     log: z.array(architectLogEntrySchema).max(80),
+    /** While waiting for you: the one action that would clear the blocker, offered as a button beside Continue. */
+    offer: z.object({ label: z.string().min(1).max(200) }).nullable().optional(),
   })
   .strict();
 export type ArchitectStatus = z.infer<typeof architectStatusSchema>;
@@ -258,7 +260,7 @@ export const architectRunInputSchema = z
 export type ArchitectRunInput = z.infer<typeof architectRunInputSchema>;
 
 export const architectAnswerInputSchema = z
-  .object({ conversationId: z.string().min(1), carryOn: z.boolean() })
+  .object({ conversationId: z.string().min(1), carryOn: z.boolean(), takeOffer: z.boolean().optional() })
   .strict();
 export type ArchitectAnswerInput = z.infer<typeof architectAnswerInputSchema>;
 

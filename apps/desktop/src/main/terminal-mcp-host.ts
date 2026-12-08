@@ -121,6 +121,31 @@ export function registerTerminalTools(server: McpServer, terminal: AgentTerminal
     sessions: terminal.list().map((session) => ({ session_id: session.id, shell: session.shell, cwd: session.cwd, started_by_agent: session.byAgent })),
   }));
 
+  server.registerTool('project_servers', {
+    description: 'List the dev servers running from inside a KAI project (the open one by default): pid, ports, folder. Check before starting a dev server, and reuse a running one instead of starting a second in the same folder.',
+    inputSchema: { folder: z.string().optional().describe('A folder inside the project (absolute). Defaults to the open project.') },
+    annotations: { readOnlyHint: true },
+  }, async ({ folder }) => {
+    try {
+      const { root, servers } = await terminal.projectServers(folder);
+      return text({ project: root, servers: servers.map((server) => ({ pid: server.pid, ports: server.ports, folder: server.folder, started_at: server.startedAt, command: server.command.slice(0, 300) })) });
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('stop_project_server', {
+    description: 'Stop one of a KAI project\'s own dev servers (a program listening on a port and running from inside the project folder) by pid or port, for example a stale or broken one. Nothing outside the project can be stopped. Start one fresh server afterwards.',
+    inputSchema: {
+      pid: z.number().int().positive().optional().describe('The server\'s process id, from project_servers.'),
+      port: z.number().int().min(1).max(65_535).optional().describe('A port the server listens on.'),
+      folder: z.string().optional().describe('A folder inside the project (absolute). Defaults to the open project.'),
+    },
+  }, async ({ pid, port, folder }) => {
+    const outcome = await terminal.stopProjectServer({ ...(pid !== undefined ? { pid } : {}), ...(port !== undefined ? { port } : {}), ...(folder ? { folder } : {}) });
+    return outcome.ok ? text(outcome.message) : failure(outcome.message);
+  });
+
   server.registerTool('terminal_stop', {
     description: 'Close a terminal session and end whatever is running in it.',
     inputSchema: { session_id: z.string() },

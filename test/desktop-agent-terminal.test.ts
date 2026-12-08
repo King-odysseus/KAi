@@ -1,4 +1,6 @@
 import * as os from 'node:os';
+import * as path from 'node:path';
+import type { ProjectServer } from '../apps/desktop/src/main/project-servers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -221,6 +223,44 @@ describe('terminal briefing', () => {
   });
 });
 
+describe('dev servers through the KAI terminal', () => {
+  let host: TerminalMcpHost | undefined;
+  afterEach(async () => { await host?.close(); host = undefined; });
+  const root = path.join(os.tmpdir(), 'kai-money-matters');
+  const running: ProjectServer = { pid: 50356, ports: [3000], name: 'node.exe', command: 'node next start-server.js', cwd: null, startedAt: '2026-12-07T15:14:29', folder: path.join(root, 'app') };
+  const stops: Array<{ root: string; target: { pid?: number; port?: number } }> = [];
+  const servers = {
+    list: async (projectRoot: string) => (projectRoot === root ? [running] : []),
+    stop: async (projectRoot: string, target: { pid?: number; port?: number }) => { stops.push({ root: projectRoot, target }); return { ok: true, message: 'Stopped PID 50356.', stopped: [running] }; },
+  };
+  const withServers = { activeProject: async () => ({ id: 'mm', path: root }), projectFolders: async () => [root], servers };
+
+  it('refuses a second dev server in a folder that has one, and runs everything else', async () => {
+    const port = fakePort();
+    const terminal = new AgentTerminal(port, withServers, () => ['gitbash']);
+    await expect(terminal.run({ command: 'cd app && npm run dev' })).rejects.toThrow(/already running .*PID 50356 .*port 3000/);
+    expect(port.written).toEqual([]);
+    expect((await terminal.run({ command: 'cd frontend && npm run dev' })).exitCode).toBe(0);
+    expect((await terminal.run({ command: 'npm test' })).exitCode).toBe(0);
+  });
+
+  it('lists and stops only inside a project KAI knows, through MCP', async () => {
+    const terminal = new AgentTerminal(fakePort(), withServers, () => ['gitbash']);
+    host = await startTerminalMcpHost(terminal);
+    const client = new Client({ name: 'test', version: '0.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(host.endpoint), { requestInit: { headers: { Authorization: host.authorization } } }));
+    const listed = await client.callTool({ name: 'project_servers', arguments: {} });
+    expect(JSON.parse(((listed.content as Array<{ text: string }>)[0]).text)).toMatchObject({ project: root, servers: [{ pid: 50356, ports: [3000] }] });
+    const outside = await client.callTool({ name: 'stop_project_server', arguments: { pid: 4, folder: os.homedir() } });
+    expect(outside.isError).toBe(true);
+    expect(stops).toEqual([]);
+    const stopped = await client.callTool({ name: 'stop_project_server', arguments: { pid: 50356 } });
+    expect(stopped.isError).toBeFalsy();
+    expect(stops).toEqual([{ root, target: { pid: 50356 } }]);
+    await client.close();
+  });
+});
+
 describe('KAI terminal MCP host', () => {
   let host: TerminalMcpHost | undefined;
   afterEach(async () => { await host?.close(); host = undefined; });
@@ -234,7 +274,7 @@ describe('KAI terminal MCP host', () => {
     const client = new Client({ name: 'test', version: '0.0.0' });
     await client.connect(new StreamableHTTPClientTransport(new URL(host.endpoint), { requestInit: { headers: { Authorization: host.authorization } } }));
     const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
-    expect(tools).toEqual(['terminal_list', 'terminal_read', 'terminal_run', 'terminal_start', 'terminal_stop', 'terminal_watch', 'terminal_write']);
+    expect(tools).toEqual(['project_servers', 'stop_project_server', 'terminal_list', 'terminal_read', 'terminal_run', 'terminal_start', 'terminal_stop', 'terminal_watch', 'terminal_write']);
     const result = await client.callTool({ name: 'terminal_run', arguments: { command: 'echo hello', shell: 'powershell' } });
     expect(JSON.parse(((result.content as Array<{ text: string }>)[0]).text)).toMatchObject({ exit_code: 0, shell: 'powershell', output: 'hello' });
     const bad = await client.callTool({ name: 'terminal_run', arguments: { command: 'ls', shell: 'cmd', session_id: 'term_nope' } });

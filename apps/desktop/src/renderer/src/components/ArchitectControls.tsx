@@ -364,6 +364,7 @@ export function ArchitectStatusLine({ status }: { status: ArchitectStatus | null
       )}
       {waiting && (
         <>
+          {status.offer && <UiButton type="button" className="secondary-button" onClick={() => void window.kaiDesktop.answerArchitect({ conversationId: status.conversationId, carryOn: true, takeOffer: true })}>{status.offer.label}</UiButton>}
           <UiButton type="button" className="secondary-button" onClick={() => void window.kaiDesktop.answerArchitect({ conversationId: status.conversationId, carryOn: true })}>Continue</UiButton>
           <UiButton type="button" className="secondary-button" onClick={() => void window.kaiDesktop.answerArchitect({ conversationId: status.conversationId, carryOn: false })}>Finish here</UiButton>
         </>

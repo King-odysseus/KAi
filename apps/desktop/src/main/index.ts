@@ -111,6 +111,7 @@ import { fullAccessGrants } from './full-access';
 import { ArchitectCoach, ArchitectLoop, targetLabel } from './architect-loop';
 import { appendArchitectNote, type ArchitectNote } from './architect-notes';
 import { readStepNotes, tickStepInFile, writeStepFile } from './step-file';
+import { serverOffer } from './project-servers';
 import { AutoWindowStore } from './auto-session-store';
 import { AutopilotRunStore } from './autopilot-store';
 import { BrainMirrorLoop } from './brain-mirror';
@@ -520,6 +521,7 @@ async function startApplication(): Promise<void> {
         const active = (await projects.list()).find((project) => project.id === current.activeProjectId);
         return active ? { id: active.id, path: active.path } : null;
       },
+      projectFolders: async () => (await projects.list()).flatMap((project) => (project.path ? [project.path] : [])),
     });
     terminalMcpHost = await startTerminalMcpHost(agentTerminal);
     await credentials.set(KAI_TERMINAL_CREDENTIAL_ID, terminalMcpHost.authorization);
@@ -1755,6 +1757,8 @@ async function startApplication(): Promise<void> {
     writeSteps: async (projectId: string, conversationId: string, brief: import('@kai/contracts').ArchitectBrief, task: string) => writeStepFile(await projectRootFor(projectId), conversationId, brief, task),
     tickStep: async (projectId: string, conversationId: string, index: number) => tickStepInFile(await projectRootFor(projectId), conversationId, index),
     stepNotes: async (projectId: string, conversationId: string) => readStepNotes(await projectRootFor(projectId), conversationId),
+    // A builder blocked on the project's dev servers: one button stops them and clears the stale cache.
+    serverBlocker: async (projectId: string) => serverOffer(await projectRootFor(projectId)),
     publishingNote: publishingNoteFor,
     // A task started with no conversation gets one, shown in the window, exactly as Auto does for its own.
     openNewConversation: async (projectId: string, title: string, ownerWindowId: number) => {

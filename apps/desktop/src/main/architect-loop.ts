@@ -36,6 +36,7 @@ import {
 import type { ArchitectNote } from './architect-notes';
 import { NOTES_HEADING, stepFilePath } from './step-file';
 import { testGuardNote, weakenedTestFlags } from './test-guard';
+import { mentionsServerBlocker, scopedServerRule, scopeServerRules, type Offer } from './project-servers';
 export { repeatsItself };
 
 /**
@@ -129,14 +130,14 @@ export function parseBrief(output: string): ArchitectBrief | null {
   const raw = extractJsonAfter(output, ARCHITECT_BRIEF_SENTINEL);
   if (!raw) return null;
   const parsed = lenient(architectBriefSchema).safeParse(raw);
-  return parsed.success ? parsed.data : null;
+  return parsed.success ? scopeServerRules(parsed.data) : null;
 }
 
 export function parseVerdict(output: string): ArchitectVerdict | null {
   const raw = extractJsonAfter(output, ARCHITECT_VERDICT_SENTINEL);
   if (!raw) return null;
   const parsed = lenient(architectVerdictSchema).safeParse(raw);
-  return parsed.success ? parsed.data : null;
+  return parsed.success ? scopeServerRules(parsed.data) : null;
 }
 
 /** True when the Implementer asked for help with the exact marker. */
@@ -232,6 +233,12 @@ const VERDICT_SHAPE = `{"verdict": "approve" | "revise" | "replan", "summary": "
 const BRIEF_SHAPE_WITH_WORKER = BRIEF_SHAPE.replace('"checkCommand"', '"routine": ["a mechanical step for the Worker, specific enough to do without judgement"], "checkCommand"');
 const VERDICT_SHAPE_WITH_WORKER = VERDICT_SHAPE.replace('"brief"', '"routine": true only when every correction is mechanical and the Worker may apply it, "brief"');
 /** What the Architect is told when the Implementer is a local model: split the work, so each step is one short fresh turn. */
+/**
+ * Dev servers, in every plan. An Architect once banned stopping any process the run had not started; a stale server
+ * nobody could stop then broke the app for good. KAI also rewrites such a ban wherever it reads one (scopedServerRule).
+ */
+export const SERVER_PLAN_NOTE = 'Dev servers: never forbid stopping this project\'s own dev server. The builder lists them with project_servers, stops a stale or broken one with stop_project_server, and reuses a running server instead of starting a second in the same folder (two in one folder share its build cache and break each other). Only programs outside the project are off limits.';
+
 const STEPS_NOTE = 'The Implementer is a small local model. It does good work on one small change at a time and loses its way on a long task. So also split the work into "steps": 2 to 8 of them, in order, each one change it can finish in a few minutes. Each step names the file, says exactly what to change there, and how to tell it is done. Every step must change something: no step that only reads or investigates. Each step runs as its own turn with a fresh start, so a step must make sense with only the brief and the list of steps beside it.';
 function briefShape(workerLabel: string | undefined, smallBuilder: boolean | undefined): string {
   const shape = workerLabel ? BRIEF_SHAPE_WITH_WORKER : BRIEF_SHAPE;
@@ -290,6 +297,7 @@ export function planPrompt(task: string, label: string, workerLabel?: string, sm
     'Every item in "doneChecks" must be something a reviewer can check against the files or a command, not a feeling.',
     `Work that needs commands, a browser or edits is for the Implementer, not you: put it in the brief as steps. Write the brief once, with the ${ARCHITECT_BRIEF_SENTINEL} line last, and write nothing after it.`,
     'Fill "oneTestCommand" with the exact command that runs a single test file here (read package.json scripts and the test setup), and "buildCommand" if the tests read built output. A builder that has to work these out spends most of its turn on it.',
+    SERVER_PLAN_NOTE,
     ...(smallBuilder ? [STEPS_NOTE] : []),
     ...(workerLabel ? [WORKER_PLAN_NOTE(workerLabel)] : []),
     ...(publishNote ? [noPublishLine(publishNote, 'plan')] : []),
@@ -449,6 +457,20 @@ export function workerCorrectionPrompt(verdict: ArchitectVerdict, brief: Archite
   ].join('\n\n');
 }
 
+/** Rounds without a single plan item approved before a step-in is pointed back at the plan. */
+export const ROUNDS_BEFORE_PLAN_NUDGE = 2;
+
+/**
+ * What a step-in is told when the run is rounds in and nothing in the plan is done: the first open item, and that work
+ * outside the plan (such as getting an old app's dev server running) only earns a brief when that item needs it.
+ * Null while the run is on course.
+ */
+export function planOffCourse(done: number, round: number, items: readonly string[]): string | null {
+  if (done > 0 || round < ROUNDS_BEFORE_PLAN_NUDGE || items.length === 0) return null;
+  return `Nothing in the plan is done yet after ${round} rounds (${items.length} item${items.length === 1 ? '' : 's'}). The first open item is: "${items[0]}". `
+    + 'The new brief must move that item forward. Work outside the plan, such as getting an old app or its dev server running, is only worth a brief when that item cannot go on without it.';
+}
+
 export function stepInPrompt(brief: ArchitectBrief, task: string, why: string, material: string, label: string, workerLabel?: string, smallBuilder?: boolean, publishNote?: string | null): string {
   return [
     `[Architect · ${label}]`,
@@ -459,6 +481,7 @@ export function stepInPrompt(brief: ArchitectBrief, task: string, why: string, m
     `What changed in the project so far:\n${material || '(nothing yet)'}`,
     'Break the work that is left into smaller, more concrete pieces than the last brief did: name the exact file and the exact change in each, so the Implementer cannot get stuck on the same thing again. Anything that needs a command, a browser or an edit goes to the Implementer as a step, never to you.',
     `Finish your reply with its own line, a new brief that includes whatever the Implementer was missing:\n${ARCHITECT_BRIEF_SENTINEL} ${briefShape(workerLabel, smallBuilder)}`,
+    SERVER_PLAN_NOTE,
     ...(smallBuilder ? [`${STEPS_NOTE} Steps already done stay done: list only what is left.`] : []),
     ...(workerLabel ? [WORKER_PLAN_NOTE(workerLabel)] : []),
     ...(publishNote ? [noPublishLine(publishNote, 'plan')] : []),
@@ -881,6 +904,11 @@ export interface ArchitectLoopPorts extends ArchitectCoachPorts {
   rememberSplit?(conversationId: string, split: ArchitectSplit): Promise<void>;
   announce(ownerWindowId: number, status: ArchitectStatus): void;
   now(): number;
+  /**
+   * When the builder is blocked on the project's dev servers, the action that clears it (see `serverOffer`), offered to
+   * the person as a button beside Continue. Null when there is nothing to offer.
+   */
+  serverBlocker?(projectId: string): Promise<Offer | null>;
 }
 
 /** A run with its conversation settled: given, or just opened. */
@@ -900,8 +928,8 @@ interface ActiveLoop {
   controller: AbortController;
   ownerWindowId: number;
   done: Promise<void>;
-  /** Set while the loop is parked on the person's Continue / Finish. */
-  waiting: ((carryOn: boolean) => void) | null;
+  /** Set while the loop is parked on the person's Continue / Finish; `takeOffer` when they chose the offered action. */
+  waiting: ((carryOn: boolean, takeOffer?: boolean) => void) | null;
   /** The person ended the Implementer's turn on purpose, to hand the work to the Architect rather than stop the run. */
   handoff: boolean;
   /** What the hand-off says about why the turn ended. */
@@ -979,8 +1007,8 @@ export class ArchitectLoop {
   }
 
   /** The person's answer to a Continue / Finish question. */
-  answer(conversationId: string, carryOn: boolean): ArchitectStatus | null {
-    this.runs.get(conversationId)?.waiting?.(carryOn);
+  answer(conversationId: string, carryOn: boolean, takeOffer = false): ArchitectStatus | null {
+    this.runs.get(conversationId)?.waiting?.(carryOn, takeOffer);
     return this.status(conversationId);
   }
 
@@ -1060,12 +1088,28 @@ export class ArchitectLoop {
   }
 
   /** Parks for Continue / Finish. Resolves true to carry on. */
-  private async ask(conversationId: string, active: ActiveLoop, message: string): Promise<boolean> {
+  private async ask(conversationId: string, active: ActiveLoop, message: string, offer: Offer | null = null): Promise<boolean> {
+    const state = this.state(conversationId);
+    state.offer = offer ? { label: offer.label.slice(0, 200) } : null;
     this.phase(conversationId, active.ownerWindowId, 'waiting-for-you', null, message);
     this.record(conversationId, active.ownerWindowId, null, message);
-    const carryOn = await new Promise<boolean>((resolve) => { active.waiting = resolve; });
+    const answer = await new Promise<{ carryOn: boolean; takeOffer: boolean }>((resolve) => { active.waiting = (carryOn, takeOffer) => resolve({ carryOn, takeOffer: takeOffer === true }); });
     active.waiting = null;
-    return carryOn && !active.controller.signal.aborted;
+    state.offer = null;
+    if (active.controller.signal.aborted) return false;
+    if (answer.takeOffer && offer) {
+      this.phase(conversationId, active.ownerWindowId, 'correcting', null, offer.label);
+      const done = await offer.run().catch((error: unknown) => `Could not do it: ${error instanceof Error ? error.message : String(error)}`);
+      this.record(conversationId, active.ownerWindowId, null, done);
+      return true;
+    }
+    return answer.carryOn;
+  }
+
+  /** The action that clears a dev-server blocker the builder described, when there is one to offer. */
+  private async blockerOffer(projectId: string, said: string): Promise<Offer | null> {
+    if (!this.ports.serverBlocker || !mentionsServerBlocker(said)) return null;
+    return this.ports.serverBlocker(projectId).catch(() => null);
   }
 
   /** What the project's changed files hold right now, to compare one moment with another; null when it cannot be read. */
@@ -1189,6 +1233,10 @@ export class ArchitectLoop {
       this.addCost(conversationId, 'architect', planned.costUsd);
       if (stopped()) return this.settle(conversationId, owner, 'stopped', 'Stopped.');
       let brief = planned.brief;
+      // The plan the person sees, as first written, and how much of it is approved: a run that is several rounds in
+      // with none of it done has usually wandered off to something outside it.
+      const planItems = planned.brief.steps?.length ? planned.brief.steps : [planned.brief.goal];
+      let planDone = 0;
       this.state(conversationId).fallbackUsed = planned.fallbackUsed || this.state(conversationId).fallbackUsed;
       this.record(conversationId, owner, 'architect', planned.readable
         ? `Brief ready (${planned.label}): ${brief.goal}`
@@ -1300,7 +1348,7 @@ export class ArchitectLoop {
           reviewed = { verdict: checkFailedVerdict(precheck, 'The brief\'s check command failed, so the work went back without a review.'), readable: true, label: 'KAI check', fallbackUsed: false, costUsd: 0, check: precheck };
         } else {
           this.phase(conversationId, owner, 'reviewing', 'architect', 'The Architect is reviewing the work.');
-          const notes = context.smallBuilder ? await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '' : '';
+          const notes = context.smallBuilder ? scopedServerRule(await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '') : '';
           reviewed = await this.coach.review(context, brief, input.prompt, notes ? `${builtOutput}\n\nThe builder's notes from its steps:\n${notes}` : builtOutput, active.controller.signal, precheck);
         }
         this.addCost(conversationId, 'architect', reviewed.costUsd);
@@ -1321,6 +1369,7 @@ export class ArchitectLoop {
           // checks or be sent back by the Architect, so marking it done earlier made the saved plan lie.
           const approvedStep = turns.find((turn) => turn.step)?.step;
           if (approvedStep) await this.ports.tickStep?.(input.projectId, conversationId, approvedStep.index).catch(() => undefined);
+          planDone += 1;
           if (context.smallBuilder && stepCursor + 1 < (brief.steps?.length ?? 0)) {
             stepCursor += 1;
             turns = turnsFor(brief);
@@ -1335,13 +1384,16 @@ export class ArchitectLoop {
         // Never a cut-off: after a long time without an approval the person is asked.
         let askedThisRound = false;
         if (sameBlocker) {
-          const carryOn = await this.ask(conversationId, active, `The Implementer is stuck on the same thing again${reason ? ` (${reason})` : ''}, and another brief is unlikely to change that. Continue, or finish here?`);
+          const offer = await this.blockerOffer(input.projectId, builtOutput);
+          const carryOn = await this.ask(conversationId, active, offer
+            ? `The Implementer is stuck on the same thing again${reason ? ` (${reason})` : ''}: it is blocked on this project's dev server. Clear it with the button, or Continue or finish here.`
+            : `The Implementer is stuck on the same thing again${reason ? ` (${reason})` : ''}, and another brief is unlikely to change that. Continue, or finish here?`, offer);
           if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.');
           roundsSinceAsk = 0;
           askedThisRound = true;
           lastStuckReason = null;
         } else if (roundsSinceAsk >= ROUNDS_BEFORE_ASKING) {
-          const carryOn = await this.ask(conversationId, active, `${state.round} rounds and the Architect has not approved. Continue, or finish here?`);
+          const carryOn = await this.ask(conversationId, active, `${state.round} rounds and the Architect has not approved. Continue, or finish here?`, await this.blockerOffer(input.projectId, builtOutput));
           if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.');
           roundsSinceAsk = 0;
           askedThisRound = true;
@@ -1356,7 +1408,8 @@ export class ArchitectLoop {
           }
           this.phase(conversationId, owner, 'replanning', 'architect', 'The Architect is stepping in.');
           const circling = stuck && /repeat|circles|changed nothing/i.test(reason ?? '');
-          const why = stuck
+          const drift = planOffCourse(planDone, state.round, planItems);
+          const whyBase = stuck
             ? `The Implementer is stuck${reason ? `: ${reason}` : '.'}${circling ? ' It keeps re-reading and describing the work instead of editing. A small model needs one concrete first step: name the single file and the exact change to make first, and tell it to make that edit before reading anything else.' : ''}`
             : verdict.verdict === 'replan'
               ? `Your review found the approach is wrong: ${verdict.summary}`
@@ -1367,7 +1420,8 @@ export class ArchitectLoop {
             stepCursor = 0;
             this.record(conversationId, owner, 'architect', 'New brief issued.');
           } else {
-            const notes = context.smallBuilder ? await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '' : '';
+            const notes = context.smallBuilder ? scopedServerRule(await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '') : '';
+            const why = drift ? `${whyBase}\n\n${drift}` : whyBase;
             const stepped = await this.coach.stepIn(context, brief, input.prompt, notes ? `${why}\n\nWhat the builder noted in its steps:\n${notes}` : why);
             this.addCost(conversationId, 'architect', stepped.costUsd);
             if (stopped()) return this.settle(conversationId, owner, 'stopped', 'Stopped.');

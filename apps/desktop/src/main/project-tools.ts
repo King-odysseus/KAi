@@ -11,6 +11,7 @@ import { RunGuard } from './run-guard';
 import { readPlan, writePlan } from './plan-store';
 import { isParallelCopy } from './parallel-session';
 import { BACKGROUND_REFUSAL, launchesBackgroundProcess } from './process-cleanup';
+import { isDevServerCommand, listProjectServers, secondServerRefusal, serversServing, startFolder, stopProjectServer } from './project-servers';
 import { findGitBash } from './terminal';
 import { runTypeDiagnostics } from './type-diagnostics';
 import { GATEWAY_TOOLS, GATEWAY_TOOL_DEFINITIONS, type GatewayClient } from './gateway-tools';
@@ -206,6 +207,10 @@ const diagnosticsInputSchema = z.object({ path: z.string().trim().min(1).max(1_0
 const relatedTestsInputSchema = z.object({ path: z.string().trim().min(1).max(1_024) }).strict();
 const writePreviewInputSchema = z.object({ path: z.string().trim().min(1).max(1_024), content: z.string().max(MAX_WRITE_TEXT) }).strict();
 const applyPreviewInputSchema = z.object({ path: z.string().trim().min(1).max(1_024), preview_id: z.string().uuid() }).strict();
+
+const stopProjectServerInputSchema = z
+  .object({ pid: z.number().int().positive().optional(), port: z.number().int().min(1).max(65_535).optional() })
+  .strict();
 
 const runCommandInputSchema = z
   .object({
@@ -552,6 +557,25 @@ export const projectToolDefinitions = [
   },
   {
     type: 'function',
+    name: 'project_servers',
+    description: 'List the dev servers running from inside this project (pid, ports, folder). Check this before starting a dev server: reuse a running one instead of starting a second in the same folder.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    type: 'function',
+    name: 'stop_project_server',
+    description: 'Stop one of this project\'s own dev servers (a program listening on a port and running from inside the project folder), by pid or port, for example a stale or broken server. Nothing outside the project can be stopped with it. Start a fresh server afterwards with the project\'s dev command.',
+    parameters: {
+      type: 'object',
+      properties: {
+        pid: { type: 'integer', description: 'The server\'s process id, from project_servers.' },
+        port: { type: 'integer', description: 'A port the server listens on.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    type: 'function',
     name: 'run_command',
     description: 'Run a shell command in the active project. Commands use your user permissions and may access resources outside the project, so approval is required outside Full mode.',
     parameters: {
@@ -764,6 +788,13 @@ export class DesktopProjectToolRuntime {
       }
       return { decision: 'allow' };
     }
+    if (name === 'project_servers') return { decision: 'allow' };
+    if (name === 'stop_project_server') {
+      if (autonomy === 'plan') return { decision: 'deny', reason: 'Plan mode does not stop programs.' };
+      if (autonomy === 'full' || autonomy === 'autoEdit') return { decision: 'allow' };
+      if (autonomy === 'custom' && this.customPermissions.shellCommand) return { decision: 'allow' };
+      return { decision: 'ask', title: 'Stop this project\'s dev server?', detail: 'Only a server running from inside this project\'s folder can be stopped. Start it again afterwards with the project\'s dev command.', risk: 'medium' };
+    }
     if (name === 'run_command') {
       if (autonomy === 'plan') {
         this.refusedForPlanMode = true;
@@ -864,6 +895,16 @@ export class DesktopProjectToolRuntime {
       if (name === 'move_file') return await this.moveFile(moveFileInputSchema.parse(rawInput));
       if (name === 'delete_file') return await this.deleteFile(deleteFileInputSchema.parse(rawInput));
       if (name === 'run_command') return await this.runCommand(runCommandInputSchema.parse(rawInput), signal);
+      if (name === 'project_servers') {
+        const root = await this.projectRoot();
+        const servers = await listProjectServers(root);
+        return { ok: true, output: { servers: servers.map((server) => ({ pid: server.pid, ports: server.ports, folder: path.relative(root, server.folder) || '.', started_at: server.startedAt, command: server.command.slice(0, 300) })), note: servers.length ? 'These are dev servers running from inside this project. Reuse one rather than starting another in the same folder; stop_project_server stops one that is broken.' : 'No dev server is running from this project.' } };
+      }
+      if (name === 'stop_project_server') {
+        const input = stopProjectServerInputSchema.parse(rawInput ?? {});
+        const outcome = await stopProjectServer(await this.projectRoot(), input);
+        return { ok: outcome.ok, output: outcome.ok ? { stopped: outcome.stopped.map((server) => server.pid), message: outcome.message } : { error: outcome.message } };
+      }
       if (name === 'diagnostics') {
         const input = diagnosticsInputSchema.parse(rawInput ?? {});
         if (input.path) await this.resolveInsideProject(input.path, false);
@@ -1434,7 +1475,13 @@ export class DesktopProjectToolRuntime {
 
     // Dev servers deliberately do not exit. Waiting for one makes the normal
     // command timeout kill it and leaves the agent turn looking frozen.
-    if (isDevServerCommand(input.command)) return this.startBackgroundServer(input.command, cwd);
+    if (isDevServerCommand(input.command)) {
+      // One dev server per folder: a second one shares the first's build cache and breaks both.
+      const root = await this.projectRoot();
+      const running = serversServing(await listProjectServers(root), startFolder(input.command, cwd));
+      if (running.length > 0) return commandFailure(secondServerRefusal(running, root), '', '', undefined);
+      return this.startBackgroundServer(input.command, cwd);
+    }
 
     const startedAt = Date.now();
     let stdout = '';
@@ -1758,10 +1805,6 @@ export function shellNote(platform: NodeJS.Platform = process.platform): string 
 function agentShell(platform: NodeJS.Platform = process.platform): string | true {
   if (platform !== 'win32') return true;
   return findGitBash() ?? true;
-}
-
-function isDevServerCommand(command: string): boolean {
-  return /(?:^|\s)(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start)(?:\s|$)|(?:^|\s)(?:vite|next\s+dev|nuxt\s+dev|webpack(?:\s+serve)?)(?:\s|$)/i.test(command.trim());
 }
 
 function isMissingPathError(error: unknown): boolean {

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { TerminalSession, TerminalShell } from '@kai/contracts';
 import { findGitBash } from './terminal';
+import { isDevServerCommand, isInside, listProjectServers, secondServerRefusal, serversServing, startFolder, stopProjectServer, type ProjectServer, type StopOutcome } from './project-servers';
 
 /**
  * What an agent can do with KAI's own terminal. Sessions are the same kind the terminal dock shows, so a command an
@@ -35,6 +36,13 @@ export interface AgentTerminalPort {
 export interface AgentTerminalContext {
   /** The project a session belongs to and starts in when the agent names no folder. */
   activeProject(): Promise<{ id: string; path: string } | null>;
+  /** Every project KAI knows, by folder: the only places whose dev servers an agent may list or stop. */
+  projectFolders?(): Promise<string[]>;
+  /** Lists and stops a project's dev servers; injectable for tests. */
+  servers?: {
+    list(root: string): Promise<ProjectServer[]>;
+    stop(root: string, target: { pid?: number; port?: number }): Promise<StopOutcome>;
+  };
 }
 
 export interface RunResult {
@@ -178,6 +186,7 @@ export class AgentTerminal {
     const command = input.command.trim();
     if (!command) throw new Error('`command` is empty.');
     const timeoutMs = Math.min(Math.max(input.timeoutMs ?? DEFAULT_TIMEOUT_MS, 1_000), MAX_TIMEOUT_MS);
+    if (isDevServerCommand(command)) await this.refuseSecondServer(command, input);
     const session = await this.sessionFor(input);
     const shell = this.shellOf(session);
     // A reused session still sits wherever the last task `cd`'d to. Without an explicit session, every call starts in
@@ -209,6 +218,38 @@ export class AgentTerminal {
       const enter = folder ? `${changeFolderLine(shell, folder)}\r` : '';
       this.terminal.write(session.id, `${enter}${command}\r${sentinelLine(shell, nonce)}\r`);
     });
+  }
+
+  /** The KAI project a folder is in (the open one when no folder is given), or null when it is in none. */
+  async projectRootFor(folder?: string): Promise<string | null> {
+    const active = (await this.context.activeProject())?.path ?? null;
+    if (!folder?.trim()) return active;
+    const known = [...(await this.context.projectFolders?.().catch(() => []) ?? []), ...(active ? [active] : [])];
+    return known.filter((root) => isInside(folder, root)).sort((a, b) => b.length - a.length)[0] ?? null;
+  }
+
+  /** The dev servers running from inside the project a folder belongs to. */
+  async projectServers(folder?: string): Promise<{ root: string; servers: ProjectServer[] }> {
+    const root = await this.projectRootFor(folder);
+    if (!root) throw new Error(folder ? `${folder} is not inside a project KAI knows.` : 'No project is open. Pass `folder`.');
+    return { root, servers: await (this.context.servers?.list ?? listProjectServers)(root) };
+  }
+
+  /** Stops one of a project's own dev servers; anything else is refused. */
+  async stopProjectServer(target: { pid?: number; port?: number; folder?: string }): Promise<StopOutcome> {
+    const root = await this.projectRootFor(target.folder);
+    if (!root) return { ok: false, message: target.folder ? `${target.folder} is not inside a project KAI knows, so nothing was stopped.` : 'No project is open, so nothing was stopped.', stopped: [] };
+    return (this.context.servers?.stop ?? stopProjectServer)(root, { ...(target.pid !== undefined ? { pid: target.pid } : {}), ...(target.port !== undefined ? { port: target.port } : {}) });
+  }
+
+  /** One dev server per folder: a second one in the same folder shares the first's build cache and breaks both. */
+  private async refuseSecondServer(command: string, input: { cwd?: string; sessionId?: string }): Promise<void> {
+    const base = input.cwd?.trim() || (input.sessionId ? this.terminal.get(input.sessionId)?.cwd : undefined) || (await this.context.activeProject())?.path;
+    if (!base) return;
+    const root = await this.projectRootFor(base);
+    if (!root) return;
+    const running = serversServing(await (this.context.servers?.list ?? listProjectServers)(root).catch(() => []), startFolder(command, base));
+    if (running.length > 0) throw new Error(secondServerRefusal(running, root));
   }
 
   /**
