@@ -591,12 +591,23 @@ const REASONING_ONLY = ' produced only reasoning and no reply: the model spent i
  * A reply that asks the person something is not a cue to proceed, however much the plan still lists. And the nudge
  * budget is shared, so a model that keeps stalling on an open item ends the run instead of looping.
  */
-async function planContinuation(projectRoot: string, conversationId: string, roundText: string, nudges: number): Promise<string | null> {
+async function planContinuation(projectRoot: string, request: AgentRunRequest, roundText: string, nudges: number): Promise<string | null> {
   if (nudges >= MAX_UNFINISHED_NUDGES) return null;
   if (awaitsTheUser(roundText)) return null;
-  const plan = await readPlan(projectRoot, conversationId).catch(() => null);
+  if (await splitLoopOwnsPlan(projectRoot, request)) return null;
+  const plan = await readPlan(projectRoot, request.conversationId).catch(() => null);
   if (!plan || !planIsUnfinished(plan)) return null;
   return openPlanReminder(plan);
+}
+
+/**
+ * In an Architect / Implementer split the plan belongs to the loop that drives the split, not to the run in hand. The
+ * Architect only writes a brief: nudged with the open items after it, it wrote the same brief again, up to twenty times.
+ * A stepping Implementer does one step a turn: nudged with the later steps, it would try to do them all in one.
+ */
+export async function splitLoopOwnsPlan(projectRoot: string, request: AgentRunRequest): Promise<boolean> {
+  if (request.splitRole === 'architect') return true;
+  return request.splitRole === 'implementer' && await hasStepFile(projectRoot, request.conversationId).catch(() => false);
 }
 
 /**
@@ -620,7 +631,8 @@ export function outputBudgetRejected(error: string | undefined): boolean {
 }
 
 /** The model's open plan as a reminder, for after a fold: the plan is where its place in the task is kept. Empty when there is none. */
-async function foldPlanNote(projectRoot: string, conversationId: string): Promise<string> {
+async function foldPlanNote(projectRoot: string, conversationId: string, request?: AgentRunRequest): Promise<string> {
+  if (request?.splitRole === 'architect') return '';
   const plan = await readPlan(projectRoot, conversationId).catch(() => null);
   const planNote = plan && planIsUnfinished(plan) ? `\n\n${openPlanReminder(plan)}` : '';
   // A builder working through steps keeps its plan and its notes in the step file: point it there, since the summary is lossy.
@@ -1730,7 +1742,7 @@ export class DesktopDirectProviderRuntime {
           }
           // The plan is consulted first, because it answers the question the prose can only guess at: open items mean
           // the work is not done, whatever the wording of the reply looked like.
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
             providerInput = planned;
@@ -2240,7 +2252,7 @@ export class DesktopDirectProviderRuntime {
             messages.push({ role: 'user', content: 'Resume the original task from where you paused. Continue its unfinished steps before you finish this run.' });
             continue;
           }
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (!forceFinalAnswer && planned) {
             nudges += 1;
             messages.push({ role: 'assistant', content: roundText });
@@ -2380,7 +2392,7 @@ ${describedToolPictureNote(told)}`;
           ? shouldFoldWorkingMemory(messages, segmentStart, ownFoldThreshold(ownWindow, fixedTokens()), lastContextTokens, fixedTokens())
           : shouldCompactRun(messages, segmentStart, compactAt, lastContextTokens, fixedTokens()))) {
           // The history reached the size chosen for auto-compact: the same fold as above, triggered by size.
-          const planNote = await foldPlanNote(projectRoot, request.conversationId);
+          const planNote = await foldPlanNote(projectRoot, request.conversationId, request);
           const beforeFold = lastContextTokens || heldTokens();
           if (memory && ownWindow) {
             // Carry little: the fold aims at about FOLD_TARGET_TOKENS held afterwards, so the next one is far off.
@@ -2711,7 +2723,7 @@ ${describedToolPictureNote(told)}`;
             messages.push({ role: 'user', content: [{ type: 'text', text: 'Resume the original task from where you paused. Continue its unfinished steps before you finish this run.' }] });
             continue;
           }
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
             messages.push({ role: 'assistant', content: [{ type: 'text', text: roundText }] });
@@ -2776,7 +2788,7 @@ ${describedToolPictureNote(told)}`;
           emit(noticeEvent(request, 'Lead inspection finished; preparing a next step from the evidence already read.'));
         } else if (!forceFinalAnswer && toolRounds < toolRoundLimit && shouldCompactAnthropicRun(messages, segmentStart, compactAt, lastContextTokens, fixedTokens())) {
           // The history reached the size chosen for auto-compact: fold this block of tool activity into a summary.
-          const summary = compactAnthropicToolHistory(messages.slice(segmentStart)) + await foldPlanNote(projectRoot, request.conversationId);
+          const summary = compactAnthropicToolHistory(messages.slice(segmentStart)) + await foldPlanNote(projectRoot, request.conversationId, request);
           messages.length = segmentStart;
           pushUserText(messages, continuationMessage(summary, request));
           segmentStart = messages.length;
@@ -2956,7 +2968,7 @@ ${describedToolPictureNote(told)}`;
             contents.push({ role: 'user', parts: [{ text: 'Resume the original task from where you paused. Continue its unfinished steps before you finish this run.' }] });
             continue;
           }
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request.conversationId, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
             contents.push({ role: 'model', parts: [{ text: roundText }] });

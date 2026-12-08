@@ -3097,7 +3097,8 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
     //
     // Bounded, and only after a run that finished cleanly: a run that failed or was cancelled stopped for a reason,
     // and asking it to carry on would be arguing with the person. Each round is a full invocation, so the cap is low.
-    if (executionMode === 'cli') {
+    // Not in an Architect / Implementer split: the loop that drives the split owns the plan (see splitLoopOwnsPlan).
+    if (executionMode === 'cli' && !request.splitRole) {
       execution = await continueWhilePlanOpen(workRoot, conversation.id, execution, (prompt, sessionId) => context.agents.run(
         { ...executionRequest, prompt },
         workRoot,
