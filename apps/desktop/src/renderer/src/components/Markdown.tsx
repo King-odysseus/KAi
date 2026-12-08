@@ -6,6 +6,7 @@ import { UiButton } from './UiButton';
 import { unwrap } from '../types';
 import { MockupFrame, isMockupHtml } from './MockupFrame';
 import { ImageViewer } from './ImageAttachment';
+import { readableMarkers } from '../readable-markers';
 
 /** The project a reply belongs to, so a picture it names can be read from that project. */
 export const MarkdownProjectContext = createContext<{ projectId: string; projectPath: string } | null>(null);
@@ -122,6 +123,6 @@ function renderBlocks(blocks: Block[], keyPrefix: string, onOpenFile?: (path: st
 
 /** An agent reply rendered as formatted text: headings, lists, tables, code cards, emphasis and safe links. */
 export const Markdown = memo(function Markdown({ text, onOpenFile }: { text: string; onOpenFile?: (path: string) => void }): ReactNode {
-  const blocks = useMemo(() => parseMarkdown(text), [text]);
+  const blocks = useMemo(() => parseMarkdown(readableMarkers(text)), [text]);
   return <div className="message-body response-content markdown">{renderBlocks(blocks, 'md', onOpenFile)}</div>;
 });

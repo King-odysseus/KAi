@@ -75,7 +75,9 @@ describe('a local model folds at a share of its own window', () => {
     const budget = { compactAtTokens: 24_000, compactAtTokensLocal: 20_000 };
     expect(compactThresholdFor(budget, 'lmstudio', 131_072)).toBe(65_536);
     expect(compactThresholdFor(budget, 'lmstudio')).toBe(20_000);
-    expect(compactThresholdFor(budget, 'openai', 131_072)).toBe(24_000);
+    // A hosted model with a known window folds at half of it too, never below the setting.
+    expect(compactThresholdFor(budget, 'openai', 131_072)).toBe(65_536);
+    expect(compactThresholdFor(budget, 'openai', 32_000)).toBe(24_000);
     expect(compactThresholdFor({ ...budget, compactAtTokens: 0 }, 'lmstudio', 131_072)).toBe(0);
     expect(compactThresholdFor(budget, 'lmstudio', 4_096)).toBe(4_000);
   });

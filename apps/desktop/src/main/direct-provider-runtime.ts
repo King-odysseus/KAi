@@ -2155,10 +2155,12 @@ export class DesktopDirectProviderRuntime {
           // means the turn produced something, so a turn that only reasoned is not mistaken for an empty reply.
           const reasoning = stringValue(delta?.reasoning_content);
           if (reasoning) {
+            // Said once a round: it went out with every piece of reasoning, and a planner's record held 2,000 of them.
+            if (!roundThinking && !roundText) emit(lifecycleEvent(request, 'running', 'The model is reasoning.', 'reasoning'));
             roundThinking = true;
             roundReasoning += reasoning;
             timeline.firstReasoningContentAt ??= nowIso();
-            if (!roundText) emit(lifecycleEvent(request, 'running', 'The model is reasoning.', 'reasoning'));
+            onEvent?.(thinkingEvent(request, reasoning));
           }
           // On the person's own gateway a suspected loop is never acted on: the reply is not cut, and what the model did in this
           // round (a plan, a tool call) is kept rather than thrown away and answered with a nudge.
@@ -2676,7 +2678,11 @@ ${describedToolPictureNote(told)}`;
           if (type === 'content_block_delta') {
             const delta = asRecord(value.delta);
             if (delta?.type === 'thinking_delta') {
-              if (stringValue(delta.thinking)) roundThinking = true;
+              const thinking = stringValue(delta.thinking);
+              if (thinking) {
+                roundThinking = true;
+                onEvent?.(thinkingEvent(request, thinking));
+              }
             } else if (delta?.type === 'text_delta') {
               const text = stringValue(delta.text);
               if (text) {
@@ -5179,6 +5185,11 @@ function immediateFailure(request: AgentRunRequest, message: string): AgentExecu
     ],
     error: message,
   };
+}
+
+/** A piece of the model's reasoning, for the window only: it goes to `onEvent`, never into the saved events. */
+function thinkingEvent(request: AgentRunRequest, text: string): PersistedEvent {
+  return { ...textEvent(request, text), channel: 'thinking' } as PersistedEvent;
 }
 
 function textEvent(request: AgentRunRequest, text: string): PersistedEvent {

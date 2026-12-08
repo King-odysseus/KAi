@@ -422,6 +422,8 @@ export function App(): ReactNode {
   const [autoWaitingConversationIds, setAutoWaitingConversationIds] = useState<string[]>([]);
   const [failedConversationIds, setFailedConversationIds] = useState<string[]>([]);
   const [streamingTextByConversation, setStreamingTextByConversation] = useState<Record<string, string>>({});
+  /** The model's reasoning while it is reasoning, per conversation: shown live, dropped as soon as it acts or answers. */
+  const [thinkingByConversation, setThinkingByConversation] = useState<Record<string, string>>({});
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>(loadComposerDrafts);
   const [composerContexts, setComposerContexts] = useState<Record<string, ComposerContextDraft>>(loadComposerContexts);
   const [composerSelections, setComposerSelections] = useState<Record<string, ComposerSelection>>(loadComposerSelections);
@@ -1206,6 +1208,16 @@ export function App(): ReactNode {
           }]);
       return;
     }
+      if (event.type === 'text.delta' && event.channel === 'thinking') {
+        setThinkingByConversation((current) => ({ ...current, [conversationId]: `${current[conversationId] ?? ''}${event.text}`.slice(-4_000) }));
+        return;
+      }
+      setThinkingByConversation((current) => {
+        if (!(conversationId in current)) return current;
+        const next = { ...current };
+        delete next[conversationId];
+        return next;
+      });
       if (event.type === 'text.delta' && event.channel === 'assistant') {
         setStreamingTextByConversation((current) => ({ ...current, [conversationId]: `${current[conversationId] ?? ''}${event.text}` }));
         return;
@@ -1231,6 +1243,7 @@ export function App(): ReactNode {
     } else {
       setRunningConversationIds((current) => current.filter((id) => id !== conversationId));
       setStreamingTextByConversation((current) => { const next = { ...current }; delete next[conversationId]; return next; });
+      setThinkingByConversation((current) => { const next = { ...current }; delete next[conversationId]; return next; });
     }
     // On both ends: the request is saved before the run starts, the reply and its events after it ends.
     void window.kaiDesktop.getConversation(conversationId).then(unwrap).then((record) => {
@@ -3187,6 +3200,7 @@ export function App(): ReactNode {
               proxyReady={serviceFor(bootstrap, 'universalProxy').status === 'ready'}
               proxyContinuationAgent={proxyContinuationAgent}
               streamingText={streamingText}
+              thinkingText={activeConversationId ? thinkingByConversation[activeConversationId] ?? '' : ''}
               running={activeRunning}
               paused={activePaused}
               autoWaiting={Boolean(activeConversationId && autoWaitingConversationIds.includes(activeConversationId))}

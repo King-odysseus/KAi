@@ -119,6 +119,7 @@ import { relativeTime, statusLabel, unwrap } from '../types';
 import { HunkReview, canReviewHunks } from './HunkReview';
 import { ToolCallCard, toolCallStatus } from './ToolCallCard';
 import { isPreviewableTool } from '../tool-call-preview';
+import { ToolStepBlock, stepInput, toolPlainName } from './ToolStepBlock';
 import { collapseToolCalls } from '../tool-call-events';
 import { interleaveRun, type RunSegment } from '../transcript-order';
 import { addPendingSteer, visiblePendingSteers, type PendingSteer } from '../pending-steers';
@@ -226,6 +227,8 @@ interface WorkspaceViewProps {
   onAnswerQuestion: (requestId: string, answer: string | null) => void;
   notice: string | null;
   streamingText: string;
+  /** The model's reasoning as it streams, while it has not yet acted or answered this round. */
+  thinkingText?: string;
   agentCapabilities: AgentCapability[];
   directApiCapability: DirectApiCapability | null;
   apiProviders: LeadApiProviderChoice[];
@@ -430,6 +433,7 @@ export function WorkspaceView({
   onAnswerQuestion,
   notice,
   streamingText,
+  thinkingText = '',
   agentCapabilities,
   directApiCapability,
   apiProviders,
@@ -884,7 +888,7 @@ export function WorkspaceView({
     // Let React lay out the incoming message/change summary before following it.
     const frame = window.requestAnimationFrame(() => { canvas.scrollTop = canvas.scrollHeight; });
     return () => window.cancelAnimationFrame(frame);
-  }, [activeConversation?.turns.length, activeConversation?.events.length, compareResult, queuedPrompts.length, streamingText, pendingUser, pendingQuestion?.requestId, running]);
+  }, [activeConversation?.turns.length, activeConversation?.events.length, compareResult, queuedPrompts.length, streamingText, thinkingText, pendingUser, pendingQuestion?.requestId, running]);
 
   // The run's text, its tool steps and its cards all grow after the counters above have settled (a diff opens, a
   // command's output arrives, a streak gains a step), so the page also follows any change in the transcript's size
@@ -1796,9 +1800,9 @@ export function WorkspaceView({
   const runActive = running || paused || awaitingApproval;
   const fixFindingStable = useLatestHandler(fixFinding);
   const renderInlineEvent = (event: PersistedEvent, defaultExpanded: boolean): ReactNode => <RunEventCard key={event.id} event={event} originalRequest={event.type === 'turn.changes' ? activeConversation?.turns.find((turn) => turn.id === event.turnId)?.text ?? '' : ''} projectId={activeProject?.id ?? null} reviewMode={profile.reviewMode} defaultExpanded={defaultExpanded} runActive={runActive} onAskKai={askKaiStable} onFixFinding={fixFindingStable} onOpenFile={onOpenFile} onReview={reviewTurnChanges} onUndo={restoreTurnChanges} onOpenVerification={onOpenVerification} />;
-  const renderInlineEvents = (events: readonly PersistedEvent[]): ReactNode => groupExecutableCommands(events).map((group) => group.kind === 'commands'
-    ? <ExecutableCommandsGroup key={group.key} events={group.events} runActive={runActive}>{group.events.map((event) => renderInlineEvent(event, false))}</ExecutableCommandsGroup>
-    : renderInlineEvent(group.event, false));
+  const renderInlineEvents = (events: readonly PersistedEvent[]): ReactNode => events.map((event) => isStepBlock(event)
+    ? <ToolStepBlock key={event.id} event={event} runActive={runActive} />
+    : renderInlineEvent(event, isEditCall(event)));
   const timelineSummary = runDetails.reduce((summary, event) => {
     if (event.type === 'tool.call') summary.tools += 1;
     else if (event.type === 'file.edit.applied' || event.type === 'file.change' || event.type === 'diff.proposal') summary.edits += 1;
@@ -2169,7 +2173,15 @@ export function WorkspaceView({
             {pendingQuestion && <InlineQuestion key={pendingQuestion.requestId} question={pendingQuestion} onAnswer={onAnswerQuestion} />}
             {/* The full card only holds the space until the run has something to show; after that the transcript itself is
                 the activity, and one line under the newest message says the run is still going. */}
-            {(running || paused || awaitingApproval) && !liveParts && !streamingText && trailingInlineEvents.length === 0 && (
+            {/* A model that reasons before it acts (DeepSeek) shows its reasoning as it streams, so a long think is not
+                a silent screen. It goes as soon as the model acts or answers. */}
+            {running && thinkingText.trim() && (
+              <section className="my-1.5 rounded-md border border-[var(--border-soft)] px-2.5 py-1.5" aria-label="KAI is thinking">
+                <div className="flex items-center gap-2 text-xs text-[var(--text-dim)]"><Loader2 className="spin" size={12} /><span>Thinking</span></div>
+                <p className="m-0 mt-1 max-h-28 overflow-hidden whitespace-pre-wrap text-[11.5px] italic leading-relaxed text-[var(--text-dim)] [mask-image:linear-gradient(to_bottom,transparent,black_30%)]">{thinkingText.slice(-700)}</p>
+              </section>
+            )}
+            {(running || paused || awaitingApproval) && !liveParts && !streamingText && !thinkingText.trim() && trailingInlineEvents.length === 0 && (
               <ActivityCard events={recentEvents} activity={activity} running={running} paused={paused} task={latestRequest} elapsedSeconds={elapsedSeconds} tokenEstimate={liveTokenEstimate} onOpenFile={onOpenFile} />
             )}
             {(running || paused || awaitingApproval) && (liveParts || streamingText || trailingInlineEvents.length > 0) && (
@@ -2708,77 +2720,32 @@ function useLatestHandler<A extends unknown[], R>(handler: (...args: A) => R): (
 // keyboard. Their props are already stable: the turn and event objects are replaced only when the run changes.
 const RunEventCard = memo(RunEventCardBase);
 
-type InlineEventGroup =
-  | { kind: 'event'; event: PersistedEvent }
-  | { kind: 'commands'; key: string; events: Array<Extract<PersistedEvent, { type: 'tool.call' }>> };
-
 const EXECUTABLE_COMMAND_TOOLS = new Set(['run_command', 'bash', 'shell_command']);
+const EDIT_TOOLS = new Set(['replace_in_file', 'edit', 'multi_edit', 'multiedit', 'create_file', 'write_file', 'write']);
 
 function isExecutableCommandTool(name: string): boolean {
   return EXECUTABLE_COMMAND_TOOLS.has(name.toLowerCase());
 }
 
-/** A call that reads as a step rather than a card: a shell command, or a tool with no preview of its own. */
-function isFoldedStep(name: string): boolean {
-  return isExecutableCommandTool(name) || !isPreviewableTool(name);
+/**
+ * A call drawn as its own block with what went in and what came out, the way a Claude session shows it: a shell
+ * command, or any tool with no change preview of its own (terminal tools, reads, searches, MCP tools).
+ */
+export function isStepBlock(event: PersistedEvent): event is Extract<PersistedEvent, { type: 'tool.call' }> {
+  return event.type === 'tool.call' && (isExecutableCommandTool(event.name) || !isPreviewableTool(event.name));
+}
+
+/** An edit is shown with its diff open, as it lands, rather than as a line to click. */
+function isEditCall(event: PersistedEvent): boolean {
+  return event.type === 'tool.call' && EDIT_TOOLS.has(event.name.split('.').at(-1)!.toLowerCase());
 }
 
 /** A tool call as a short line: the tool's plain name and what it was pointed at. */
 export function toolStepLabel(event: Extract<PersistedEvent, { type: 'tool.call' }>): string {
-  const name = event.name.replace(/^mcp_{1,2}[^_]+(?:-[^_]+)*_{1,2}/, '').replace(/_/g, ' ');
-  const input = event.input && typeof event.input === 'object' ? event.input as Record<string, unknown> : {};
-  const target = [input.command, input.path, input.file_path, input.pattern, input.query, input.url]
-    .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+  const target = stepInput(event).split(/\r?\n/)[0]!.replace(/\s+/g, ' ').trim();
+  const name = toolPlainName(event.name);
   if (!target) return name;
-  const short = target.replace(/\s+/g, ' ').trim();
-  return `${name} · ${short.length > 90 ? `${short.slice(0, 89)}…` : short}`;
-}
-
-/** Keep the transcript's order, but turn a noisy streak of shell calls and tool steps into one readable disclosure. */
-export function groupExecutableCommands(events: readonly PersistedEvent[]): InlineEventGroup[] {
-  const groups: InlineEventGroup[] = [];
-  for (const event of events) {
-    const isCommand = event.type === 'tool.call' && isFoldedStep(event.name);
-    const previous = groups[groups.length - 1];
-    if (isCommand && previous?.kind === 'commands') {
-      previous.events.push(event);
-    } else if (isCommand) {
-      groups.push({ kind: 'commands', key: `commands-${event.id}`, events: [event] });
-    } else {
-      groups.push({ kind: 'event', event });
-    }
-  }
-  return groups;
-}
-
-function ExecutableCommandsGroup({ events, runActive, children }: { events: Array<Extract<PersistedEvent, { type: 'tool.call' }>>; runActive: boolean; children: ReactNode }): ReactNode {
-  const [expanded, setExpanded] = useState(false);
-  const failed = events.filter((event) => event.status === 'failed').length;
-  const runningCount = events.filter((event) => toolCallStatus(event.status, runActive).mark === 'spin').length;
-  const interrupted = events.filter((event) => toolCallStatus(event.status, runActive).mark === 'dash').length;
-  const summary = failed > 0
-    ? `${failed} failed`
-    : runningCount > 0
-      ? `${runningCount} running`
-      : interrupted > 0
-        ? `${interrupted} interrupted`
-        : 'Done';
-  const allCommands = events.every((event) => isExecutableCommandTool(event.name));
-  const noun = allCommands ? 'command' : 'step';
-  // While the streak is still growing, the line names the step in hand, so the reader sees what is happening now.
-  const latest = runningCount > 0 ? events[events.length - 1] : undefined;
-  return (
-    <section className={`command-group${failed > 0 ? ' failed' : ''}`} aria-label={`${events.length} ${allCommands ? 'executable command' : 'step'}${events.length === 1 ? '' : 's'}`}>
-      <UiButton type="button" className="command-group-toggle" aria-expanded={expanded} onClick={() => setExpanded((current) => !current)} title={expanded ? 'Hide executable commands' : 'Show executable commands'}>
-        <ChevronDown className="command-group-chevron" size={14} />
-        <span className="tool-call-icon"><Terminal size={13} /></span>
-        <strong>{events.length} {noun}{events.length === 1 ? '' : 's'}</strong>
-        <small>{summary}</small>
-        {latest && <small className="min-w-0 truncate">{toolStepLabel(latest)}</small>}
-      </UiButton>
-      {expanded && <div className="command-group-list">{children}</div>}
-    </section>
-  );
+  return `${name} · ${target.length > 90 ? `${target.slice(0, 89)}…` : target}`;
 }
 
 const MessageTurn = memo(function MessageTurn({ turn, brainReady, onSaveToBrain, onBranch, onRewind, onSaveRecipe, onOpenFile, awaitingAnswer, onAnswer, partText, partFirst = true, partLast = true }: {

@@ -18,7 +18,8 @@ const eventBaseSchema = z.object({
 export const textDeltaEventSchema = eventBaseSchema.extend({
   type: z.literal('text.delta'),
   text: z.string(),
-  channel: z.enum(['assistant', 'summary', 'raw']),
+  /** `thinking` is a model's reasoning as it streams: shown live while the run thinks, never saved or read as the reply. */
+  channel: z.enum(['assistant', 'summary', 'raw', 'thinking']),
 });
 
 export const toolCallEventSchema = eventBaseSchema.extend({

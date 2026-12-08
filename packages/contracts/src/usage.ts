@@ -106,6 +106,9 @@ export function compactThresholdFor(
   const windowAware = local || provider === 'openai-compatible';
   if (windowAware && contextWindow && contextWindow > 0) return Math.max(4_000, Math.floor(contextWindow * LOCAL_WINDOW_SHARE));
   if (local && budget.compactAtTokensLocal > 0) return budget.compactAtTokensLocal;
+  // A hosted model whose window is known is not held to a setting written for smaller ones: DeepSeek V4 holds a
+  // million tokens and was folding at 60,000. The setting stays the floor, and models KAI knows nothing about keep it.
+  if (contextWindow && contextWindow > 0) return Math.max(budget.compactAtTokens, Math.min(HOSTED_COMPACT_CEILING, Math.floor(contextWindow * LOCAL_WINDOW_SHARE)));
   return budget.compactAtTokens;
 }
 
@@ -116,6 +119,12 @@ export function compactThresholdFor(
 export const LOCAL_WINDOW_SHARE = 0.5;
 
 /**
+ * The most a hosted model's run holds before it folds, however large its window: every request resends the whole
+ * history, so past this a run pays for a great deal of context to gain little.
+ */
+export const HOSTED_COMPACT_CEILING = 400_000;
+
+/**
  * The window to plan a run around: the person's own override for the model if they set one, otherwise what the server
  * last reported for it in its model list.
  */
@@ -124,7 +133,17 @@ export function modelContextFor(
   model: string | null | undefined,
 ): number | undefined {
   if (!model) return undefined;
-  return settings.modelContextOverride?.[model] ?? settings.localModelContext?.[model] ?? gatewayContextFor(model);
+  return settings.modelContextOverride?.[model] ?? settings.localModelContext?.[model] ?? gatewayContextFor(model) ?? hostedContextFor(model);
+}
+
+/**
+ * Windows of hosted models whose API does not report one, from the provider's own model notes. DeepSeek V4 (Pro and
+ * Flash) take 1M tokens of input on DeepSeek's API.
+ */
+export function hostedContextFor(model: string): number | undefined {
+  const id = model.toLowerCase().split('/').at(-1)!;
+  if (/^deepseek-v4(?:-|$)/.test(id)) return 1_000_000;
+  return undefined;
 }
 
 /** Gateway aliases omit context lengths from /v1/models, so use the gateway's configured loaded windows. */

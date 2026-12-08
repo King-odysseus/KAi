@@ -3,7 +3,6 @@ import { memo, useMemo, useState, type ReactNode } from 'react';
 import type { PersistedEvent } from '@kai/contracts';
 import { describeToolCall, renderToolCallPreview, type ToolCallPreview } from '../tool-call-preview';
 import { ImageCard } from './ImageAttachment';
-import { UiButton } from './UiButton';
 
 type ToolCallEvent = Extract<PersistedEvent, { type: 'tool.call' }>;
 
@@ -78,9 +77,9 @@ export const ToolCallCard = memo(function ToolCallCard({ event, defaultExpanded,
   return (
     <section className={`tool-call-card ${preview.kind}${failed ? ' failed' : ''}`}>
       {hasBody ? (
-        <UiButton type="button" className="tool-call-head" aria-expanded={expanded} title={expanded ? 'Hide the change' : 'Show the change'} onClick={() => setOverride(!expanded)}>
+        <button type="button" className="tool-call-head" aria-expanded={expanded} title={expanded ? 'Hide the change' : 'Show the change'} onClick={() => setOverride(!expanded)}>
           {header}
-        </UiButton>
+        </button>
       ) : (
         <div className="tool-call-head">{header}</div>
       )}
