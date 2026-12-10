@@ -95,6 +95,50 @@ export function supervisionEligibility(input: {
 }
 
 /** Tracks tool-round timing and applies the shared policy before making the injected cloud call. */
+/**
+ * Whether a shell command changes files. A builder that edits through a shell tool (`run_command`, the kai-terminal
+ * tools) is not idle: its command may rewrite files without any tool named like a write, and counting it as a write
+ * keeps the two write-stall warnings honest.
+ */
+export function shellCommandWrites(command: string): boolean {
+  const text = command.trim();
+  if (!text) return false;
+  if (/\b(?:Set-Content|Add-Content|Out-File|New-Item)\b/i.test(text)) return true;
+  if (/\b(?:sed|perl)\b[^\n;&|]*\s-i\b/.test(text)) return true;
+  if (/\bgit\s+(?:apply|mv)\b/.test(text)) return true;
+  if (/\b(?:npm\s+(?:install|i)|pnpm\s+add|yarn\s+add|bun\s+add)\b/.test(text)) return true;
+  if (/(?:^|[;&|]\s*|\bsudo\s+|\benv\s+|\bxargs\s+)(?:tee|touch|mkdir|rm|mv|cp|patch)(?:\s|$)/.test(text)) return true;
+  return redirectWrites(text);
+}
+
+/**
+ * An output redirect writes a file, except an fd duplication (`2>&1`) or a throwaway sink (`/dev/null`, `nul`).
+ */
+function redirectWrites(command: string): boolean {
+  for (const match of command.matchAll(/>{1,2}\s*(\S*)/g)) {
+    const target = match[1] ?? '';
+    if (target.startsWith('&')) continue;
+    if (/^(?:\/dev\/null|nul(?::\d+)?|null)$/i.test(target)) continue;
+    return true;
+  }
+  return false;
+}
+
+const SHELL_TOOL_NAME = /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/;
+
+/** A shell call whose command changes files counts as a write, like a tool named like one; its files are not tracked. */
+function shellCallWritesFile(item: { name: string; arguments: string }): boolean {
+  if (!SHELL_TOOL_NAME.test(item.name)) return false;
+  let parsed: { command?: unknown; input?: unknown };
+  try {
+    parsed = JSON.parse(item.arguments) as { command?: unknown; input?: unknown };
+  } catch {
+    return false;
+  }
+  const command = parsed.command ?? parsed.input;
+  return typeof command === 'string' && shellCommandWrites(command);
+}
+
 export class CloudSupervisionObserver {
   private rounds = 0;
   private planWritten = false;
@@ -153,6 +197,10 @@ export class CloudSupervisionObserver {
       this.lastWriteAt = now;
       const file = /(?:"path"\s*:\s*"([^"]+)"|"file"\s*:\s*"([^"]+)")/.exec(writeCall.arguments);
       if (file) this.changedFiles.add(file[1] ?? file[2]!);
+    } else if (round.calls.some(shellCallWritesFile)) {
+      // A shell command that changes files is a write too; which files it touched stays unknown.
+      this.lastWriteRound = round.round;
+      this.lastWriteAt = now;
     }
     const expectsWrites = this.expectsWrites();
     const rawWarning = this.repeatedToolRounds >= 3 ? 'the same tool call repeated three times'

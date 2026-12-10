@@ -1384,6 +1384,7 @@ export class DesktopDirectProviderRuntime {
     // Says so, once, if the run starts repeating the same paragraph; never touches the run.
     onEvent = withRepeatNotice(onEvent, request);
     approvals = announceRunQuestions(approvals, request, onEvent);
+    let limitNoticeSaid = false;
     const supervision = supervisor ? new CloudSupervisionObserver(
       supervisor.consult,
       supervisor.lookLimit,
@@ -1401,6 +1402,13 @@ export class DesktopDirectProviderRuntime {
         const event = noticeEvent(request, `Cloud supervision look ${report.look} (redirects ${report.redirects}, stops ${report.stops}) after ${report.reason}${cost}; ${said}`.slice(0, 1_000));
         supervisor.record?.(event);
         onEvent?.(event);
+        // After the last allowed look the supervisor goes quiet; say so once instead of leaving silence unexplained.
+        if (!limitNoticeSaid && supervisor.lookLimit !== undefined && supervisor.lookLimit > 0 && report.look >= supervisor.lookLimit) {
+          limitNoticeSaid = true;
+          const limitEvent = noticeEvent(request, `Cloud supervision has used all ${supervisor.lookLimit} looks for this task and will not look again.`);
+          supervisor.record?.(limitEvent);
+          onEvent?.(limitEvent);
+        }
       },
       supervisor.expectsWrites,
     ) : undefined;

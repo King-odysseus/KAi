@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CloudSupervisionObserver, parseSupervisionReply, safeSupervisionExcerpt, screenSupervisorInstruction, supervisionEligibility, supervisionPrompt, supervisionTrigger, type SupervisionActivity } from '../apps/desktop/src/main/cloud-supervision';
+import { CloudSupervisionObserver, parseSupervisionReply, safeSupervisionExcerpt, screenSupervisorInstruction, shellCommandWrites, supervisionEligibility, supervisionPrompt, supervisionTrigger, type SupervisionActivity } from '../apps/desktop/src/main/cloud-supervision';
 
 const state = (patch: Partial<SupervisionActivity> = {}): SupervisionActivity => ({
   rounds: 0, sinceLookMs: 0, changedFiles: [], previousFiles: [], planWritten: false, firstPlanLookDone: false,
@@ -102,6 +102,67 @@ describe('cloud supervision policy', () => {
     // they spend no look of their own — the look count stays at the plan look.
     expect(reasons).toEqual(['the builder wrote its first step plan']);
     expect(looks).toEqual([1]);
+  });
+
+  it('counts commands that change files as writes', () => {
+    expect(shellCommandWrites('sort data > sorted.txt')).toBe(true);
+    expect(shellCommandWrites('cat part1 >> combined.log')).toBe(true);
+    expect(shellCommandWrites('echo done | tee output.log')).toBe(true);
+    expect(shellCommandWrites('sed -i s/a/b/ x.ts')).toBe(true);
+    expect(shellCommandWrites('perl -i -pe s/a/b/ x.pl')).toBe(true);
+    expect(shellCommandWrites('mv old.ts new.ts')).toBe(true);
+    expect(shellCommandWrites('cp a.ts b.ts')).toBe(true);
+    expect(shellCommandWrites('rm scratch.ts')).toBe(true);
+    expect(shellCommandWrites('mkdir src/new')).toBe(true);
+    expect(shellCommandWrites('touch placeholder.ts')).toBe(true);
+    expect(shellCommandWrites('git apply fix.patch')).toBe(true);
+    expect(shellCommandWrites('git mv old.ts new.ts')).toBe(true);
+    expect(shellCommandWrites('patch < fix.patch')).toBe(true);
+    expect(shellCommandWrites('npm install')).toBe(true);
+    expect(shellCommandWrites('npm i')).toBe(true);
+    expect(shellCommandWrites('pnpm add lodash')).toBe(true);
+    expect(shellCommandWrites('yarn add lodash')).toBe(true);
+    expect(shellCommandWrites('bun add lodash')).toBe(true);
+    expect(shellCommandWrites('Set-Content notes.txt "done"')).toBe(true);
+    expect(shellCommandWrites('Add-Content notes.txt "more"')).toBe(true);
+    expect(shellCommandWrites('Out-File notes.txt')).toBe(true);
+    expect(shellCommandWrites('New-Item temp.txt -ItemType File')).toBe(true);
+  });
+
+  it('leaves read-only commands alone', () => {
+    expect(shellCommandWrites('git status')).toBe(false);
+    expect(shellCommandWrites('ls')).toBe(false);
+    expect(shellCommandWrites('cat a.ts')).toBe(false);
+    expect(shellCommandWrites('npm test')).toBe(false);
+    expect(shellCommandWrites('npx vitest run')).toBe(false);
+    expect(shellCommandWrites('grep x > /dev/null')).toBe(false);
+    expect(shellCommandWrites('npm run typecheck 2>&1')).toBe(false);
+  });
+
+  it('counts a shell command that changes files as a write, so the write-stall warning stays silent', async () => {
+    const observe = async (command: string): Promise<{ reasons: string[]; looks: number[] }> => {
+      let now = 1_000;
+      const reasons: string[] = [];
+      const looks: number[] = [];
+      const observer = new CloudSupervisionObserver(async (input) => {
+        reasons.push(input.reason);
+        return { action: 'continue', instruction: 'Carry on.' };
+      }, 6, () => now, 100, 'key-moments', undefined, (report) => { looks.push(report.look); }, () => true);
+      const signal = new AbortController().signal;
+      await observer.afterToolRound({ round: 1, calls: [{ name: 'update_plan', arguments: '{"items":[{"text":"Build it","state":"active"}]}' }], results: 'plan set' }, signal);
+      for (let round = 2; round <= 13; round += 1) {
+        now += 40_000; // past the look cooldown, still short of ten minutes
+        await observer.afterToolRound({ round, calls: [{ name: 'run_command', arguments: JSON.stringify({ command: command.replace('{round}', String(round)) }) }], results: `ran in round ${round}` }, signal);
+      }
+      return { reasons, looks };
+    };
+    const editing = await observe('sed -i s/a/b/ src/file{round}.ts');
+    // Only the first-plan look: a shell edit keeps lastWriteRound current, so no stall warning spends a look.
+    expect(editing.reasons).toEqual(['the builder wrote its first step plan']);
+    expect(editing.looks).toEqual([1]);
+    // Distinct read-only commands each round, so no repetition warning fires before the write stall.
+    const reading = await observe('cat src/file{round}.ts');
+    expect(reading.reasons).toContain('no file write in twelve tool rounds');
   });
 
   it('reads expectsWrites each round, so a run that starts expecting writes picks the warning up mid-run', async () => {
