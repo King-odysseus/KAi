@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { boardCardSchema, crewTaskSchema, parseIpcInput, type ModelChoice, type RoleRun, type TaskQueue } from '@kai/contracts';
 import type { FeatureBuilder, FeatureProgress } from '../apps/desktop/src/main/feature-builder';
-import { explainPrompt, leadPrompt, parseLeadReply } from '../apps/desktop/src/main/feature-planner';
+import { explainPrompt, leadPrompt, leadReplyProblem, parseLeadReply } from '../apps/desktop/src/main/feature-planner';
 import { featuresFromCards, featuresFromCrewTasks } from '../apps/desktop/src/main/feature-sources';
 import { DesktopProjectRunner } from '../apps/desktop/src/main/project-runner';
 import { ProjectStateStore } from '../apps/desktop/src/main/project-state-store';
@@ -55,6 +55,17 @@ describe('the Lead settling a question', () => {
     expect(parseLeadReply(reply({ advice: 'Use the old table.' }), choices)).toEqual({ choiceId: null, text: 'Use the old table.' });
     for (const nothing of [reply({ leave: true }), reply({ choice: 'nonsense' }), 'no markers', 'LEAD_REPLY\n{{{\nEND_LEAD_REPLY']) expect(parseLeadReply(nothing, choices)).toBeNull();
     expect(leadPrompt('Which?', null, choices)).toContain('- retry: Try it again');
+  });
+
+  it('says what was wrong with an unreadable reply, and nothing about a readable one', () => {
+    const reply = (value: unknown) => `LEAD_REPLY\n${JSON.stringify(value)}\nEND_LEAD_REPLY`;
+    expect(leadReplyProblem(reply({ choice: 'retry' }), choices)).toBeNull();
+    expect(leadReplyProblem(reply({ advice: 'Use the old table.' }), choices)).toBeNull();
+    expect(leadReplyProblem(reply({ leave: true }), choices)).toBeNull();
+    expect(leadReplyProblem('no markers', choices)).toBe('it had no LEAD_REPLY/END_LEAD_REPLY block');
+    expect(leadReplyProblem('LEAD_REPLY\n{{{\nEND_LEAD_REPLY', choices)).toBe('the JSON between the markers could not be read');
+    expect(leadReplyProblem(reply({ choice: 'nonsense' }), choices)).toBe('the choice was not one of the listed ids');
+    expect(leadReplyProblem(reply({ choice: 'nonsense', advice: '' }), choices)).toBe('the choice was not one of the listed ids');
   });
 
   const failed: FeatureProgress = { at: 'finished', passed: false, reason: 'No.', commits: [], uncommitted: false };

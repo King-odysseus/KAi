@@ -27,7 +27,7 @@ import { BRIEF_MARK } from './build-helper';
 import type { ModelChoice, ProjectFeaturesInput } from '@kai/contracts';
 import { briefMarkdown, parsePlannerReply, plannerPrompt, reviseTasksPrompt, type PlannerReply, type PlannerStage } from './build-planner';
 import { checkTaskList } from './task-list-check';
-import { explainPrompt, featurePrompt, leadPrompt, parseFeatureReply, parseLeadReply } from './feature-planner';
+import { explainPrompt, featurePrompt, leadPrompt, leadReplyProblem, parseFeatureReply, parseLeadReply } from './feature-planner';
 import { replaceFile } from './replace-file';
 import type { DesktopTaskQueue } from './task-queue';
 
@@ -383,8 +383,15 @@ export class DesktopBuildWithMe {
     const roles = await this.roles(models.mode, models.cloud);
     const lead = roles.rescue ?? roles.planner;
     const conversationId = await this.ports.createConversation(projectId, `Lead: ${asked.question}`.slice(0, 64));
-    const result = await this.ports.ask({ conversationId, prompt: leadPrompt(asked.question, asked.detail, asked.choices), ...runWith(lead), autonomy: 'plan', freshSession: true, toolRoundLimit: 6, focusedContext: true }, ownerWindowId);
-    return result.status === 'completed' ? parseLeadReply(result.output, asked.choices) : null;
+    const prompt = leadPrompt(asked.question, asked.detail, asked.choices);
+    const ask = (what: string) => this.ports.ask({ conversationId, prompt: what, ...runWith(lead), autonomy: 'plan', freshSession: true, toolRoundLimit: 6, focusedContext: true }, ownerWindowId);
+    const result = await ask(prompt);
+    if (result.status !== 'completed') return null;
+    const problem = leadReplyProblem(result.output, asked.choices);
+    if (problem === null) return parseLeadReply(result.output, asked.choices);
+    // One chance to put the reply right, with what was wrong with it.
+    const retry = await ask(`${prompt}\n\nYour last reply could not be used (${problem}). Reply with only the JSON block between the two marker lines.`);
+    return retry.status === 'completed' ? parseLeadReply(retry.output, asked.choices) : null;
   }
 
   /** What a task is about to do, or what it changed, explained to someone who is learning. */

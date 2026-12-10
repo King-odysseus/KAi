@@ -82,6 +82,22 @@ export function parseLeadReply(output: string, choices: ReadonlyArray<{ id: stri
   }
 }
 
+/** Why a reply cannot be read: null when it is readable, including a deliberate {"leave": true}, or one short reason. */
+export function leadReplyProblem(output: string, choices: ReadonlyArray<{ id: string }>): string | null {
+  const marked = new RegExp(`${LEAD_START}\\s*([\\s\\S]*?)\\s*${LEAD_END}`).exec(output)?.[1];
+  if (!marked) return 'it had no LEAD_REPLY/END_LEAD_REPLY block';
+  let value: { leave?: unknown; choice?: unknown; advice?: unknown };
+  try {
+    value = JSON.parse(jsonrepair(marked.replace(/^```(?:json)?\s*|\s*```$/g, ''))) as typeof value;
+  } catch {
+    return 'the JSON between the markers could not be read';
+  }
+  if (value.leave) return null;
+  const choiceId = value.choice;
+  if (typeof choiceId === 'string') return choices.some((choice) => choice.id === choiceId) ? null : 'the choice was not one of the listed ids';
+  return typeof value.advice === 'string' && value.advice.trim() ? null : 'it said neither a listed choice nor advice';
+}
+
 /** Asks for a short lesson about one task: before it is done, or about what it changed. */
 export function explainPrompt(task: { title: string; instructions: string; check: string }, changes: ReadonlyArray<{ path: string; diff: string }>): string {
   const diff = changes.map((change) => `File: ${change.path}\n${change.diff.slice(0, 4_000)}`).join('\n\n').slice(0, 12_000);
