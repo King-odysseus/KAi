@@ -36,6 +36,47 @@ export type RuntimeSupervisionCall = (input: {
   round: RuntimeSupervisionRound;
 }, signal: AbortSignal) => Promise<RuntimeSupervisionDecision>;
 
+/**
+ * A supervision stop as its own error type. The instruction is written by the cloud model, so its wording carries no
+ * guarantee: what tells a deliberate stop apart from a provider failure is this type and the recorded decision behind
+ * it, never a match on the failure message (KAI-FIX-REPORT F4).
+ */
+export class SupervisionStoppedError extends Error {
+  constructor(readonly reason: string) {
+    super(`Cloud supervision stopped this turn: ${reason}`);
+    this.name = 'SupervisionStoppedError';
+  }
+}
+
+/**
+ * The stops the cloud supervisor decided on, recorded the moment a decision is parsed — while it is still a decision,
+ * before the runtime turns it into an ordinary failed turn — and consumed once by the Architect loop, so it ends the
+ * run instead of retrying the turn. Keyed by the conversation the builder's turns carry, like the run briefs; the cap
+ * keeps entries from piling up over a long uptime.
+ */
+const stopsByConversation = new Map<string, string>();
+const SUPERVISION_STOP_REGISTRY_LIMIT = 200;
+
+export function rememberSupervisionStop(conversationId: string, instruction: string): void {
+  stopsByConversation.set(conversationId, instruction);
+  while (stopsByConversation.size > SUPERVISION_STOP_REGISTRY_LIMIT) {
+    const oldest = stopsByConversation.keys().next();
+    if (oldest.done) break;
+    stopsByConversation.delete(oldest.value);
+  }
+}
+
+/** The recorded stop for this conversation, removed: a stop is acted on once. */
+export function takeSupervisionStop(conversationId: string): string | undefined {
+  const stop = stopsByConversation.get(conversationId);
+  if (stop !== undefined) stopsByConversation.delete(conversationId);
+  return stop;
+}
+
+export function forgetSupervisionStop(conversationId: string): void {
+  stopsByConversation.delete(conversationId);
+}
+
 /** The shared gate used by the run coordinator before it creates a reviewer call. */
 export function supervisionEligibility(input: {
   builderOnOwnHardware: boolean;
@@ -82,6 +123,8 @@ export class CloudSupervisionObserver {
     private readonly mode: CloudSupervisionMode = 'key-moments',
     private readonly canLook: () => boolean = () => true,
     private readonly onLook?: (report: SupervisionLookReport) => void,
+    /** False for a run whose task is not expected to change files, which never gets the two write-stall warnings. */
+    private readonly expectsWrites: boolean = true,
   ) {}
 
   async afterToolRound(round: RuntimeSupervisionRound, signal: AbortSignal): Promise<RuntimeSupervisionDecision> {
@@ -110,8 +153,8 @@ export class CloudSupervisionObserver {
     const rawWarning = this.repeatedToolRounds >= 3 ? 'the same tool call repeated three times'
       : this.repeatedResultRounds >= 3 ? 'the same tool result repeated three times'
       : this.repeatedCheckFailures >= 2 ? 'the same check failed twice'
-      : this.rounds - this.lastWriteRound >= 12 ? 'no file write in twelve tool rounds'
-      : now - (this.lastWriteAt || this.firstRoundAt) >= 10 * 60_000 ? 'no file write for ten minutes'
+      : this.expectsWrites && this.rounds - this.lastWriteRound >= 12 ? 'no file write in twelve tool rounds'
+      : this.expectsWrites && now - (this.lastWriteAt || this.firstRoundAt) >= 10 * 60_000 ? 'no file write for ten minutes'
       : null;
     const warning = rawWarning && rawWarning !== this.lastWarningSent ? rawWarning : null;
     if (!rawWarning) this.lastWarningSent = '';
@@ -207,6 +250,16 @@ export function parseSupervisionReply(text: string): SupervisionReply | null {
     return (reply.action === 'continue' || reply.action === 'redirect' || reply.action === 'stop')
       && typeof reply.instruction === 'string' && reply.instruction.trim().length > 0;
   });
+}
+
+/**
+ * The two warnings that only make sense for a task expected to change files (KAI-FIX-REPORT F3). A brief that only
+ * runs tests or checks has no files to edit, so for that run these warnings are noise, not signal.
+ */
+export const WRITE_WARNING_REASONS = ['no file write in twelve tool rounds', 'no file write for ten minutes'] as const;
+
+export function isWriteWarningReason(reason: string): boolean {
+  return (WRITE_WARNING_REASONS as readonly string[]).includes(reason);
 }
 
 export function supervisionTrigger(state: SupervisionActivity, now: number): string | null {

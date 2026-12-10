@@ -34,6 +34,8 @@ import {
 } from '@kai/contracts';
 
 import type { ArchitectNote } from './architect-notes';
+// One source of truth for what counts as a key or a token, so a logged reply is redacted exactly as a supervision prompt is.
+import { forgetSupervisionStop, safeSupervisionExcerpt, SupervisionStoppedError, takeSupervisionStop } from './cloud-supervision';
 import { NOTES_HEADING, stepFilePath } from './step-file';
 import { testGuardNote, weakenedTestFlags } from './test-guard';
 import { mentionsServerBlocker, scopedServerRule, scopeServerRules, type Offer } from './project-servers';
@@ -133,6 +135,31 @@ export function parseBrief(output: string): ArchitectBrief | null {
   return parsed.success ? scopeServerRules(parsed.data) : null;
 }
 
+/** How much of an unreadable Architect reply may reach the log: enough to diagnose, never a transcript. */
+export const BRIEF_LOG_REPLY_CHARS = 4_000;
+
+/** An unreadable Architect reply prepared for the log: cut to the cap, with anything that looks like a key or token removed. */
+export function logExcerpt(text: string): string {
+  return safeSupervisionExcerpt('', text, BRIEF_LOG_REPLY_CHARS) ?? text.slice(0, BRIEF_LOG_REPLY_CHARS);
+}
+
+/** Why a reply cannot be read as a brief, in the words to show the model and the person; null when it can be read. */
+export function briefParseFailure(output: string): string | null {
+  if (parseBrief(output)) return null;
+  const index = output.lastIndexOf(ARCHITECT_BRIEF_SENTINEL);
+  if (index === -1) return `the reply contained no ${ARCHITECT_BRIEF_SENTINEL} line`;
+  const after = output.slice(index + ARCHITECT_BRIEF_SENTINEL.length);
+  if (!after.includes('{')) return `the ${ARCHITECT_BRIEF_SENTINEL} line was not followed by JSON`;
+  const raw = extractJsonAfter(output, ARCHITECT_BRIEF_SENTINEL);
+  if (raw === null) return `the JSON after ${ARCHITECT_BRIEF_SENTINEL} was incomplete or invalid`;
+  const parsed = lenient(architectBriefSchema).safeParse(raw);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.slice(0, 3).map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`).join('; ');
+    return `the brief JSON did not fit the required shape (${issues})`;
+  }
+  return 'the brief could not be read';
+}
+
 export function parseVerdict(output: string): ArchitectVerdict | null {
   const raw = extractJsonAfter(output, ARCHITECT_VERDICT_SENTINEL);
   if (!raw) return null;
@@ -221,6 +248,54 @@ export function fallbackBrief(task: string): ArchitectBrief {
     avoid: [],
     doneChecks: ['The task is fully done as the request describes it, and nothing outside it was changed.'],
   };
+}
+
+/**
+ * The brief of the run each builder turn belongs to, for the parts of KAI that see the turns but never hold the plan:
+ * the cloud supervisor's prompt is assembled per run in ipc.ts, which only ever gets the run request. Keyed by the
+ * conversation the builder's turns carry; a run drops its entry when it settles, and the cap keeps Auto's entries —
+ * which settle outside this loop — from piling up over a long uptime.
+ */
+const briefsByConversation = new Map<string, ArchitectBrief>();
+const BRIEF_REGISTRY_LIMIT = 200;
+
+/** Files the brief of a running split, for ipc.ts to fill the supervision prompt from. */
+export function rememberRunBrief(conversationId: string, brief: ArchitectBrief): void {
+  briefsByConversation.set(conversationId, brief);
+  while (briefsByConversation.size > BRIEF_REGISTRY_LIMIT) {
+    const oldest = briefsByConversation.keys().next();
+    if (oldest.done) break;
+    briefsByConversation.delete(oldest.value);
+  }
+}
+
+/** The brief of the run in this conversation, when one has been planned and not yet settled; undefined for every other run. */
+export function runBriefFor(conversationId: string): ArchitectBrief | undefined {
+  return briefsByConversation.get(conversationId);
+}
+
+export function forgetRunBrief(conversationId: string): void {
+  briefsByConversation.delete(conversationId);
+}
+
+/**
+ * Whether a brief expects the run to change files. A brief with no files only runs checks or verification, so the
+ * supervision warnings about a run writing nothing are not about this run (KAI-FIX-REPORT F3).
+ */
+export function briefExpectsWrites(brief: ArchitectBrief): boolean {
+  return (brief.files?.length ?? 0) > 0;
+}
+
+/**
+ * The diagnostics log for a failed brief parse, for the runs whose own log has no hook for it — the Auto path builds
+ * its coach context without one. The app installs it once at startup (ipc.ts); a run log supplied on the context is
+ * still the primary place a failure is seen, and this only catches what would otherwise go unsaid.
+ */
+type BriefFailureLog = (message: string) => void;
+let briefFailureLog: BriefFailureLog | undefined;
+
+export function setBriefFailureLog(log: BriefFailureLog | undefined): void {
+  briefFailureLog = log;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -617,6 +692,11 @@ export interface CoachContext {
   exhausted?: Set<string>;
   /** Told each time a role moves to another model because of a limit, so a switch is never silent. */
   onSwitch?: (message: string) => void;
+  /**
+   * Told each time the Architect's reply cannot be read as a brief, with the model's name, what was wrong and the
+   * reply itself, so a failed parse is never silent and can be diagnosed after the fact.
+   */
+  onBriefFailure?: (message: string) => void;
   /** True when the Implementer is a local model: the Architect is asked for steps, and each runs as its own turn. */
   smallBuilder?: boolean;
   /** Why this run cannot commit or push, when it cannot; set once per run from the `publishingNote` port. */
@@ -638,6 +718,30 @@ export function failedOnLimit(result: { error?: string | undefined; output?: str
 }
 
 export class ArchitectUnavailableError extends Error {}
+
+/** One reply the Architect gave that could not be read as a brief: which attempt, from whom, why, and the reply itself for the log. */
+export interface BriefFailure {
+  attempt: number;
+  label: string;
+  why: string;
+  excerpt: string;
+}
+
+/**
+ * Both planning replies were unreadable. The run stops here instead of working from the raw task: a brief-less run
+ * hands supervision a task with no files, no checks and no plan, which is what ended the last one.
+ */
+export class ArchitectBriefError extends Error {
+  constructor(readonly costUsd: number, readonly failures: readonly BriefFailure[]) {
+    const latest = failures[failures.length - 1];
+    super([
+      `The Architect (${latest?.label ?? 'the chosen model'}) could not produce a readable brief after ${failures.length} attempts${latest ? `: ${latest.why.slice(0, 200)}` : ''}.`,
+      'KAI stopped the run before the Implementer started; the task itself was not used as the brief.',
+      'Choose a stronger Architect model — a top-tier planner — and start the task again.',
+      latest?.excerpt ? `Its latest reply said: ${latest.excerpt.slice(0, 160)}` : '',
+    ].filter(Boolean).join(' '));
+  }
+}
 
 /** The person stopped a run while an agent was working. Not a failure, and never reported as one. */
 export class RunStoppedError extends Error {
@@ -780,20 +884,56 @@ export class ArchitectCoach {
     const answer = await this.ask(context, (label) => planPrompt(task, label, this.workerLabel(context), context.smallBuilder, context.publishNote), { ...(context.firstTurn ?? {}), splitRole: 'architect', taskText: task });
     let brief = parseBrief(answer.output);
     let costUsd = answer.costUsd;
-    // A reply with no brief line (a refusal, or prose about its role) is asked for once more, in short, before the raw task stands in as the brief.
+    const failures: BriefFailure[] = [];
+    // A reply that cannot be read as a brief is logged with what was wrong, then the model is told exactly that and
+    // asked once more. A second failure stops the run: a brief-less task is what let a supervision stop end a run that
+    // had nothing to supervise, so the raw task no longer stands in as the brief.
     if (!brief) {
+      const first = this.briefFailure(1, answer.label, answer.output);
+      failures.push(first);
+      this.reportBriefFailure(context, first);
       const retry = await this.ask(
         context,
         (label) => `${planPrompt(task, label, this.workerLabel(context), context.smallBuilder, context.publishNote)}
 
-Your last reply had no ${ARCHITECT_BRIEF_SENTINEL} line. Planning is your whole job here: the Implementer, not you, runs commands and edits files, so put anything that needs running or editing into the brief as steps for it. Reply with only a short brief that ends with the ${ARCHITECT_BRIEF_SENTINEL} line.`,
+Your last reply could not be read as a brief: ${first.why}. Planning is your whole job here: the Implementer, not you, runs commands and edits files, so put anything that needs running or editing into the brief as steps for it. Reply with only a short brief that ends with the ${ARCHITECT_BRIEF_SENTINEL} line, and write nothing after it. The line is the marker followed by JSON of this shape, for example:
+${ARCHITECT_BRIEF_SENTINEL} {"goal": "one or two sentences", "files": ["path/to/touch"], "doneChecks": ["a checkable statement that must be true when done"]}`,
         { ...(context.firstTurn ?? {}), splitRole: 'architect', taskText: task },
       );
       costUsd += retry.costUsd;
       brief = parseBrief(retry.output);
+      if (!brief) {
+        const second = this.briefFailure(2, retry.label, retry.output);
+        failures.push(second);
+        this.reportBriefFailure(context, second);
+        throw new ArchitectBriefError(costUsd, failures);
+      }
     }
-    if (brief) this.note(context.projectId, { kind: 'plan', title: brief.goal, lines: [briefText(brief)] });
-    return { brief: brief ?? fallbackBrief(task), readable: brief !== null, label: answer.label, fallbackUsed: answer.fallbackUsed, costUsd };
+    // Filed where the parts of KAI that see the builder's turns but not the plan can find it — the cloud supervisor's
+    // prompt in ipc.ts reads it by this conversation, so a brief never leaves the reviewer staring at blank lines.
+    rememberRunBrief(context.base.conversationId, brief);
+    this.note(context.projectId, { kind: 'plan', title: brief.goal, lines: [briefText(brief)] });
+    return { brief, readable: true, label: answer.label, fallbackUsed: answer.fallbackUsed, costUsd };
+  }
+
+  /**
+   * Says one failed parse where the run keeps its log when it has a hook for it, and in the app's diagnostics log when
+   * it has none — a failure with nowhere to be written is the one this fix exists to end.
+   */
+  private reportBriefFailure(context: CoachContext, failure: BriefFailure): void {
+    const message = this.briefFailureMessage(failure);
+    if (context.onBriefFailure) context.onBriefFailure(message);
+    else briefFailureLog?.(message);
+  }
+
+  /** What went wrong with one unreadable reply, with the reply itself prepared for the log: cut to the cap, secrets removed. */
+  private briefFailure(attempt: number, label: string, output: string): BriefFailure {
+    return { attempt, label, why: briefParseFailure(output) ?? 'the brief could not be read', excerpt: logExcerpt(output) };
+  }
+
+  /** The line the log gets for one failed parse: the model's name, which attempt it was, why it failed, and the reply. */
+  private briefFailureMessage(failure: BriefFailure): string {
+    return `The Architect (${failure.label}) could not be read as a brief on reply ${failure.attempt}: ${failure.why}. Its reply (up to ${BRIEF_LOG_REPLY_CHARS} characters, secrets removed): ${failure.excerpt}`;
   }
 
   /**
@@ -883,6 +1023,9 @@ Your last reply had no ${ARCHITECT_BRIEF_SENTINEL} line. Planning is your whole 
     const answer = await this.ask(context, (label) => stepInPrompt(brief, task, why, material, label, this.workerLabel(context), context.smallBuilder, context.publishNote), { splitRole: 'architect', taskText: task });
     const next = parseBrief(answer.output);
     if (next) this.note(context.projectId, { kind: 'step-in', title: next.goal, lines: [`Why: ${why.slice(0, 400)}`, briefText(next)] });
+    // The brief the run goes on with — the new one, or the old one when the step-in reply could not be read — is what
+    // the supervisor should be shown from here on.
+    rememberRunBrief(context.base.conversationId, next ?? brief);
     return { brief: next ?? brief, readable: next !== null, label: answer.label, fallbackUsed: answer.fallbackUsed, costUsd: answer.costUsd };
   }
 }
@@ -1072,6 +1215,10 @@ export class ArchitectLoop {
   }
 
   private settle(conversationId: string, ownerWindowId: number, phase: 'finished' | 'stopped' | 'failed', message: string): void {
+    // The run is over: whatever reads the brief by conversation (ipc.ts's supervision prompt) must not find this one.
+    forgetRunBrief(conversationId);
+    // Nor a stop recorded for it: the next run in this conversation decides for itself.
+    forgetSupervisionStop(conversationId);
     const state = this.state(conversationId);
     const spent = state.architectCostUsd + state.implementerCostUsd;
     const split = this.runs.get(conversationId)?.split;
@@ -1163,6 +1310,12 @@ export class ArchitectLoop {
         }
         active.handoff = false;
         const failed = (): boolean => !stopped() && !built.cancelled && (built.status === 'failed' || Boolean(built.error));
+        // A supervision stop is the reviewer's decision, not a hiccup: running the turn again would ask it to ignore
+        // that decision. The stop is recorded as a typed decision when ipc.ts parses it — the runtime only surfaces
+        // it as an ordinary failed turn, and the instruction is model-written, so only the record tells them apart,
+        // never the message text. End the run with the supervisor's reason instead of retrying.
+        const supervisorStop = failed() ? takeSupervisionStop(conversationId) : undefined;
+        if (supervisorStop) throw new SupervisionStoppedError(supervisorStop);
         // A usage limit is the account's, not the work's: the next available model takes over instead of the run failing.
         if (failed() && failedOnLimit(built) && switches < 3) {
           context.exhausted?.add(limitKey(target));
@@ -1180,6 +1333,9 @@ export class ArchitectLoop {
           this.record(conversationId, owner, null, `The turn failed (${(built.error ?? built.output ?? '').slice(-200).trim() || 'no reason given'}). Trying that turn once more.`);
           this.addCost(conversationId, 'implementer', built.costUsd);
           built = await this.ports.runAgent(request, owner);
+          // The retry can be stopped by the supervisor too; it gets the same typed handling, not another try.
+          const stoppedBySupervisor = failed() ? takeSupervisionStop(conversationId) : undefined;
+          if (stoppedBySupervisor) throw new SupervisionStoppedError(stoppedBySupervisor);
         }
       } finally {
         stopListening();
@@ -1206,6 +1362,7 @@ export class ArchitectLoop {
       },
       exhausted: new Set<string>(),
       onSwitch: (message) => this.record(conversationId, owner, null, message),
+      onBriefFailure: (message) => this.record(conversationId, owner, 'architect', message),
       // Said the first time and not on every round; the status keeps showing that a stand-in is working.
       onFallback: (message) => {
         const state = this.state(conversationId);
@@ -1230,7 +1387,11 @@ export class ArchitectLoop {
       let workerLabel = worker ? this.coach.label(worker) : undefined;
 
       this.phase(conversationId, owner, 'planning', 'architect', 'The Architect is planning.');
-      const planned = await this.coach.plan(context, input.prompt);
+      const planned = await this.coach.plan(context, input.prompt).catch((error: unknown) => {
+        // The two planning turns cost what they cost even though no brief came from them.
+        if (error instanceof ArchitectBriefError) this.addCost(conversationId, 'architect', error.costUsd);
+        throw error;
+      });
       this.addCost(conversationId, 'architect', planned.costUsd);
       if (stopped()) return this.settle(conversationId, owner, 'stopped', 'Stopped.');
       let brief = planned.brief;
@@ -1239,9 +1400,7 @@ export class ArchitectLoop {
       const planItems = planned.brief.steps?.length ? planned.brief.steps : [planned.brief.goal];
       let planDone = 0;
       this.state(conversationId).fallbackUsed = planned.fallbackUsed || this.state(conversationId).fallbackUsed;
-      this.record(conversationId, owner, 'architect', planned.readable
-        ? `Brief ready (${planned.label}): ${brief.goal}`
-        : `${planned.label} did not return a readable brief, so the task itself is the brief.`);
+      this.record(conversationId, owner, 'architect', `Brief ready (${planned.label}): ${brief.goal}`);
       if (brief.nothingLeft) return this.settle(conversationId, owner, 'finished', nothingLeftMessage(brief, context.publishNote));
 
       // What one round builds: the Implementer first, then the Worker for the brief's routine steps when there are any.
@@ -1418,6 +1577,7 @@ export class ArchitectLoop {
           // A replacement brief in the verdict is taken as it stands; otherwise the Architect is asked for one.
           if (verdict.verdict === 'replan' && verdict.brief) {
             brief = verdict.brief;
+            rememberRunBrief(conversationId, brief);
             stepCursor = 0;
             this.record(conversationId, owner, 'architect', 'New brief issued.');
           } else {

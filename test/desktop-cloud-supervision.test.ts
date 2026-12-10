@@ -64,6 +64,40 @@ describe('cloud supervision policy', () => {
     expect(calls[1]!.round.results.length).toBeLessThanOrEqual(416);
   });
 
+  it('warns a run expected to write files when twelve rounds change nothing', async () => {
+    let now = 1_000;
+    const reasons: string[] = [];
+    const observer = new CloudSupervisionObserver(async (input) => {
+      reasons.push(input.reason);
+      return { action: 'continue', instruction: 'Carry on.' };
+    }, 6, () => now, 100, 'key-moments', undefined, undefined, true);
+    const signal = new AbortController().signal;
+    // A plan in round one, then twelve distinct read-only rounds: the only warning left to fire is the write stall.
+    await observer.afterToolRound({ round: 1, calls: [{ name: 'update_plan', arguments: '{"items":[{"text":"Build it","state":"active"}]}' }], results: 'plan set' }, signal);
+    for (let round = 2; round <= 13; round += 1) {
+      now += 40_000; // past the look cooldown, still short of ten minutes
+      await observer.afterToolRound({ round, calls: [{ name: `read_file_${round}`, arguments: `{"path":"src/file${round}.ts"}` }], results: `contents of file ${round}` }, signal);
+    }
+    expect(reasons).toContain('no file write in twelve tool rounds');
+  });
+
+  it('never warns a check-only run — no files to edit — that it wrote nothing', async () => {
+    let now = 1_000;
+    const reasons: string[] = [];
+    const observer = new CloudSupervisionObserver(async (input) => {
+      reasons.push(input.reason);
+      return { action: 'continue', instruction: 'Carry on.' };
+    }, 6, () => now, 100, 'key-moments', undefined, undefined, false);
+    const signal = new AbortController().signal;
+    await observer.afterToolRound({ round: 1, calls: [{ name: 'update_plan', arguments: '{"items":[{"text":"Run the checks","state":"active"}]}' }], results: 'plan set' }, signal);
+    for (let round = 2; round <= 15; round += 1) {
+      now += 40_000;
+      await observer.afterToolRound({ round, calls: [{ name: `read_file_${round}`, arguments: `{"path":"src/file${round}.ts"}` }], results: `contents of file ${round}` }, signal);
+    }
+    // Only the first-plan look happens: the write-stall warnings never fire for a run with nothing to write.
+    expect(reasons).toEqual(['the builder wrote its first step plan']);
+  });
+
   it('tolerantly reads valid reply objects and rejects invalid replies', () => {
     expect(parseSupervisionReply('Advice: ```json\n{"action":"redirect","instruction":"Run the focused check."}\n```'))
       .toEqual({ action: 'redirect', instruction: 'Run the focused check.' });

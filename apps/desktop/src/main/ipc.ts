@@ -23,6 +23,8 @@ import {
   type AgentConfigImportPreview,
   type AgentRunRequest,
   type AgentRunResult,
+  type ArchitectBrief,
+  type TaskScope,
   type AgentRunState,
   type AppSettings,
   openPlanItems,
@@ -99,7 +101,7 @@ import { buildProjectContext, namedPaths } from './context-builder';
 import { resolveApiConnection, withGatewayProfile } from './api-connection';
 import type { DesktopDirectProviderRuntime, DirectApiApprovalPort, DirectApiApprovalRequest } from './direct-provider-runtime';
 import { awaitsTheUser } from './direct-provider-runtime';
-import { parseSupervisionReply, supervisionEligibility, supervisionPrompt, type RuntimeSupervisionCall } from './cloud-supervision';
+import { isWriteWarningReason, parseSupervisionReply, rememberSupervisionStop, supervisionEligibility, supervisionPrompt, type RuntimeSupervisionCall } from './cloud-supervision';
 import { decideItsOwnApproval, decideRunHealthQuestion, itsOwnCliCommands, safestChoicePrompt } from './run-on-its-own-policy';
 import { lastReplyObject } from './reply-json';
 import { applyExecutionRulesToRequest, buildExecutionRulesBriefing, compactRules, injectRulesIntoProjects, plainDashes, RULES_MARKER, instructionsForTask, shouldCarryRules, withAutopilotException, withBuildException, withCrewException, withCrewReadOnlyException, withNoRemoteException } from './execution-rules';
@@ -201,7 +203,7 @@ import { featuresFromCards, featuresFromCrewTasks } from './feature-sources';
 import { overProjectLimit, projectSpend } from './project-budget';
 import type { DesktopProjectRunner } from './project-runner';
 import type { ProjectStateStore } from './project-state-store';
-import type { ArchitectLoop } from './architect-loop';
+import { briefExpectsWrites, runBriefFor, setBriefFailureLog, type ArchitectLoop } from './architect-loop';
 import type { ArchitectReadiness, RoleTarget } from '@kai/contracts';
 import { FileRefusalMemory, MirrorFailureMemory, syncBrainToMirror } from './brain-mirror';
 import { studioProjectName } from './studio-project-name';
@@ -482,7 +484,66 @@ export function projectBrainAccess(context: IpcContext): BrainAccess {
   };
 }
 
+/** What the supervisor's prompt says where the run genuinely has no value for it (see `supervisionScopeFor`). */
+export const SUPERVISION_NOT_SPECIFIED = 'not specified';
+
+/** The Architect's brief as the reviewer's "Builder plan": the goal it set and the steps the work was split into. */
+export function briefPlanText(brief: ArchitectBrief): string {
+  return [
+    `Goal: ${brief.goal}`,
+    ...(brief.steps?.length ? [`Steps:\n${brief.steps.map((step, index) => `${index + 1}. ${step}`).join('\n')}`] : []),
+  ].join('\n');
+}
+
+/**
+ * What the cloud reviewer is told about the run's scope: the acceptance checks, the allowed files and the plan.
+ *
+ * A split run's brief lives in the architect loop, not on the run request, so it is looked up by the conversation the
+ * builder's turns carry; a queued or crewed task's scope arrives on the request instead, and with no brief at all the
+ * old behaviour stands. When a value genuinely does not exist the reviewer is told "not specified" — and that a missing
+ * value alone is not a reason to stop — because a blank line is what made a reviewer declare a whole run unsupervisable
+ * and stop it (KAI-FIX-REPORT F2).
+ */
+export function supervisionScopeFor(args: {
+  brief?: ArchitectBrief;
+  taskScope?: TaskScope;
+  selectedPaths: readonly string[];
+  livePlan?: string;
+  reason: string;
+}): { acceptance: string[]; files: string[]; plan: string; reason: string } {
+  const { brief, taskScope, selectedPaths, livePlan = '', reason } = args;
+  const acceptance = brief
+    ? [...brief.doneChecks, ...(brief.checkCommand ? [`Check: ${brief.checkCommand}`] : [])]
+    : taskScope?.checkCommand
+      ? [`Check: ${taskScope.checkCommand}`]
+      : [];
+  const files = brief ? [...brief.files] : [...(taskScope?.allowedFiles ?? selectedPaths)];
+  const plan = [brief ? briefPlanText(brief) : '', livePlan.trim()].filter(Boolean).join('\n\n');
+  const missing = acceptance.length === 0 || files.length === 0 || plan.trim().length === 0;
+  return {
+    acceptance: acceptance.length ? acceptance : [SUPERVISION_NOT_SPECIFIED],
+    files: files.length ? files : [SUPERVISION_NOT_SPECIFIED],
+    plan: plan.trim() ? plan : SUPERVISION_NOT_SPECIFIED,
+    reason: missing
+      ? `${reason} (a value shown as "${SUPERVISION_NOT_SPECIFIED}" is not, alone, a reason to stop: judge the work on the task and the calls so far)`
+      : reason,
+  };
+}
+
+/**
+ * Whether a supervision look with this reason should go to the reviewer at all (KAI-FIX-REPORT F3). A brief that only
+ * runs checks or verification has no files to edit, so the "no file write" warnings are not about that run and must
+ * not trigger a look. A brief with files keeps the warnings; so does every run without a brief — the current behaviour.
+ */
+export function supervisionWriteWarningApplies(brief: ArchitectBrief | undefined, reason: string): boolean {
+  if (!isWriteWarningReason(reason)) return true;
+  return !brief || briefExpectsWrites(brief);
+}
+
 export function registerIpc(context: IpcContext): IpcRegistry {
+  // Every unreadable Architect reply reaches the diagnostics log too, for the runs whose own log has no hook for it —
+  // Auto builds its coach context without one. The run log stays the primary place a failure is seen.
+  setBriefFailureLog((message) => context.logger.warn('orchestrator_error', 'The Architect could not write a brief', message));
   const handlers = new Map<IpcChannel, IpcChannelHandler>();
   const tutorRequests = new Map<string, { controller: AbortController; ownerWindowId: number }>();
 
@@ -2996,15 +3057,29 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
         const reviewer = choice.target;
         const consult: RuntimeSupervisionCall = async ({ reason, round }, signal) => {
           if (signal.aborted || (request.maxCostUsd !== undefined && builderMeasuredCostUsd + supervisionCostUsd >= request.maxCostUsd)) return null;
+          const brief = runBriefFor(request.conversationId);
+          // A run whose brief only runs checks has no files to edit, so the "no file write" warnings are not about
+          // it and never reach the reviewer (KAI-FIX-REPORT F3). No brief keeps the current behaviour.
+          if (!supervisionWriteWarningApplies(brief, reason)) return null;
+          // The scope the reviewer is shown: the Architect's brief when the run has one, the task's own scope when it
+          // does not, and "not specified" — with the note that a missing value is not a reason to stop — when it has
+          // neither. Blank lines are what made a reviewer stop a run for having nothing to supervise (KAI-FIX-REPORT F2).
+          const scope = supervisionScopeFor({
+            brief,
+            taskScope: request.taskScope,
+            selectedPaths,
+            livePlan: round.calls.find((call) => call.name === 'update_plan')?.arguments ?? '',
+            reason,
+          });
           const snapshot = supervisionPrompt({
             task: `${request.taskText ?? request.prompt}${choice.personContext ? `\n\nPerson guidance and decisions:\n${choice.personContext}` : ''}`,
-            acceptance: [request.taskScope?.checkCommand ? `Check: ${request.taskScope.checkCommand}` : ''].filter(Boolean),
-            files: request.taskScope?.allowedFiles ?? selectedPaths,
+            acceptance: scope.acceptance,
+            files: scope.files,
             declined: choice.declined,
-            plan: round.calls.find((call) => call.name === 'update_plan')?.arguments ?? '',
+            plan: scope.plan,
             calls: round.calls.map((call) => ({ call: `${call.name} ${call.arguments}`, result: round.results })),
             changed: round.calls.filter((call) => /(?:write|edit|patch|create|replace|delete|rename)/i.test(call.name)).map((call) => call.arguments.slice(0, 120)),
-            reason,
+            reason: scope.reason,
           });
           const reviewRequest: AgentRunRequest & { supervisorOnly?: boolean } = {
             conversationId: `supervision_${crypto.randomUUID()}`,
@@ -3028,6 +3103,11 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
             supervisionCostUsd += lookCostUsd;
             supervisionCostEvents.push(...costs.map((event) => ({ ...event, taskId: conversation.id })));
             const parsed = reviewed.status === 'completed' ? parseSupervisionReply(reviewed.output) : null;
+            // A stop is recorded as a typed decision while it is still one: the runtime only surfaces it as an
+            // ordinary failed turn, and the Architect loop must end the run with the supervisor's reason instead of
+            // retrying the turn (KAI-FIX-REPORT F4). The instruction is model-written, so the record — not the
+            // failure message — is what tells the stop apart.
+            if (parsed?.action === 'stop') rememberSupervisionStop(request.conversationId, parsed.instruction);
             return parsed ? { ...parsed, costUsd: lookCostUsd } : null;
           } catch {
             return null;

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ARCHITECT_BRIEF_SENTINEL,
   ARCHITECT_REPORT_SENTINEL,
@@ -41,12 +41,20 @@ import {
   namedStuckCause,
   REVISIONS_BEFORE_STEP_IN,
   ROUNDS_BEFORE_ASKING,
+  BRIEF_LOG_REPLY_CHARS,
+  logExcerpt,
+  briefParseFailure,
+  rememberRunBrief,
+  runBriefFor,
+  forgetRunBrief,
+  setBriefFailureLog,
   isSmallBuilder,
   planPrompt,
   stepPrompt,
   type ArchitectLoopPorts,
   type ComposerRecord,
 } from '../apps/desktop/src/main/architect-loop';
+import { rememberSupervisionStop, takeSupervisionStop } from '../apps/desktop/src/main/cloud-supervision';
 import { DesktopAutoSession, withImplementer, type AutoSessionPorts, type AutoWindowPort } from '../apps/desktop/src/main/auto-session';
 import { resolveApiConnection } from '../apps/desktop/src/main/api-connection';
 import { RepeatWatch, onRepeatDetected, withRepeatNotice } from '../apps/desktop/src/main/repeat-watch';
@@ -73,6 +81,8 @@ interface Script {
   /** Targets that cannot run, by key. */
   down?: RoleTarget[];
   planOutput?: string;
+  /** What the Architect replies to the Nth plan ask (1-based, counting the retry after an unreadable reply). The last entry repeats. */
+  planOutputs?: string[];
   /** What running the brief's check command gives, per call (last repeats). Without it the port is absent. */
   checks?: Array<{ passed: boolean; exitCode?: number | null; output?: string }>;
   /** What each role's runs cost, in USD. */
@@ -84,6 +94,8 @@ interface Script {
   fingerprintChanges?: boolean;
   /** The first build turn fails once. */
   failFirstBuild?: boolean;
+  /** The first build turn fails the way a supervision stop does: the stop is recorded, as ipc.ts records it. */
+  supervisionStopFirstBuild?: string;
   /** The first build turn does not end until it is cancelled. */
   hangFirstBuild?: boolean;
   /** The project's own test command, offered when the brief names none. */
@@ -99,6 +111,7 @@ function scripted(script: Script = {}) {
   const announced: ArchitectStatus[] = [];
   let reviews = 0;
   let builds = 0;
+  let plans = 0;
   let release: (() => void) | null = null;
   const checkCalls: string[] = [];
   const restored: Array<{ conversationId: string; composer: ComposerRecord }> = [];
@@ -118,11 +131,17 @@ function scripted(script: Script = {}) {
           return { conversation: {} as never, status: 'completed', output: pick(script.verdicts, reviews, verdict('approve')), costUsd: script.architectCost ?? 0 };
         }
         if (request.prompt.includes('the Implementer is stuck')) return { conversation: {} as never, status: 'completed', output: brief('A better plan'), costUsd: script.architectCost ?? 0 };
-        return { conversation: {} as never, status: 'completed', output: script.planOutput ?? brief(), costUsd: script.architectCost ?? 0 };
+        plans += 1;
+        return { conversation: {} as never, status: 'completed', output: pick(script.planOutputs, plans, script.planOutput ?? brief()), costUsd: script.architectCost ?? 0 };
       }
       builds += 1;
       buildPrompts.push(request.prompt);
       if (script.failFirstBuild && builds === 1) return { conversation: {} as never, status: 'failed', error: 'connection dropped', output: '', costUsd: 0 };
+      if (script.supervisionStopFirstBuild && builds === 1) {
+        // What the runtime does when the cloud supervisor says stop, and what ipc.ts records when it parses that decision.
+        rememberSupervisionStop(request.conversationId, script.supervisionStopFirstBuild);
+        return { conversation: {} as never, status: 'failed', error: `Cloud supervision stopped this turn: ${script.supervisionStopFirstBuild}`, output: '', costUsd: 0 };
+      }
       if (script.hangFirstBuild && builds === 1) {
         await new Promise<void>((resolve) => { release = resolve; });
         return { conversation: {} as never, status: 'completed', cancelled: true, output: 'half done', costUsd: 0 };
@@ -924,6 +943,40 @@ describe('the last round of improvements', () => {
   });
 });
 
+describe('a supervision stop ends the run instead of being retried (KAI-FIX-REPORT F4)', () => {
+  it('ends the run with the supervisor\'s reason, after a single turn, without retrying', async () => {
+    const s = scripted({ supervisionStopFirstBuild: 'the change the task asks for is already in the repository' });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('failed');
+    // One attempt: the reviewer decided, so the turn is not run again — and the log never promises a retry.
+    expect(s.builds()).toBe(1);
+    expect(final.message).toContain('the change the task asks for is already in the repository');
+    expect(final.log.some((entry) => /Trying that turn once more/.test(entry.text))).toBe(false);
+  });
+
+  it('keeps retrying a real provider failure, exactly as before', async () => {
+    const s = scripted({ failFirstBuild: true });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(s.builds()).toBe(2);
+    expect(final.log.some((entry) => /Trying that turn once more/.test(entry.text))).toBe(true);
+  });
+
+  it('leaves no stop behind once the run settles', async () => {
+    rememberSupervisionStop('conv-1', 'a stop from an earlier run in this conversation');
+    const s = scripted();
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(takeSupervisionStop('conv-1')).toBeUndefined();
+  });
+});
+
 describe('a turn that keeps repeating itself', () => {
   it('is ended and handed to the Architect with a smaller first step, not left to run', async () => {
     const s = scripted({ hangFirstBuild: true, built: ['x', 'Built it.'] });
@@ -1288,5 +1341,127 @@ describe('a run that has wandered off its plan', () => {
     await finish(loop);
     const stepIn = s.architectPrompts.find((prompt) => prompt.includes('the Implementer is stuck'));
     expect(stepIn).toContain('Nothing in the plan is done yet');
+  });
+});
+
+describe('when the Architect cannot write a brief', () => {
+  it('runs normally when the first reply is a readable brief', async () => {
+    const s = scripted({ planOutputs: [brief()] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(final.log.some((entry) => entry.text.includes('could not be read as a brief'))).toBe(false);
+    expect(s.buildPrompts[0]).toContain(BRIEF.goal);
+  });
+
+  it('logs the failed reply and tells the model what was wrong, then carries on when the retry is readable', async () => {
+    const s = scripted({ planOutputs: ['I am not able to plan this task.', brief()] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    // The retry names what was wrong and shows the exact shape expected.
+    const retry = s.architectPrompts[1]!;
+    expect(retry).toContain('could not be read as a brief');
+    expect(retry).toContain(ARCHITECT_BRIEF_SENTINEL);
+    expect(retry).toContain('"goal"');
+    expect(retry).toContain('"files"');
+    expect(retry).toContain('"doneChecks"');
+    // The failed parse is in the log with the model's name and the raw reply, on the first try too.
+    const logged = final.log.find((entry) => entry.text.includes('I am not able to plan this task.'));
+    expect(logged?.text).toContain('Claude · opus');
+    expect(logged?.text).toContain('reply 1');
+    // The run works from the brief the retry gave.
+    expect(s.buildPrompts[0]).toContain(BRIEF.goal);
+  });
+
+  it('stops the run without starting the Implementer when both replies fail', async () => {
+    const s = scripted({ planOutputs: ['First bad reply.', 'Second bad reply.'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('failed');
+    expect(final.message).toMatch(/could not produce a readable brief/);
+    expect(final.message).toMatch(/stronger Architect model/);
+    // The Implementer never starts: no build prompt was ever sent.
+    expect(s.buildPrompts).toHaveLength(0);
+    for (const request of s.requests) expect(request.freshSession).toBe(true);
+    // Both failed parses are logged with their replies; there is no third ask.
+    expect(s.architectPrompts).toHaveLength(2);
+    expect(final.log.some((entry) => entry.text.includes('First bad reply.'))).toBe(true);
+    expect(final.log.some((entry) => entry.text.includes('Second bad reply.'))).toBe(true);
+  });
+
+  it('stops an Auto run the same way when both planning replies fail', async () => {
+    const h = autoHarness({ planOutputs: ['Nope.', 'Still nope.'] });
+    await h.session.start(autoInput({ architect: split() }), 1);
+    const final = await autoSettled(h.session);
+    expect(final.phase).toBe('failed');
+    expect(final.message).toMatch(/could not produce a readable brief/);
+    expect(final.message).toMatch(/stronger Architect model/);
+    expect(h.s.buildPrompts).toHaveLength(0);
+  });
+
+  it('prepares failed replies for the log: capped, with keys and tokens removed', () => {
+    expect(logExcerpt('x'.repeat(5_000))).toHaveLength(BRIEF_LOG_REPLY_CHARS);
+    expect(logExcerpt('token sk-aaaaaaaaaaaaaaaaaaaaaaaa here')).toContain('[redacted]');
+    expect(logExcerpt('token sk-aaaaaaaaaaaaaaaaaaaaaaaa here')).not.toContain('sk-aaaaaaaaaaaaaaaaaaaaaaaa');
+  });
+
+  it('names why a reply could not be read as a brief', () => {
+    expect(briefParseFailure(brief())).toBeNull();
+    expect(briefParseFailure('Just prose about my role.')).toBe(`the reply contained no ${ARCHITECT_BRIEF_SENTINEL} line`);
+    expect(briefParseFailure(`prose\n${ARCHITECT_BRIEF_SENTINEL}`)).toBe(`the ${ARCHITECT_BRIEF_SENTINEL} line was not followed by JSON`);
+    expect(briefParseFailure(`prose\n${ARCHITECT_BRIEF_SENTINEL} {"goal": "g", "files": [], "doneChecks": []}`)).toMatch(/did not fit the required shape/);
+  });
+});
+
+describe('the brief the rest of the app reads', () => {
+  afterEach(() => setBriefFailureLog(undefined));
+
+  it('files the planned brief under the conversation and drops it when the run settles', async () => {
+    const s = scripted();
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    // The run is over, so whatever reads the brief by conversation must not find this one any more.
+    expect(runBriefFor('conv-1')).toBeUndefined();
+  });
+
+  it('files the brief as soon as it is planned, before any builder turn runs', async () => {
+    const s = scripted();
+    const coach = new ArchitectCoach(s.ports);
+    const context = {
+      split: split(),
+      projectId: 'p1',
+      base: { conversationId: 'conv-registry', route: 'direct' as const, autonomy: 'full' as const, placeholderAgent: 'claude' as const },
+      ownerWindowId: 1,
+    };
+    const planned = await coach.plan(context, 'Add a parser for the config file.');
+    expect(runBriefFor('conv-registry')).toEqual(planned.brief);
+    forgetRunBrief('conv-registry');
+    expect(runBriefFor('conv-registry')).toBeUndefined();
+  });
+
+  it('says a failed parse in the app log when the run has no log hook of its own', async () => {
+    const said: string[] = [];
+    setBriefFailureLog((message) => said.push(message));
+    const s = scripted({ planOutputs: ['First bad reply.', 'Second bad reply.'] });
+    const coach = new ArchitectCoach(s.ports);
+    const context = {
+      split: split(),
+      projectId: 'p1',
+      base: { conversationId: 'conv-logged', route: 'direct' as const, autonomy: 'full' as const, placeholderAgent: 'claude' as const },
+      ownerWindowId: 1,
+    };
+    await expect(coach.plan(context, 'Add a parser for the config file.')).rejects.toThrow(/could not produce a readable brief/);
+    // Both attempts are said, with the model's name and the raw replies.
+    expect(said).toHaveLength(2);
+    expect(said[0]).toContain('Claude · opus');
+    expect(said[0]).toContain('First bad reply.');
+    expect(said[1]).toContain('Second bad reply.');
+    forgetRunBrief('conv-logged');
   });
 });
