@@ -436,6 +436,42 @@ it.each(['write_file', 'task'])('refuses hallucinated Lead %s calls and wraps up
 
   expect(bodies).toHaveLength(2);
   expect(bodies[1]!.tools).toBeUndefined();
-  expect(bodies[1]!.messages.some((message) => message.content?.includes('Lead is read-only'))).toBe(true);
+  expect(bodies[1]!.messages.some((message) => message.content?.includes('Lead is read-only. This tool is not available'))).toBe(true);
+  expect(fs.readFileSync(path.join(projectRoot, 'notes.txt'), 'utf8')).toBe('original');
+});
+
+it('tells a refused Lead that only that tool was refused and its reading tools still work', async () => {
+  const bodies: Array<{ tools?: unknown[]; messages: Array<{ content?: string }> }> = [];
+  const server = http.createServer((incoming, response) => {
+    let raw = '';
+    incoming.setEncoding('utf8');
+    incoming.on('data', (part) => { raw += part; });
+    incoming.on('end', () => {
+      if (incoming.url === '/v1/models') {
+        response.setHeader('Content-Type', 'application/json');
+        response.end(JSON.stringify({ data: [{ id: 'local-test' }] }));
+        return;
+      }
+      bodies.push(JSON.parse(raw));
+      response.setHeader('Content-Type', 'text/event-stream');
+      const delta = bodies.length === 1
+        ? { tool_calls: [{ index: 0, id: 'blocked-0', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'notes.txt', content: 'overwritten' }) } }] }
+        : { content: 'I will run the check now.' };
+      response.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: bodies.length === 1 ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  const baseUrl = await listen(server);
+  const projectRoot = emptyProject();
+  fs.writeFileSync(path.join(projectRoot, 'notes.txt'), 'original');
+  const runtime = new DesktopDirectProviderRuntime({ load: async () => lmStudioSettings(baseUrl, 'local-test') }, noVault());
+  const leadRequest = scopeConversationRequest({ origin: { kind: 'lead', projectId: 'project-a' } }, request());
+
+  await runtime.run(leadRequest, projectRoot);
+
+  expect(bodies).toHaveLength(2);
+  const refusal = bodies[1]!.messages.find((message) => message.content?.includes('Lead is read-only'))?.content ?? '';
+  expect(refusal).not.toContain('Stop trying');
+  expect(refusal).toContain('reading tools');
+  expect(refusal).toContain('still work');
   expect(fs.readFileSync(path.join(projectRoot, 'notes.txt'), 'utf8')).toBe('original');
 });

@@ -4395,7 +4395,7 @@ async function executeToolCalls(
     }
 
     if (isLeadRun(request) && !leadToolAllowed(name)) {
-      const error = 'Lead is read-only. Stop trying to execute this task. Explain the limitation once and prepare a Builder handoff scoped to the user’s selected option; do not broaden it or retry.';
+      const error = 'Lead is read-only. This tool is not available to the Lead because the Lead only reads; its reading tools (read, search, list files and the like) still work. Do not retry this tool. Finish the explanation and, when the person chose an option, write the Builder task for it, scoped to that option, without broadening it.';
       toolRuntime.guard.requestWrapUp();
       emit(toolCallEvent(request, name, 'failed', argumentsValue, { error, blocked: true }, callId));
       results.push(formatOutput(callId, { error }));
