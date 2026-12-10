@@ -1,3 +1,4 @@
+import { buildCommandRisk, type CommandRisk } from './build-safety';
 import { lastReplyObject } from './reply-json';
 
 export type CloudSupervisionMode = 'off' | 'key-moments' | 'close';
@@ -244,12 +245,33 @@ async function callWithSupervisionTimeout(
 }
 
 export function parseSupervisionReply(text: string): SupervisionReply | null {
-  return lastReplyObject(text, (value): value is SupervisionReply => {
+  const reply = lastReplyObject(text, (value): value is SupervisionReply => {
     if (!value || typeof value !== 'object') return false;
-    const reply = value as Record<string, unknown>;
-    return (reply.action === 'continue' || reply.action === 'redirect' || reply.action === 'stop')
-      && typeof reply.instruction === 'string' && reply.instruction.trim().length > 0;
+    const parsed = value as Record<string, unknown>;
+    return (parsed.action === 'continue' || parsed.action === 'redirect' || parsed.action === 'stop')
+      && typeof parsed.instruction === 'string' && parsed.instruction.trim().length > 0;
   });
+  // Only a next step can name a command the builder would run; a stop's wording ends the run as it is (KAI-FIX-REPORT).
+  return reply && reply.action !== 'stop' ? { action: reply.action, instruction: screenSupervisorInstruction(reply.instruction) } : reply;
+}
+
+/**
+ * Commands the reviewer tells the builder to run that KAI's own safety layer refuses are flagged before the builder
+ * reaches them: buildCommandRisk is the single source of truth for what KAI refuses, so the warning names the command,
+ * says why it is refused, and asks for another way to the same goal.
+ */
+export function screenSupervisorInstruction(instruction: string): string {
+  const refused = [...new Map(
+    [...instruction.matchAll(/`([^`\n]+)`/g)]
+      .map((match) => match[1]!.trim())
+      .filter((command) => command.length > 0)
+      .map((command) => [command, buildCommandRisk(command)] as const),
+  )]
+    .filter(([, risk]) => risk !== null)
+    .map(([command, risk]) => ({ command, reason: (risk as NonNullable<CommandRisk>).reason }));
+  if (refused.length === 0) return instruction;
+  const listed = refused.map(({ command, reason }) => `\`${command}\` (${reason})`).join(', ');
+  return `${instruction} Note: KAI will refuse ${listed}, so the builder must reach the same goal another way.`;
 }
 
 /**
@@ -288,7 +310,7 @@ export function supervisionPrompt(input: {
 }): string {
   const safe = (value: string, limit: number): string => value.replace(SECRET, '[redacted]').slice(0, limit);
   const lines = [
-    'You supervise a builder running on the user’s own hardware. You have no tools and must not edit files. Return exactly one JSON object: {"action":"continue"|"redirect"|"stop","instruction":"one short concrete next step or reason"}. A redirect cannot widen the approved file list, permissions, or away policy, and cannot approve anything.',
+    'You supervise a builder running on the user’s own hardware. You have no tools and must not edit files. Return exactly one JSON object: {"action":"continue"|"redirect"|"stop","instruction":"one short concrete next step or reason"}. A redirect cannot widen the approved file list, permissions, or away policy, and cannot approve anything. KAI refuses commands that discard or rewrite work or history (for example git restore, git checkout of a file, git reset, git clean, git rm, git push, and git subcommands it does not know), so never instruct the builder to run them; suggest a safe alternative or say what is blocked.',
     `Task: ${safe(input.task, 900)}`,
     `Acceptance checks: ${safe(input.acceptance.join('; '), 700)}`,
     `Allowed files: ${safe(input.files.join(', '), 500)}`,

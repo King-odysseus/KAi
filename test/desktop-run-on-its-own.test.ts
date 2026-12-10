@@ -17,6 +17,15 @@ describe('Run on its own shared decisions', () => {
     expect(decideItsOwnApproval({ ...approval(''), tool: 'write_file' }).decision).toBe('ask');
   });
 
+  it('never doubles the full stop in a refusal reason', () => {
+    // The risk reason already ends with a full stop, so the refusal text must not add a second one.
+    for (const command of ['git push', 'git restore lint/plugin.js', 'git reset --hard', 'rm -rf src', 'gh pr create']) {
+      const decision = decideItsOwnApproval({ requestId: 'a', tool: 'run_command', title: 'Run a command', detail: `Run this.\n\n{"command":${JSON.stringify(command)}}`, risk: 'high' as const });
+      expect(decision.decision).toBe('refuse');
+      expect(decision.reason).not.toContain('..');
+    }
+  });
+
   it('gives Claude the bounded build list, leaves Codex sandboxed, and keeps Plan read-only', () => {
     expect(itsOwnCliCommands({ agent: 'claude', execution: 'cli', autonomy: 'autoEdit' })).toBe('build');
     expect(itsOwnCliCommands({ agent: 'claude', execution: 'cli', autonomy: 'plan' })).toBe('check');

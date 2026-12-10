@@ -18,7 +18,7 @@ export function decideItsOwnApproval(approval: DirectApiApprovalRequest): ItsOwn
     const command = String(args.command ?? args.input ?? '');
     const risk = buildCommandRisk(command);
     return risk
-      ? { decision: 'refuse', reason: `Refused: ${risk.reason}.`, command }
+      ? { decision: 'refuse', reason: `Refused: ${risk.reason.endsWith('.') ? risk.reason : `${risk.reason}.`}`, command }
       : { decision: 'allow', reason: 'Ordinary development command.', command };
   }
   if (/publish|deploy|destroy/i.test(approval.title)) return { decision: 'refuse', reason: 'Refused: publishing, deploying and destructive changes are not allowed.' };

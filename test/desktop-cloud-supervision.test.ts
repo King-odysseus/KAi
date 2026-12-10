@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CloudSupervisionObserver, parseSupervisionReply, safeSupervisionExcerpt, supervisionEligibility, supervisionPrompt, supervisionTrigger, type SupervisionActivity } from '../apps/desktop/src/main/cloud-supervision';
+import { CloudSupervisionObserver, parseSupervisionReply, safeSupervisionExcerpt, screenSupervisorInstruction, supervisionEligibility, supervisionPrompt, supervisionTrigger, type SupervisionActivity } from '../apps/desktop/src/main/cloud-supervision';
 
 const state = (patch: Partial<SupervisionActivity> = {}): SupervisionActivity => ({
   rounds: 0, sinceLookMs: 0, changedFiles: [], previousFiles: [], planWritten: false, firstPlanLookDone: false,
@@ -102,6 +102,36 @@ describe('cloud supervision policy', () => {
     expect(parseSupervisionReply('Advice: ```json\n{"action":"redirect","instruction":"Run the focused check."}\n```'))
       .toEqual({ action: 'redirect', instruction: 'Run the focused check.' });
     expect(parseSupervisionReply('{"action":"approve","instruction":"ok"}')).toBeNull();
+  });
+
+  it('tells the reviewer which commands KAI refuses, so it never sends the builder to them', () => {
+    const prompt = supervisionPrompt({ task: 't', acceptance: [], files: [], declined: [], plan: '', calls: [], changed: [], reason: 'test' });
+    expect(prompt).toContain('KAI refuses commands that discard or rewrite work or history');
+    expect(prompt).toContain('never instruct the builder to run them');
+    expect(prompt).toContain('suggest a safe alternative or say what is blocked');
+    expect(prompt.length).toBeLessThanOrEqual(6_000);
+  });
+
+  it('flags an instruction naming a refused command, and leaves an allowed one alone', () => {
+    const refused = parseSupervisionReply('{"action":"redirect","instruction":"Run `git restore lint/plugin.js` and check again."}');
+    expect(refused?.action).toBe('redirect');
+    expect(refused!.instruction).toContain('Run `git restore lint/plugin.js` and check again.');
+    expect(refused!.instruction).toContain('KAI will refuse `git restore lint/plugin.js`');
+    expect(refused!.instruction).toContain('git restore can change repository history, branches, or remote settings');
+    expect(refused!.instruction).toContain('so the builder must reach the same goal another way.');
+    expect(screenSupervisorInstruction('Try `git clean -fd` now.')).toContain('KAI will refuse `git clean -fd`');
+
+    const allowed = 'Check the tree with `git status --porcelain`, then run `npm test`.';
+    expect(parseSupervisionReply(JSON.stringify({ action: 'redirect', instruction: allowed })))
+      .toEqual({ action: 'redirect', instruction: allowed });
+    expect(screenSupervisorInstruction(allowed)).toBe(allowed);
+  });
+
+  it('never alters a stop reply, even when it names a refused command', () => {
+    const stop = 'Stop: the task asks to `git reset --hard`, which KAI refuses.';
+    expect(parseSupervisionReply(JSON.stringify({ action: 'stop', instruction: stop })))
+      .toEqual({ action: 'stop', instruction: stop });
+    expect(screenSupervisorInstruction(stop)).toContain('KAI will refuse `git reset --hard`');
   });
 
   it('skips credential files, redacts key-like text, and caps the snapshot', () => {
