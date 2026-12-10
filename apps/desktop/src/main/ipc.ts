@@ -1,6 +1,7 @@
 import { isWorkspaceConversation, scopeConversationRequest } from './conversation-scope';
 import { modelStream, type ModelStreamSink } from './model-stream';
 import { prepareLeadEdit, decideLeadEdit, type LeadEditStore } from './lead-edits';
+import { leadTaskScope } from './lead-task-scope';
 import * as crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs/promises';
@@ -500,24 +501,37 @@ export function briefPlanText(brief: ArchitectBrief): string {
  *
  * A split run's brief lives in the architect loop, not on the run request, so it is looked up by the conversation the
  * builder's turns carry; a queued or crewed task's scope arrives on the request instead, and with no brief at all the
- * old behaviour stands. When a value genuinely does not exist the reviewer is told "not specified" — and that a missing
- * value alone is not a reason to stop — because a blank line is what made a reviewer declare a whole run unsupervisable
- * and stop it (KAI-FIX-REPORT F2).
+ * old behaviour stands. When a Lead handoff carried the task, its own "### Files" and "### Done checks" sections are
+ * the last source, read only when there is neither a brief nor a task scope. When a value genuinely does not exist the
+ * reviewer is told "not specified" — and that a missing value alone is not a reason to stop — because a blank line is
+ * what made a reviewer declare a whole run unsupervisable and stop it (KAI-FIX-REPORT F2).
  */
 export function supervisionScopeFor(args: {
   brief?: ArchitectBrief;
   taskScope?: TaskScope;
   selectedPaths: readonly string[];
+  leadTask?: string;
   livePlan?: string;
   reason: string;
 }): { acceptance: string[]; files: string[]; plan: string; reason: string } {
-  const { brief, taskScope, selectedPaths, livePlan = '', reason } = args;
+  const { brief, taskScope, selectedPaths, leadTask, livePlan = '', reason } = args;
+  // The Lead's builder task is only read when there is no brief and no task scope: the brief, then the task scope,
+  // still win whenever they exist.
+  const leadScope = !brief && !taskScope && leadTask !== undefined ? leadTaskScope(leadTask) : null;
   const acceptance = brief
     ? [...brief.doneChecks, ...(brief.checkCommand ? [`Check: ${brief.checkCommand}`] : [])]
     : taskScope?.checkCommand
       ? [`Check: ${taskScope.checkCommand}`]
-      : [];
-  const files = brief ? [...brief.files] : [...(taskScope?.allowedFiles ?? selectedPaths)];
+      : leadScope
+        ? [...leadScope.checks, ...(leadScope.checkCommand ? [`Check: ${leadScope.checkCommand}`] : [])]
+        : [];
+  const files = brief
+    ? [...brief.files]
+    : taskScope
+      ? [...(taskScope.allowedFiles ?? selectedPaths)]
+      : leadScope
+        ? leadScope.files.length ? [...leadScope.files] : [...selectedPaths]
+        : [...selectedPaths];
   const plan = [brief ? briefPlanText(brief) : '', livePlan.trim()].filter(Boolean).join('\n\n');
   const missing = acceptance.length === 0 || files.length === 0 || plan.trim().length === 0;
   return {
@@ -3062,12 +3076,14 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
           // it and never reach the reviewer (KAI-FIX-REPORT F3). No brief keeps the current behaviour.
           if (!supervisionWriteWarningApplies(brief, reason)) return null;
           // The scope the reviewer is shown: the Architect's brief when the run has one, the task's own scope when it
-          // does not, and "not specified" — with the note that a missing value is not a reason to stop — when it has
-          // neither. Blank lines are what made a reviewer stop a run for having nothing to supervise (KAI-FIX-REPORT F2).
+          // does not, the Lead handoff's builder task when there is neither, and "not specified" — with the note that
+          // a missing value is not a reason to stop — when it has none of them. Blank lines are what made a reviewer
+          // stop a run for having nothing to supervise (KAI-FIX-REPORT F2).
           const scope = supervisionScopeFor({
             brief,
             taskScope: request.taskScope,
             selectedPaths,
+            leadTask: conversation.leadHandoffs?.at(-1)?.task,
             livePlan: round.calls.find((call) => call.name === 'update_plan')?.arguments ?? '',
             reason,
           });

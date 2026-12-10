@@ -18,9 +18,19 @@ const BRIEF: ArchitectBrief = {
   steps: ['Write the parser', 'Cover it with tests'],
 };
 
-function scopeFor(args: { brief?: ArchitectBrief; taskScope?: { allowedFiles: string[]; checkCommand: string | null }; selectedPaths?: string[]; livePlan?: string }): ReturnType<typeof supervisionScopeFor> {
+function scopeFor(args: { brief?: ArchitectBrief; taskScope?: { allowedFiles: string[]; checkCommand: string | null }; selectedPaths?: string[]; leadTask?: string; livePlan?: string }): ReturnType<typeof supervisionScopeFor> {
   return supervisionScopeFor({ selectedPaths: [], reason: 'three tool rounds without a plan', ...args });
 }
+
+/** A Lead handoff's builder task, as the Lead BUILDER TASK template writes it. */
+const LEAD_TASK = [
+  '### Files',
+  '- src/a.ts',
+  '### Done checks',
+  '- a works',
+  '### Check command',
+  'npm test',
+].join('\n');
 
 describe('the scope the supervisor is shown', () => {
   it('fills acceptance, files and plan from the Architect brief when the run has one', () => {
@@ -56,6 +66,20 @@ describe('the scope the supervisor is shown', () => {
 
     const paths = scopeFor({ selectedPaths: ['src/selected.ts'] });
     expect(paths.files).toEqual(['src/selected.ts']);
+  });
+
+  it('reads files and acceptance from the Lead task when there is no brief and no task scope', () => {
+    const scope = scopeFor({ leadTask: LEAD_TASK });
+    expect(scope.files).toEqual(['src/a.ts']);
+    expect(scope.acceptance).toContain('a works');
+    expect(scope.acceptance).toContain('Check: npm test');
+  });
+
+  it('lets the brief win over the Lead task the run also carries', () => {
+    const scope = scopeFor({ brief: BRIEF, leadTask: LEAD_TASK });
+    expect(scope.files).toEqual(BRIEF.files);
+    expect(scope.acceptance).not.toContain('a works');
+    expect(scope.acceptance).toEqual(['parser.test.ts passes', 'the config file loads', 'Check: npm test']);
   });
 
   it('says "not specified", and why that is not a stop, when the run has nothing at all', () => {
