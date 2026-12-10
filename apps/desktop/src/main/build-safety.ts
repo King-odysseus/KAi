@@ -165,6 +165,52 @@ export function pushBlockEnv(base: NodeJS.ProcessEnv = process.env): Record<stri
   return env;
 }
 
+/**
+ * The one git commit and the one plain git push a run on its own may do in a project it may publish to, beyond the
+ * commands `buildCommandRisk` already lets through. One command at a time, bare `git`, no `-c` config (an alias can run
+ * anything), and a push that cannot rewrite or delete remote history: no force, no delete, no mirror, no `+`/`:`
+ * refspecs. Everything else about git stays refused. Segments that carry no risk at all (`git add`, `npm test`) do not
+ * block the chain, so `git add -A && git commit -m ...` counts as a commit.
+ */
+export function itsOwnGitPermission(command: string): 'commit' | 'push' | null {
+  let needed: 'commit' | 'push' | null = null;
+  for (const segment of splitCommands(command)) {
+    if (!segment.trim()) continue;
+    if (!buildCommandRisk(segment)) continue;
+    const permission = gitSegmentPermission(segment);
+    if (permission === null) return null;
+    needed = permission === 'push' || needed === 'push' ? 'push' : permission;
+  }
+  return needed;
+}
+
+function gitSegmentPermission(segment: string): 'commit' | 'push' | null {
+  const tokens = tokenize(segment);
+  let at = 0;
+  while (at < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[at]!)) at += 1;
+  if (at >= tokens.length || programName(tokens[at]!) !== 'git') return null;
+  const args = tokens.slice(at + 1);
+  // Only pointing Git at another folder is allowed before the verb. A `-c` setting can define an alias, and an alias
+  // is anything, so no config setting is admitted here.
+  let index = 0;
+  while (index < args.length) {
+    const arg = args[index]!;
+    if (arg === '-C' || arg === '--git-dir' || arg === '--work-tree') { index += 2; continue; }
+    if (/^--(?:git-dir|work-tree)=/.test(arg)) { index += 1; continue; }
+    break;
+  }
+  const verb = args[index];
+  const rest = args.slice(index + 1);
+  if (verb === 'commit') return 'commit';
+  if (verb !== 'push') return null;
+  for (const arg of rest) {
+    if (/^--force/.test(arg) || /^--delete/.test(arg) || /^--mirror/.test(arg)) return null;
+    if (/^-[A-Za-z]*[fd][A-Za-z]*$/i.test(arg)) return null;
+    if (!arg.startsWith('-') && (arg.includes('+') || arg.includes(':'))) return null;
+  }
+  return 'push';
+}
+
 /** Folders a plain copy of a project leaves out, as Git leaves out what it is told to ignore. */
 const NOT_COPIED = new Set(['.git', '.hg', '.svn', 'node_modules', 'dist', 'build', 'out', 'release', 'coverage', '.next', '.venv', '__pycache__', 'target']);
 

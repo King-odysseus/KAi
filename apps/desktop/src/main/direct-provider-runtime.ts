@@ -80,7 +80,7 @@ import { createParallelSession, isParallelCopy } from './parallel-session';
 import { runCheckCommand, suggestTestCommand } from './verification';
 import { copyReferencedKaiFiles, describeOutcome, runWritingHelpers, type WritingBatchResult, type WritingTask } from './writing-helpers';
 import { CloudSupervisionObserver, safeSupervisionExcerpt, type RuntimeSupervisionCall, type SupervisionLookReport } from './cloud-supervision';
-import { buildCommandRisk, isPrivateFile } from './build-safety';
+import { buildCommandRisk, isPrivateFile, itsOwnGitPermission } from './build-safety';
 import { ARCHITECT_STUCK_SENTINEL } from '@kai/contracts';
 import { probeToolCalling } from './model-probe';
 import { GATEWAY_REQUEST_ID_HEADER, inGatewayProject } from './gateway-request';
@@ -4523,15 +4523,25 @@ async function executeToolCalls(
     // "Edit files" too, as Claude's own auto mode does: there is nobody to answer a question about each step. Deleting a
     // file, destructive commands and publishing still ask, and Plan only still changes nothing.
     if (policy.decision === 'ask' && carriesItselfOn && AUTO_EDIT_TOOLS.has(name)) policy = { decision: 'allow' };
+    // The git a run on its own may do in a project it may publish to: the plain commit and the plain push, and only
+    // the ones the person's toggle and the project's repository admit (canCommit/canPush, set from both in ipc.ts).
+    const terminalCommand = /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(name)
+      ? String((argumentsValue as { command?: unknown; input?: unknown } | null)?.command ?? (argumentsValue as { input?: unknown } | null)?.input ?? '')
+      : '';
+    const ownGit = terminalCommand && buildCommandRisk(terminalCommand) ? itsOwnGitPermission(terminalCommand) : null;
+    const ownCommitAllowed = ownGit === 'commit' && request.canCommit === true;
+    const ownPushAllowed = ownGit === 'push' && request.canPush === true;
     // Ask-first protects publishing operations, but an explicit Full access choice in
     // the composer authorizes the entire run, including Git commit/push. A run that carries itself on, such as Auto's,
-    // asks all the same: the person who chose Full access is not there to see the next step it picks.
-    const askFirst = request.askBeforePublish === true && publishes(name, argumentsValue, isPublishingCommand);
+    // asks all the same: the person who chose Full access is not there to see the next step it picks. A push a run on
+    // its own is allowed to make is the one publishing exception: the person admitted it by turning the run on.
+    const askFirst = request.askBeforePublish === true && !ownPushAllowed && publishes(name, argumentsValue, isPublishingCommand);
     if (
       (askFirst && policy.decision !== 'deny')
       || (policy.decision === 'allow'
         && request.autonomy !== 'full'
         && name === 'run_command'
+        && !ownPushAllowed
         && isPublishingCommand(String((argumentsValue as { command?: unknown } | null)?.command ?? '')))
     ) {
       policy = {
@@ -4548,10 +4558,11 @@ async function executeToolCalls(
     } else if (build?.decision === 'allow' && policy.decision === 'ask') {
       policy = { decision: 'allow' };
     }
-    if (request.runOnItsOwn && policy.decision !== 'deny' && /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(name)) {
-      const command = String((argumentsValue as { command?: unknown; input?: unknown } | null)?.command ?? (argumentsValue as { input?: unknown } | null)?.input ?? '');
-      const risk = buildCommandRisk(command);
-      if (risk) policy = { decision: 'ask', title: 'This command is refused while the run is on its own', detail: `Refused: ${risk.reason}`, risk: 'high' };
+    if (request.runOnItsOwn && policy.decision !== 'deny' && terminalCommand && /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(name)) {
+      const risk = buildCommandRisk(terminalCommand);
+      // The plain commit and push a run on its own may do in a project it may publish to are not refusals: the
+      // person admitted them by turning the run on, so they run instead of asking and being refused.
+      if (risk && !ownCommitAllowed && !ownPushAllowed) policy = { decision: 'ask', title: 'This command is refused while the run is on its own', detail: `Refused: ${risk.reason}`, risk: 'high' };
     }
     if (policy.decision === 'deny') {
       // The access level refused this, which is the one refusal that means "the run could not work", as opposed to

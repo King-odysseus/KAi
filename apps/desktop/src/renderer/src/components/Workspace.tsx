@@ -699,6 +699,23 @@ export function WorkspaceView({
   useEffect(() => { setRunOnItsOwn(activeConversation?.runOnItsOwn === true); }, [activeConversation?.id, activeConversation?.runOnItsOwn]);
   const changeRunOnItsOwn = async (enabled: boolean): Promise<void> => {
     if (!activeConversation) return;
+    // A run on its own commits only in a git repository. Turned on in a folder without one, the person is asked once
+    // whether KAI should create it; the toggle goes on either way, because turning it on was their choice.
+    if (enabled && activeProject) {
+      try {
+        const overview = unwrap(await window.kaiDesktop.gitOverview(activeProject.id));
+        if (!overview.isRepository) {
+          const create = await confirmDialog({
+            title: `Put “${activeProject.name}” under git?`,
+            detail: 'A run on its own can commit its work only in a git repository, and push it only when the project has a remote. KAI can create the repository here now.',
+            confirmLabel: 'Create repository',
+          });
+          if (create) unwrap(await window.kaiDesktop.gitInit(activeProject.id));
+        }
+      } catch {
+        // The question is an offer, not a gate: a folder KAI cannot look at still gets the toggle it was asked for.
+      }
+    }
     setRunOnItsOwn(enabled);
     try {
       unwrap(await window.kaiDesktop.setConversationRunOnItsOwn({ conversationId: activeConversation.id, enabled }));

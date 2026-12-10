@@ -1278,7 +1278,7 @@ data: {"type":"message_stop"}
   });
 
   describe('publishing commands', () => {
-    async function runFullControl(command: string, approve: boolean, autonomy: 'full' | 'custom' = 'full', askBeforePublish = false, runOnItsOwn = false, settleReason = 'Refused automatically.') {
+    async function runFullControl(command: string, approve: boolean, autonomy: 'full' | 'custom' = 'full', askBeforePublish = false, runOnItsOwn = false, settleReason = 'Refused automatically.', git: { canCommit?: boolean; canPush?: boolean } = {}) {
       const projectRoot = await mkdtemp(path.join(tmpdir(), 'kai-direct-publish-'));
       temporaryDirectories.push(projectRoot);
       const bodies: Record<string, unknown>[] = [];
@@ -1305,7 +1305,7 @@ data: {"type":"message_stop"}
         credentialPort('provider.openai', 'sk-test-secret'),
       );
       const asked: Array<{ tool: string; title: string; always?: boolean }> = [];
-      const result = await runtime.run({ ...runRequest(), autonomy, ...(askBeforePublish ? { askBeforePublish } : {}), ...(runOnItsOwn ? { runOnItsOwn: true } : {}) }, projectRoot, undefined, undefined, {
+      const result = await runtime.run({ ...runRequest(), autonomy, ...(askBeforePublish ? { askBeforePublish } : {}), ...(runOnItsOwn ? { runOnItsOwn: true } : {}), ...git }, projectRoot, undefined, undefined, {
         ...(runOnItsOwn ? { settle: async () => ({ approved: false, reason: settleReason }) } : {}),
         request: async (approval) => {
           asked.push({ tool: approval.tool, title: approval.title, ...(approval.always ? { always: true } : {}) });
@@ -1349,6 +1349,30 @@ data: {"type":"message_stop"}
       expect(events.some((event) => event.type === 'approval.request')).toBe(false);
       expect(followUp).toContain('Refused automatically.');
     });
+
+    it('runs the plain push a run on its own may make, without asking or settling', async () => {
+      // canPush, set from the person's toggle and the project's remote: the one publishing exception.
+      const { asked, followUp, events } = await runFullControl('git push origin main', false, 'full', true, true, 'Refused automatically.', { canPush: true });
+      expect(asked).toEqual([]);
+      expect(events.some((event) => event.type === 'approval.request')).toBe(false);
+      expect(followUp).not.toContain('denied');
+      expect(followUp).not.toContain('Refused automatically.');
+    }, 30_000);
+
+    it('runs the plain commit a run on its own may make, without asking', async () => {
+      const { asked, followUp } = await runFullControl('git commit -m "Ledger page"', false, 'full', true, true, 'Refused automatically.', { canCommit: true });
+      expect(asked).toEqual([]);
+      expect(followUp).not.toContain('denied');
+      expect(followUp).not.toContain('Refused automatically.');
+    }, 30_000);
+
+    it('still refuses a commit or push a run on its own was not admitted to', async () => {
+      // canCommit alone does not admit a push, and neither admits the force or delete forms.
+      const push = await runFullControl('git push origin main', false, 'full', true, true, 'Refused automatically.', { canCommit: true });
+      expect(push.followUp).toContain('Refused automatically.');
+      const forced = await runFullControl('git push --force', false, 'full', true, true, 'Refused automatically.', { canCommit: true, canPush: true });
+      expect(forced.followUp).toContain('Refused automatically.');
+    }, 30_000);
 
     it('tells a refused run that only this action was refused, that other commands still work, and never doubles the full stop', async () => {
       // The real reason a run-on-its-own refusal carries: it already ends in a full stop, and the refusal used to

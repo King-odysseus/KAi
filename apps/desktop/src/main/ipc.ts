@@ -2441,16 +2441,22 @@ export async function runConversationAgent(
     // The Lead, planners and reviewers only read; the session tools the rules ask for need an approval they cannot get.
     if (crewRun && request.autonomy === 'plan') authoritativeRules = withCrewReadOnlyException(authoritativeRules);
   }
-  // A run on its own refuses commit and push itself, since nobody is there to approve a publish, while the rules call
-  // both mandatory. Build and Autopilot runs already say they never commit, so only the other runs need it.
-  if (runOnItsOwn && conversation.origin?.kind !== 'build' && conversation.origin?.kind !== 'autopilot') {
+  // What the run's git may do, decided here from the person's toggle and the project's repository: a plain commit in a
+  // repository, a plain push with a remote. Build and Autopilot runs have their own rules and never get these.
+  const canPublish = await publishingState(workRoot).catch(() => 'remote' as const);
+  const itsOwnGit = runOnItsOwn && conversation.origin?.kind !== 'build' && conversation.origin?.kind !== 'autopilot'
+    ? { canCommit: canPublish !== 'no-repo', canPush: canPublish === 'remote' }
+    : { canCommit: false, canPush: false };
+  request = { ...request, ...itsOwnGit };
+  // A run on its own that cannot commit is told so, since the rules call committing mandatory; one that can commits
+  // as the rules say. Build and Autopilot runs already say they never commit, so only the other runs need it.
+  if (runOnItsOwn && !itsOwnGit.canCommit && conversation.origin?.kind !== 'build' && conversation.origin?.kind !== 'autopilot') {
     authoritativeRules = withItsOwnException(authoritativeRules);
   }
   // A project that was never put under git, or has no remote, has nowhere for a push to go. Every run in it, on any
   // model and from any screen, is told so inside the rules, unless the person's own words ask about committing.
-  const canPublish = await publishingState(workRoot).catch(() => 'remote' as const);
   if (canPublish !== 'remote' && !asksToPublish(request.prompt ?? '')) {
-    authoritativeRules = withNoRemoteException(authoritativeRules, canPublish, crewCommits);
+    authoritativeRules = withNoRemoteException(authoritativeRules, canPublish, crewCommits || (itsOwnGit.canCommit && canPublish === 'no-remote'));
   }
   // A model on the person's own hardware gets the short form, after any exception has been added to the rules.
   if (ownModelRun) authoritativeRules = compactRules(authoritativeRules);
@@ -2791,7 +2797,7 @@ export async function runConversationAgent(
           recordItsOwnDecision(decision.reason);
           return { approved: decision.continue, reason: decision.reason };
         }
-        const decision = decideItsOwnApproval(approval);
+        const decision = decideItsOwnApproval(approval, { commit: request.canCommit, push: request.canPush });
         if (decision.decision !== 'ask') {
           recordItsOwnDecision(`${decision.decision === 'allow' ? 'allowed' : 'refused'} ${approval.tool ?? 'a project change'}: ${decision.reason}`);
           return { approved: decision.decision === 'allow', reason: decision.reason };

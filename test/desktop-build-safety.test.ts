@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BuildGuard } from '../apps/desktop/src/main/build-guard';
-import { buildCommandRisk, headCommit, pushBlockEnv, startBuildBranch, unsavedExisting } from '../apps/desktop/src/main/build-safety';
+import { buildCommandRisk, headCommit, itsOwnGitPermission, pushBlockEnv, startBuildBranch, unsavedExisting } from '../apps/desktop/src/main/build-safety';
 
 const execFileAsync = promisify(execFile);
 const directories: string[] = [];
@@ -52,6 +52,30 @@ describe('desktop build command safety', () => {
   it.each(['git update-index --assume-unchanged a.js', 'git update-index --skip-worktree a.js', 'git update-index --remove a.js', 'git update-index --refresh --assume-unchanged a.js', 'git update-index', 'git update-index -q', 'git update-index --force-remove a.js', 'git update-index --cacheinfo 100644,abc,a.js', 'git update-index --refresh a.js'])('refuses an update-index that is not a refresh: %s', (command) => {
     expect(buildCommandRisk(command)?.kind).toBe('destructive');
     expect(buildCommandRisk(command)?.reason).toContain('only `git update-index --refresh` is allowed');
+  });
+
+  it.each([
+    'git commit -m "Ledger page"', 'git commit -am done', 'git add -A && git commit -m done', 'git -C repo commit -m done',
+    'npm test && git commit -m done', 'GIT_DIR=x git commit -m done',
+  ] as const)('admits the commit a run on its own may make: %s', (command) => {
+    expect(itsOwnGitPermission(command)).toBe('commit');
+  });
+
+  it.each([
+    'git push', 'git push origin main', 'git push --set-upstream origin main', 'git -C repo push origin main',
+    'git add -A && git commit -m done && git push origin main',
+  ] as const)('admits the push a run on its own may make: %s', (command) => {
+    expect(itsOwnGitPermission(command)).toBe('push');
+  });
+
+  it.each([
+    'npm test', 'git status', 'echo ok',
+    'git push --force', 'git push --force-with-lease', 'git push -f origin main', 'git push --delete origin old',
+    'git push --mirror', 'git push origin :main', 'git push origin +main', 'git push origin HEAD:refs/heads/main',
+    'git -c alias.own=!git push push', 'git reset --hard', 'git rebase -i HEAD~3', 'git merge main',
+    'git commit -m done && git reset --hard', 'powershell -Command "git commit -m x"', 'git push origin main && git push --delete origin old',
+  ] as const)('admits nothing beyond the plain forms: %s', (command) => {
+    expect(itsOwnGitPermission(command)).toBeNull();
   });
 
   it('leaves Git unable to push to another computer, even from inside a script', async () => {

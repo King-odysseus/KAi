@@ -1,8 +1,11 @@
 import type { AgentRunRequest } from '@kai/contracts';
-import { buildCommandRisk } from './build-safety';
+import { buildCommandRisk, itsOwnGitPermission } from './build-safety';
 import type { DirectApiApprovalRequest } from './direct-provider-runtime';
 
 export type ItsOwnApproval = { decision: 'allow' | 'ask' | 'refuse'; reason: string; command?: string };
+
+/** What a run on its own may do with git, from the project's repository state: a commit in a repository, a push with a remote. */
+export type ItsOwnPublishing = { commit?: boolean; push?: boolean };
 
 export function decideRunHealthQuestion(continues: number): { continue: boolean; nextCount: number; reason: string } {
   if (continues < 2) return { continue: true, nextCount: continues + 1, reason: `Continued run-health question (${continues + 1} of 2).` };
@@ -10,16 +13,22 @@ export function decideRunHealthQuestion(continues: number): { continue: boolean;
 }
 
 /** Shared, side-effect-free approval rules for Crew and other unattended runs. */
-export function decideItsOwnApproval(approval: DirectApiApprovalRequest): ItsOwnApproval {
+export function decideItsOwnApproval(approval: DirectApiApprovalRequest, publishing: ItsOwnPublishing = {}): ItsOwnApproval {
   if (approval.runQuestion) return { decision: 'ask', reason: 'Run-health questions use the bounded continue rule.' };
   const args = parseApprovalArguments(approval.detail);
   const tool = approval.tool ?? '';
   if (/^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(tool)) {
     const command = String(args.command ?? args.input ?? '');
     const risk = buildCommandRisk(command);
-    return risk
-      ? { decision: 'refuse', reason: `Refused: ${risk.reason.endsWith('.') ? risk.reason : `${risk.reason}.`}`, command }
-      : { decision: 'allow', reason: 'Ordinary development command.', command };
+    if (risk) {
+      // A run on its own in a project it may publish to commits and pushes with the plain forms: the person turned
+      // this on, so the commit the plan asks for is the run's to do, not a refusal that loops the round.
+      const own = itsOwnGitPermission(command);
+      if (own === 'commit' && publishing.commit) return { decision: 'allow', reason: 'The run on its own may commit in a project with a repository.', command };
+      if (own === 'push' && publishing.push) return { decision: 'allow', reason: 'The run on its own may push in a project with a remote.', command };
+      return { decision: 'refuse', reason: `Refused: ${risk.reason.endsWith('.') ? risk.reason : `${risk.reason}.`}`, command };
+    }
+    return { decision: 'allow', reason: 'Ordinary development command.', command };
   }
   if (/publish|deploy|destroy/i.test(approval.title)) return { decision: 'refuse', reason: 'Refused: publishing, deploying and destructive changes are not allowed.' };
   return { decision: 'ask', reason: 'This request needs a cloud decision.' };

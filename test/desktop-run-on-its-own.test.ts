@@ -17,6 +17,26 @@ describe('Run on its own shared decisions', () => {
     expect(decideItsOwnApproval({ ...approval(''), tool: 'write_file' }).decision).toBe('ask');
   });
 
+  it('lets a run on its own commit and push where the project admits it, and no further', () => {
+    const approval = (command: string) => ({ requestId: 'a', tool: 'run_command', title: 'Run a command', detail: `Run this.\n\n{"command":${JSON.stringify(command)}}`, risk: 'medium' as const });
+    // The commit and the push the project admits run instead of being refused.
+    expect(decideItsOwnApproval(approval('git commit -m "Ledger page"'), { commit: true }).decision).toBe('allow');
+    expect(decideItsOwnApproval(approval('git add -A && git commit -m "Ledger page"'), { commit: true }).decision).toBe('allow');
+    expect(decideItsOwnApproval(approval('git push origin main'), { push: true }).decision).toBe('allow');
+    // Without the project's admission, both stay refused as before.
+    expect(decideItsOwnApproval(approval('git commit -m "Ledger page"')).decision).toBe('refuse');
+    expect(decideItsOwnApproval(approval('git push origin main')).decision).toBe('refuse');
+    // A commit admission does not admit a push, and a push admission does not admit a commit on its own.
+    expect(decideItsOwnApproval(approval('git push origin main'), { commit: true }).decision).toBe('refuse');
+    // Only the plain forms: force-push, deleting remote refs and history-rewriting pushes stay refused even with canPush.
+    expect(decideItsOwnApproval(approval('git push --force'), { push: true }).decision).toBe('refuse');
+    expect(decideItsOwnApproval(approval('git push origin :main'), { push: true }).decision).toBe('refuse');
+    expect(decideItsOwnApproval(approval('git push origin +main'), { push: true }).decision).toBe('refuse');
+    // And so does anything git that is not one of the two.
+    expect(decideItsOwnApproval(approval('git reset --hard'), { commit: true, push: true }).decision).toBe('refuse');
+    expect(decideItsOwnApproval(approval('git -c alias.own=!git push push'), { push: true }).decision).toBe('refuse');
+  });
+
   it('never doubles the full stop in a refusal reason', () => {
     // The risk reason already ends with a full stop, so the refusal text must not add a second one.
     for (const command of ['git push', 'git restore lint/plugin.js', 'git reset --hard', 'rm -rf src', 'gh pr create']) {

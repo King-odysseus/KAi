@@ -13,7 +13,7 @@ import {
   withNoRemoteException,
   withoutCommitStep,
 } from '../apps/desktop/src/main/execution-rules';
-import { asksToPublish, isPublishStep, ON_ITS_OWN_NOTE, publishingNote, publishingNoteForRun, publishingState } from '../apps/desktop/src/main/publishing-state';
+import { asksToPublish, isPublishStep, ON_ITS_OWN_NO_REMOTE_NOTE, ON_ITS_OWN_NOTE, publishingNote, publishingNoteForRun, publishingState } from '../apps/desktop/src/main/publishing-state';
 import { nothingLeftMessage, noPublishLine, planPrompt, readyToCommit, reviewPrompt } from '../apps/desktop/src/main/architect-loop';
 import { planPrompt as crewPlanPrompt } from '../apps/desktop/src/main/crew-prompts';
 
@@ -107,9 +107,15 @@ describe('publishing state', () => {
     expect(publishingNote('remote')).toBeNull();
   });
 
-  it('tells a run on its own it cannot publish, even when the task asks to commit', () => {
+  it('tells a run on its own what git admits in this project', () => {
     const asked = { task: 'commit this and push it', state: 'remote' as const };
-    expect(publishingNoteForRun({ ...asked, onItsOwn: true })).toBe(ON_ITS_OWN_NOTE);
+    // On its own in a project with a repository and a remote: the toggle admits the commit and the push, so nothing to say.
+    expect(publishingNoteForRun({ ...asked, onItsOwn: true })).toBeNull();
+    expect(publishingNoteForRun({ task: 'continue', state: 'remote', onItsOwn: true })).toBeNull();
+    // No remote: the run commits locally, and says once that nothing is pushed.
+    expect(publishingNoteForRun({ ...asked, state: 'no-remote', onItsOwn: true })).toBe(ON_ITS_OWN_NO_REMOTE_NOTE);
+    // No repository: there is nothing to commit to.
+    expect(publishingNoteForRun({ ...asked, state: 'no-repo', onItsOwn: true })).toBe(ON_ITS_OWN_NOTE);
     // The same project and request, not on its own: the commit stays in play.
     expect(publishingNoteForRun(asked)).toBeNull();
     // A Crew whose runner commits is not stopped by the conversation's own-run setting.
@@ -165,7 +171,7 @@ describe('the Architect when the run cannot commit', () => {
     expect(plan).toContain(ON_ITS_OWN_NOTE);
     expect(plan).toMatch(/"nothingLeft": true/);
     expect(nothingLeftMessage(brief, ON_ITS_OWN_NOTE)).toBe(
-      `Nothing left to build: Ledger page built Ready for you to commit: this run is on its own, where KAI refuses git commit and push, and the work is left for the person to commit.`,
+      `Nothing left to build: Ledger page built Ready for you to commit: ${ON_ITS_OWN_NOTE.charAt(0).toLowerCase()}${ON_ITS_OWN_NOTE.slice(1)}`,
     );
   });
 });

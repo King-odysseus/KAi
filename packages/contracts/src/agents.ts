@@ -161,6 +161,13 @@ export const agentRunRequestSchema = z
     crewRunId: z.string().min(1).max(100).optional(),
     /** Main-process decision only; renderer input is overwritten from the persisted conversation setting. */
     runOnItsOwn: z.boolean().optional(),
+    /**
+     * Main-process decision only, set from the persisted conversation setting and the project's git state: what a run
+     * on its own may do with git in a project it may publish to. `canCommit` admits the plain `git commit`, and
+     * `canPush` the plain `git push`, and only in a repository (a remote is needed to push). Renderer input is dropped.
+     */
+    canCommit: z.boolean().optional(),
+    canPush: z.boolean().optional(),
     /** Set by a crew whose person is away: which development commands a command-line Claude may run without asking. */
     crewCommands: z.enum(['build', 'build-with-installs', 'check']).optional(),
     // Which side of the split this run is. The Architect only plans and reviews, changes nothing, and files no lesson.

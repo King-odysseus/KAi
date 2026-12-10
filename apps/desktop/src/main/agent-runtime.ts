@@ -582,8 +582,14 @@ export class DesktopAgentRuntime {
     }
 
     // A command-line agent cannot be stopped command by command, so pushing is switched off for all it starts: in a
-    // build, and in a run that must ask first, which a command-line agent has no way to do.
-    if (buildGuard.rules(request.conversationId) || request.askBeforePublish || request.crewCommands) environment = { ...environment, ...pushBlockEnv(environment) };
+    // build, and in a run that must ask first, which a command-line agent has no way to do. The one exception is a run
+    // on its own in a project with a remote, admitted by canPush: the permission was decided before the run, so
+    // nothing new slips through, and the standing rules tell the run what it may push. Builds and crews keep their
+    // own blocks, which canPush never lifts.
+    const blockingRun = Boolean(buildGuard.rules(request.conversationId) || request.crewCommands);
+    if ((blockingRun || request.askBeforePublish) && !(request.canPush === true && !blockingRun)) {
+      environment = { ...environment, ...pushBlockEnv(environment) };
+    }
 
     const proxyBaseUrl = request.route === 'proxy' && (request.agent === 'qwen' || request.agent === 'codex')
       ? environment.OPENAI_BASE_URL

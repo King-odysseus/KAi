@@ -48,11 +48,11 @@ export function publishingNote(state: PublishingState): string | null {
   return null;
 }
 
-/**
- * Why a run on its own cannot commit or push: nobody is there to approve a publish, so KAI refuses those commands,
- * whatever the project's remote allows. The same fact is written into the run's standing rules (see execution-rules).
- */
-export const ON_ITS_OWN_NOTE = 'This run is on its own, where KAI refuses git commit and push, and the work is left for the person to commit.';
+/** Why a run on its own in a project with no repository cannot commit: the person's toggle only admits a commit in a repository. */
+export const ON_ITS_OWN_NOTE = 'This run is on its own, and the project is not a git repository, so its work is left in the folder for the person to commit.';
+
+/** Why a run on its own in a project with a repository but no remote commits but cannot push. */
+export const ON_ITS_OWN_NO_REMOTE_NOTE = 'This run is on its own. The project has a repository, so the run commits its work locally; there is no remote, so nothing is pushed.';
 
 /** Everything the decision needs to know about a run, gathered by its caller. */
 export interface PublishingRunFacts {
@@ -75,8 +75,13 @@ export function publishingNoteForRun(facts: PublishingRunFacts): string | null {
   if (facts.originKind === 'build') return 'This is a build run, and KAI never commits or pushes in one.';
   if (facts.originKind === 'autopilot') return 'This is an Autopilot run, which works on this machine only and never commits or pushes.';
   if (facts.originKind === 'crew' && !facts.crewCommits) return "This Crew's builders do not commit; the person commits from the Crew screen.";
-  // A Crew set to commit has its runner do it, so its own runs are judged as before.
-  if (facts.onItsOwn === true && !(facts.originKind === 'crew' && facts.crewCommits === true)) return ON_ITS_OWN_NOTE;
+  // A Crew set to commit has its runner do it, so its own runs are judged as before. A run on its own may commit in a
+  // repository and push with a remote — the person admitted that by turning it on — so only what the project lacks is said.
+  if (facts.onItsOwn === true && !(facts.originKind === 'crew' && facts.crewCommits === true)) {
+    if (facts.state === 'no-repo') return ON_ITS_OWN_NOTE;
+    if (facts.state === 'no-remote') return ON_ITS_OWN_NO_REMOTE_NOTE;
+    return null;
+  }
   if (asksToPublish(facts.task)) return null;
   // A Crew that commits can still commit locally with no remote; only a project with no repository stops it.
   return facts.crewCommits && facts.state !== 'no-repo' ? null : publishingNote(facts.state);
