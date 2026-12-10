@@ -1476,10 +1476,11 @@ export class ArchitectLoop {
         const builtOutput = outputs.join('\n\n');
         const asked = implementerIsStuck(builtOutput);
         const looping = !asked && repeatsItself(builtOutput);
-        // A turn that left the working tree exactly as it was has built nothing, whatever its closing note says. That is
-        // stuck, and there is nothing for a paid review to read.
+        // A turn that left the working tree exactly as it was has built nothing, whatever its closing note says. That
+        // is stuck only when the brief asked for file changes: a check-only brief, which lists no files, is done when
+        // a turn passes its checks without editing anything.
         const treeAfter = asked || looping ? null : await this.treeSnapshot(input.projectId);
-        const changedNothing = treeBefore !== null && treeAfter !== null && treeBefore === treeAfter;
+        const changedNothing = briefExpectsWrites(brief) && treeBefore !== null && treeAfter !== null && treeBefore === treeAfter;
         const stuck = asked || looping || changedNothing;
         const reason = asked ? stuckReason(builtOutput) : looping ? 'its reply repeats the same paragraphs' : changedNothing ? 'its turn changed nothing in the project' : null;
         if (stuck) {

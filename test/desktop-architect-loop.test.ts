@@ -841,6 +841,20 @@ describe('checking before asking, and trusting the diff', () => {
     expect(final.phase).toBe('waiting-for-you');
   });
 
+  it('does not call a no-change turn stuck when the brief expects no file changes', async () => {
+    // A check-only brief: no files, only checks. Changing nothing is the correct outcome for it.
+    const checkOnlyBrief = `Here is the plan.\n${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ goal: 'Verify the tests', files: [], doneChecks: ['the four test files pass'] })}`;
+    const s = scripted({ unchanged: true, planOutput: checkOnlyBrief, built: ['All four test files pass.'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.log.some((entry) => /changed nothing in the project/.test(entry.text))).toBe(false);
+    expect(final.log.some((entry) => /stuck on the same thing again/.test(entry.text))).toBe(false);
+    // It goes on to the normal review path, which approves.
+    expect(s.reviews()).toBe(1);
+    expect(final.phase).toBe('finished');
+  });
+
   it('sends a failing check straight back without an Architect review', async () => {
     const s = scripted({ planOutput: withCheck('npm test'), checks: [{ passed: false, output: 'expected 1 got 2' }, { passed: true }] });
     const loop = new ArchitectLoop(s.ports);
