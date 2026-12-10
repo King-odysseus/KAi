@@ -1354,14 +1354,14 @@ data: {"type":"message_stop"}
       // The real reason a run-on-its-own refusal carries: it already ends in a full stop, and the refusal used to
       // add a second one and say nothing about the tools that still work.
       const { followUp } = await runFullControl(
-        'git update-index --refresh',
+        'git update-index --assume-unchanged a.js',
         false,
         'full',
         true,
         true,
-        'Refused: git update-index is not a command KAI knows, and may be an alias for anything. This action can destroy data..',
+        'Refused: git update-index can hide or drop changes: only `git update-index --refresh` is allowed. This action can destroy data..',
       );
-      expect(followUp).toContain('Not allowed: Refused: git update-index is not a command KAI knows, and may be an alias for anything. This action can destroy data. Only this one action was refused');
+      expect(followUp).toContain('Not allowed: Refused: git update-index can hide or drop changes: only `git update-index --refresh` is allowed. This action can destroy data. Only this one action was refused');
       expect(followUp).not.toContain('destroy data..');
       expect(followUp).toMatch(/every other tool and command still works/);
       expect(followUp).not.toContain('Do not try it again');

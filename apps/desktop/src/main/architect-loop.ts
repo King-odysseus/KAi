@@ -287,15 +287,59 @@ export function briefExpectsWrites(brief: ArchitectBrief): boolean {
 }
 
 /**
- * The diagnostics log for a failed brief parse, for the runs whose own log has no hook for it — the Auto path builds
- * its coach context without one. The app installs it once at startup (ipc.ts); a run log supplied on the context is
- * still the primary place a failure is seen, and this only catches what would otherwise go unsaid.
+ * The diagnostics log for what the Architect planned that KAI had to act on — a reply that could not be read as a
+ * brief, or a brief step dropped for going against the task — for the runs whose own log has no hook for it: the Auto
+ * path builds its coach context without one. The app installs it once at startup (ipc.ts); a run log supplied on the
+ * context is still the primary place it is seen, and this only catches what would otherwise go unsaid.
  */
 type BriefFailureLog = (message: string) => void;
 let briefFailureLog: BriefFailureLog | undefined;
 
 export function setBriefFailureLog(log: BriefFailureLog | undefined): void {
   briefFailureLog = log;
+}
+
+/** The task's own limits, read from its words: a brief step that does what the task forbids is dropped, not argued with. */
+const NO_COMMIT_TASK = /(?:do not|don't|no)\s+commit\b/i;
+const NO_PUSH_TASK = /(?:do not|don't|no)\s+push\b/i;
+/** A step about the forbidden action: the whole word only, so "uncommitted" and "committed" are left alone. */
+const COMMIT_STEP = /\bcommit\b/i;
+const PUSH_STEP = /\bpush\b/i;
+/**
+ * A step that mentions the forbidden action only to obey it, as in "Report the results; do not commit", "never push" or
+ * "Run the checks without pushing": the negation has to sit within a few words of the mention, so a step that says
+ * "not" about something else is still the action it asks for.
+ */
+const COMMIT_OBEYING = /(?:do not|don't|never|no|without|not)(?:\W+\w+){0,3}\W+commit\b/i;
+const PUSH_OBEYING = /(?:do not|don't|never|no|without|not)(?:\W+\w+){0,3}\W+push\b/i;
+
+/**
+ * Keeps a brief inside the task's own limits. When the task says not to commit (or not to push), a step that asks for
+ * committing (or pushing) plainly contradicts it, so the step is dropped; a step that only repeats the limit, as in
+ * "Leave the changes uncommitted", and a step that only mentions the state, as in "Check uncommitted files" or "List
+ * committed files", are kept — they obey the task. Nothing else in the brief is changed.
+ */
+export function briefWithinTask(brief: ArchitectBrief, task: string): { brief: ArchitectBrief; dropped: string[] } {
+  const forbidden: Array<{ ask: RegExp; obeying: RegExp }> = [];
+  if (NO_COMMIT_TASK.test(task)) forbidden.push({ ask: COMMIT_STEP, obeying: COMMIT_OBEYING });
+  if (NO_PUSH_TASK.test(task)) forbidden.push({ ask: PUSH_STEP, obeying: PUSH_OBEYING });
+  if (!forbidden.length) return { brief, dropped: [] };
+  const dropped: string[] = [];
+  const keep = (step: string): boolean => {
+    if (forbidden.some(({ ask, obeying }) => ask.test(step) && !obeying.test(step))) {
+      dropped.push(step);
+      return false;
+    }
+    return true;
+  };
+  return {
+    brief: {
+      ...brief,
+      ...(brief.steps ? { steps: brief.steps.filter(keep) } : {}),
+      ...(brief.routine ? { routine: brief.routine.filter(keep) } : {}),
+    },
+    dropped,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -313,6 +357,12 @@ const VERDICT_SHAPE_WITH_WORKER = VERDICT_SHAPE.replace('"brief"', '"routine": t
  * nobody could stop then broke the app for good. KAI also rewrites such a ban wherever it reads one (scopedServerRule).
  */
 export const SERVER_PLAN_NOTE = 'Dev servers: never forbid stopping this project\'s own dev server. The builder lists them with project_servers, stops a stale or broken one with stop_project_server, and reuses a running server instead of starting a second in the same folder (two in one folder share its build cache and break each other). Only programs outside the project are off limits.';
+/**
+ * The brief covers only what the task asks. An Architect once restored an unrelated file and added a commit step to a
+ * task that said "do not commit": the task's own limits are copied into the brief, and KAI drops any step that plainly
+ * contradicts one (see `briefWithinTask`).
+ */
+export const TASK_SCOPE_NOTE = 'The brief covers only what the task asks. Copy every limit the task states (for example "edit only ...", "do not commit", "do not push", "only if they cause a failure") into "avoid", word for word where possible, and never add a step, file or check that goes against one: tidying, restoring or committing files the task did not mention is out of scope.';
 
 const STEPS_NOTE = 'The Implementer is a small local model. It does good work on one small change at a time and loses its way on a long task. So also split the work into "steps": 2 to 8 of them, in order, each one change it can finish in a few minutes. Each step names the file, says exactly what to change there, and how to tell it is done. Every step must change something: no step that only reads or investigates. Each step runs as its own turn with a fresh start, so a step must make sense with only the brief and the list of steps beside it.';
 function briefShape(workerLabel: string | undefined, smallBuilder: boolean | undefined): string {
@@ -370,6 +420,7 @@ export function planPrompt(task: string, label: string, workerLabel?: string, sm
     `Task:\n${task}`,
     `Write a brief the Implementer can work from without asking you anything. Keep it short and concrete. Finish your reply with its own line:\n${ARCHITECT_BRIEF_SENTINEL} ${briefShape(workerLabel, smallBuilder)}`,
     'Every item in "doneChecks" must be something a reviewer can check against the files or a command, not a feeling.',
+    TASK_SCOPE_NOTE,
     `Work that needs commands, a browser or edits is for the Implementer, not you: put it in the brief as steps. Write the brief once, with the ${ARCHITECT_BRIEF_SENTINEL} line last, and write nothing after it.`,
     'Fill "oneTestCommand" with the exact command that runs a single test file here (read package.json scripts and the test setup), and "buildCommand" if the tests read built output. A builder that has to work these out spends most of its turn on it.',
     SERVER_PLAN_NOTE,
@@ -490,6 +541,7 @@ export function reviewPrompt(brief: ArchitectBrief, task: string, material: stri
     `What changed in the project:\n${material || '(no changes were found in the working tree)'}`,
     ...(check ? [checkSection(check)] : []),
     ...(publishNote ? [noPublishLine(publishNote, 'review')] : []),
+    TASK_SCOPE_NOTE,
     [
       'Decide:',
       '- "approve": every "Done when" item holds.',
@@ -555,6 +607,7 @@ export function stepInPrompt(brief: ArchitectBrief, task: string, why: string, m
     `Current brief:\n${briefText(brief)}`,
     `What changed in the project so far:\n${material || '(nothing yet)'}`,
     'Break the work that is left into smaller, more concrete pieces than the last brief did: name the exact file and the exact change in each, so the Implementer cannot get stuck on the same thing again. Anything that needs a command, a browser or an edit goes to the Implementer as a step, never to you.',
+    TASK_SCOPE_NOTE,
     `Finish your reply with its own line, a new brief that includes whatever the Implementer was missing:\n${ARCHITECT_BRIEF_SENTINEL} ${briefShape(workerLabel, smallBuilder)}`,
     SERVER_PLAN_NOTE,
     ...(smallBuilder ? [`${STEPS_NOTE} Steps already done stay done: list only what is left.`] : []),
@@ -697,6 +750,8 @@ export interface CoachContext {
    * reply itself, so a failed parse is never silent and can be diagnosed after the fact.
    */
   onBriefFailure?: (message: string) => void;
+  /** Said when KAI itself changes what the Architect planned — a brief step dropped for going against the task — so the change is never silent. */
+  onLog?: (message: string) => void;
   /** True when the Implementer is a local model: the Architect is asked for steps, and each runs as its own turn. */
   smallBuilder?: boolean;
   /** Why this run cannot commit or push, when it cannot; set once per run from the `publishingNote` port. */
@@ -879,6 +934,24 @@ export class ArchitectCoach {
     return context.publishNote;
   }
 
+  /**
+   * Keeps a brief inside the task's own limits wherever it is accepted: a step that plainly contradicts a "do not
+   * commit" or "do not push" in the task is dropped, and the log says which steps went and why. Never a cut-off, and
+   * never silent.
+   */
+  withinTaskLimits(context: CoachContext, brief: ArchitectBrief, task: string): ArchitectBrief {
+    const { brief: scoped, dropped } = briefWithinTask(brief, task);
+    if (!dropped.length) return scoped;
+    const reasons = [
+      NO_COMMIT_TASK.test(task) ? 'the task says do not commit' : null,
+      NO_PUSH_TASK.test(task) ? 'the task says do not push' : null,
+    ].filter((reason): reason is string => reason !== null);
+    const message = `KAI dropped ${dropped.length === 1 ? 'a brief step' : `${dropped.length} brief steps`} that go against the task (${dropped.map((step) => `"${step}"`).join('; ')}): ${reasons.join(' and ')}.`;
+    if (context.onLog) context.onLog(message);
+    else briefFailureLog?.(message);
+    return scoped;
+  }
+
   async plan(context: CoachContext, task: string): Promise<{ brief: ArchitectBrief; readable: boolean; label: string; fallbackUsed: boolean; costUsd: number }> {
     await this.publishing(context, task);
     const answer = await this.ask(context, (label) => planPrompt(task, label, this.workerLabel(context), context.smallBuilder, context.publishNote), { ...(context.firstTurn ?? {}), splitRole: 'architect', taskText: task });
@@ -909,6 +982,9 @@ ${ARCHITECT_BRIEF_SENTINEL} {"goal": "one or two sentences", "files": ["path/to/
         throw new ArchitectBriefError(costUsd, failures);
       }
     }
+    // The task's own limits hold even over the plan: a step that plainly contradicts a "do not commit" is dropped,
+    // said in the log, before the brief is remembered or used.
+    brief = this.withinTaskLimits(context, brief, task);
     // Filed where the parts of KAI that see the builder's turns but not the plan can find it — the cloud supervisor's
     // prompt in ipc.ts reads it by this conversation, so a brief never leaves the reviewer staring at blank lines.
     rememberRunBrief(context.base.conversationId, brief);
@@ -1021,7 +1097,8 @@ ${ARCHITECT_BRIEF_SENTINEL} {"goal": "one or two sentences", "files": ["path/to/
     await this.publishing(context, task);
     const material = trimReviewMaterial(await this.ports.reviewMaterial(context.projectId).catch(() => ''));
     const answer = await this.ask(context, (label) => stepInPrompt(brief, task, why, material, label, this.workerLabel(context), context.smallBuilder, context.publishNote), { splitRole: 'architect', taskText: task });
-    const next = parseBrief(answer.output);
+    const parsed = parseBrief(answer.output);
+    const next = parsed ? this.withinTaskLimits(context, parsed, task) : null;
     if (next) this.note(context.projectId, { kind: 'step-in', title: next.goal, lines: [`Why: ${why.slice(0, 400)}`, briefText(next)] });
     // The brief the run goes on with — the new one, or the old one when the step-in reply could not be read — is what
     // the supervisor should be shown from here on.
@@ -1363,6 +1440,7 @@ export class ArchitectLoop {
       exhausted: new Set<string>(),
       onSwitch: (message) => this.record(conversationId, owner, null, message),
       onBriefFailure: (message) => this.record(conversationId, owner, 'architect', message),
+      onLog: (message) => this.record(conversationId, owner, null, message),
       // Said the first time and not on every round; the status keeps showing that a stand-in is working.
       onFallback: (message) => {
         const state = this.state(conversationId);
@@ -1575,9 +1653,9 @@ export class ArchitectLoop {
             : verdict.verdict === 'replan'
               ? `Your review found the approach is wrong: ${verdict.summary}`
               : `The Implementer has failed review ${revisionsInARow} times in a row. Latest problems: ${verdict.corrections.join('; ') || verdict.summary}`;
-          // A replacement brief in the verdict is taken as it stands; otherwise the Architect is asked for one.
+          // A replacement brief in the verdict is taken as it stands — inside the task's limits; otherwise the Architect is asked for one.
           if (verdict.verdict === 'replan' && verdict.brief) {
-            brief = verdict.brief;
+            brief = this.coach.withinTaskLimits(context, verdict.brief, input.prompt);
             rememberRunBrief(conversationId, brief);
             stepCursor = 0;
             this.record(conversationId, owner, 'architect', 'New brief issued.');

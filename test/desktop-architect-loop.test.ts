@@ -44,6 +44,7 @@ import {
   BRIEF_LOG_REPLY_CHARS,
   logExcerpt,
   briefParseFailure,
+  briefWithinTask,
   rememberRunBrief,
   runBriefFor,
   forgetRunBrief,
@@ -1477,5 +1478,76 @@ describe('the brief the rest of the app reads', () => {
     expect(said[0]).toContain('First bad reply.');
     expect(said[1]).toContain('Second bad reply.');
     forgetRunBrief('conv-logged');
+  });
+});
+
+describe('the brief stays inside the task', () => {
+  const STEPPED_TASK_BRIEF = { ...BRIEF, steps: ['Commit the changes', 'Check uncommitted files', 'List committed files', 'In src/parser.ts, add parse()'] };
+
+  it('tells the Architect, in every brief it asks for, that the brief covers only what the task asks', async () => {
+    const { planPrompt: plan, stepInPrompt: stepIn, reviewPrompt: review, TASK_SCOPE_NOTE: note } = await import('../apps/desktop/src/main/architect-loop');
+    expect(note).toMatch(/do not commit/);
+    expect(note).toMatch(/do not push/);
+    expect(plan('task', 'Claude')).toContain(note);
+    expect(stepIn(BRIEF, 'task', 'why', '', 'Claude')).toContain(note);
+    expect(review(BRIEF, 'task', '', '', 'Claude')).toContain(note);
+  });
+
+  it('drops a step that contradicts the task, and only steps about the forbidden action', () => {
+    const scoped = briefWithinTask(STEPPED_TASK_BRIEF, 'Fix the parser. Do not commit.');
+    expect(scoped.dropped).toEqual(['Commit the changes']);
+    expect(scoped.brief.steps).toEqual(['Check uncommitted files', 'List committed files', 'In src/parser.ts, add parse()']);
+    // The task's other words are untouched, and the Worker's routine steps are judged the same way.
+    expect(scoped.brief.goal).toBe(BRIEF.goal);
+    expect(scoped.brief.doneChecks).toEqual(BRIEF.doneChecks);
+    const routine = briefWithinTask({ ...BRIEF, routine: ['Push the branch', 'Add a doc comment'] }, "Do not push anything.");
+    expect(routine.dropped).toEqual(['Push the branch']);
+    expect(routine.brief.routine).toEqual(['Add a doc comment']);
+    // A task that forbids neither changes nothing, and hands back the very same brief.
+    const free = briefWithinTask(STEPPED_TASK_BRIEF, 'Fix the parser.');
+    expect(free.dropped).toEqual([]);
+    expect(free.brief).toBe(STEPPED_TASK_BRIEF);
+    // "Do not push" does not drop commit steps, and vice versa.
+    expect(briefWithinTask(STEPPED_TASK_BRIEF, 'Do not push.').dropped).toEqual([]);
+  });
+
+  it('keeps a step that only repeats the limit, and drops the step that asks for the action', () => {
+    // Naming the limit in a step is obeying the task, not going against it.
+    const obeying = { ...BRIEF, steps: ['Report the results; do not commit', 'Run the checks without committing', 'Leave the changes uncommitted'] };
+    const scoped = briefWithinTask(obeying, 'Fix the parser. Do not commit.');
+    expect(scoped.dropped).toEqual([]);
+    expect(scoped.brief.steps).toEqual(obeying.steps);
+    // The same words are the action when nothing before them turns them down.
+    const asked = { ...BRIEF, steps: ['Commit the changes', 'Then push to origin'] };
+    expect(briefWithinTask(asked, 'Fix the parser. Do not commit.').dropped).toEqual(['Commit the changes']);
+    expect(briefWithinTask(asked, 'Fix the parser. Do not push.').dropped).toEqual(['Then push to origin']);
+    // A negation far from the mention does not make the step obey.
+    expect(briefWithinTask({ ...BRIEF, steps: ['Not the parser yet, but commit what is here'] }, 'Do not commit.').dropped)
+      .toEqual(['Not the parser yet, but commit what is here']);
+  });
+
+  it('logs the dropped step when a planned brief contains one the task forbids', async () => {
+    const commitStep = `Plan.\n${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ ...BRIEF, steps: ['Commit the changes', 'In src/parser.ts, add parse()'] })}`;
+    const s = scripted({ planOutput: commitStep });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split(), { prompt: 'Fix the parser bug. Do not commit.' }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    const dropped = final.log.find((entry) => /KAI dropped a brief step/.test(entry.text));
+    expect(dropped?.text).toContain('"Commit the changes"');
+    expect(dropped?.text).toMatch(/the task says do not commit/);
+  });
+
+  it('drops a commit step from a replan brief before the run uses it', async () => {
+    const replanBrief = { goal: 'Start over with a streaming parser', files: [], avoid: [], doneChecks: ['streams'], steps: ['Commit the changes', 'Add a test for the parser', 'Rewrite parse() as a stream'] };
+    const s = scripted({ verdicts: [verdict('replan', { brief: replanBrief }), verdict('approve')] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split({ implementer: LOCAL }), { prompt: 'Fix the parser bug. Do not commit.' }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(final.log.some((entry) => /KAI dropped a brief step/.test(entry.text) && entry.text.includes('Commit the changes'))).toBe(true);
+    // The run works from the brief without the commit step: two steps left, run in order.
+    expect(s.buildPrompts.some((prompt) => prompt.includes('Do step 1 now: Add a test for the parser'))).toBe(true);
+    expect(s.buildPrompts.every((prompt) => !prompt.includes('Commit the changes'))).toBe(true);
   });
 });
