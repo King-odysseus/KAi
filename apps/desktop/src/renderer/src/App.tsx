@@ -3493,7 +3493,7 @@ export function App(): ReactNode {
         onOpenTour={() => setTourListOpen((open) => !open)}
         tourListOpen={tourListOpen}
       />
-      {view === 'workspace' && openConversations.length > 0 && (
+      {view === 'workspace' && (openConversations.length > 0 || activeProject) && (
         <nav className="conversation-tab-strip" role="tablist" aria-label="Open conversations">
           {openConversations.map((conversation) => {
             const running = runningConversationIds.includes(conversation.id);
