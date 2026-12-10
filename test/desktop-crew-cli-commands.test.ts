@@ -23,6 +23,26 @@ describe('a command-line Claude in a crew while the person is away', () => {
     expect(claudeCrewPermissions('check').allowed).not.toContain('Bash(mkdir *)');
   });
 
+  it('admits the staging and commit a run on its own may make in a repository, and still denies the push', () => {
+    const args = buildAgentArgs({ ...base, autonomy: 'autoEdit', crewCommands: 'build', canCommit: true }, '/p');
+    const allowed = between(args, '--allowedTools', '--disallowedTools');
+    expect(allowed).toEqual(expect.arrayContaining(['Bash(git add*)', 'Bash(git commit*)', 'PowerShell(git commit*)']));
+    expect(allowed).not.toContain('Bash(git push*)');
+    expect(args.slice(args.indexOf('--disallowedTools'))).toContain('Bash(git push*)');
+  });
+
+  it('admits the plain push too with a remote, and the read-only list still admits neither', () => {
+    const args = buildAgentArgs({ ...base, autonomy: 'autoEdit', crewCommands: 'build', canCommit: true, canPush: true }, '/p');
+    const allowed = between(args, '--allowedTools', '--disallowedTools');
+    expect(allowed).toEqual(expect.arrayContaining(['Bash(git commit*)', 'Bash(git push*)', 'PowerShell(git push*)']));
+    expect(args.slice(args.indexOf('--disallowedTools'))).not.toContain('Bash(git push*)');
+    // A Lead or reviewer is never given the commit or the push, even when the project admits both.
+    const checks = claudeCrewPermissions('check', { commit: true, push: true });
+    expect(checks.allowed).not.toContain('Bash(git commit*)');
+    expect(checks.allowed).not.toContain('Bash(git push*)');
+    expect(checks.denied).toContain('Bash(git push*)');
+  });
+
   it('changes nothing when the crew did not ask for it', () => {
     const args = buildAgentArgs({ ...base, autonomy: 'plan' }, '/p');
     expect(args).not.toContain('--allowedTools');
