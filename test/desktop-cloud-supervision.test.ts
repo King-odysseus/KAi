@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CloudSupervisionObserver, parseSupervisionReply, safeSupervisionExcerpt, screenSupervisorInstruction, shellCommandWrites, supervisionEligibility, supervisionPrompt, supervisionTrigger, type SupervisionActivity } from '../apps/desktop/src/main/cloud-supervision';
+import { CloudSupervisionObserver, parseSupervisionReply, safeSupervisionExcerpt, screenSupervisorInstruction, shellCommandWrites, softenFirstStop, supervisionEligibility, supervisionPrompt, supervisionTrigger, type SupervisionActivity } from '../apps/desktop/src/main/cloud-supervision';
 
 const state = (patch: Partial<SupervisionActivity> = {}): SupervisionActivity => ({
   rounds: 0, sinceLookMs: 0, changedFiles: [], previousFiles: [], planWritten: false, firstPlanLookDone: false,
@@ -225,5 +225,31 @@ describe('cloud supervision policy', () => {
     expect(safeSupervisionExcerpt('src/config.ts', 'key sk-abcdefghijklmnop1234')).toContain('[redacted]');
     const prompt = supervisionPrompt({ task: 't'.repeat(8_000), acceptance: [], files: [], declined: [], plan: '', calls: [], changed: [], reason: 'test' });
     expect(prompt.length).toBeLessThanOrEqual(6_000);
+  });
+});
+
+describe('softenFirstStop', () => {
+  const stop = { action: 'stop' as const, instruction: 'The run cannot be supervised.' };
+  const redirect = { action: 'redirect' as const, instruction: 'Run the focused check.' };
+  const carryOn = { action: 'continue' as const, instruction: 'Carry on.' };
+
+  it('turns the first stop of a run into a redirect that carries the reason', () => {
+    const softened = softenFirstStop(stop, 0);
+    expect(softened.action).toBe('redirect');
+    expect(softened.instruction).toContain('The supervisor would stop this run: The run cannot be supervised.');
+    expect(softened.instruction).toContain('say in one or two sentences what is missing or blocking');
+    expect(softened.instruction).toContain('if you cannot, stop and report why');
+  });
+
+  it('obeys a second stop in the same run as written', () => {
+    expect(softenFirstStop(stop, 1)).toEqual(stop);
+    expect(softenFirstStop(stop, 2)).toEqual(stop);
+  });
+
+  it('never touches a continue or a redirect', () => {
+    expect(softenFirstStop(carryOn, 0)).toEqual(carryOn);
+    expect(softenFirstStop(redirect, 0)).toEqual(redirect);
+    expect(softenFirstStop(carryOn, 1)).toEqual(carryOn);
+    expect(softenFirstStop(redirect, 3)).toEqual(redirect);
   });
 });

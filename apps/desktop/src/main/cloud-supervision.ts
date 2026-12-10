@@ -78,6 +78,22 @@ export function forgetSupervisionStop(conversationId: string): void {
   stopsByConversation.delete(conversationId);
 }
 
+/**
+ * The first stop a run receives becomes a redirect: the builder is asked to say what is missing or blocking before
+ * going on, so a stop caused by a blank the reviewer was shown — scope KAI itself left empty — does not end the run.
+ * Any stop after the first is obeyed as written. Only a stop is ever softened; other replies pass through untouched.
+ */
+export function softenFirstStop(
+  reply: { action: 'continue' | 'redirect' | 'stop'; instruction: string },
+  stopsSoFar: number,
+): { action: 'continue' | 'redirect' | 'stop'; instruction: string } {
+  if (reply.action !== 'stop' || stopsSoFar > 0) return reply;
+  return {
+    action: 'redirect',
+    instruction: `The supervisor would stop this run: ${reply.instruction}. Before going on, say in one or two sentences what is missing or blocking. Then carry on if you can; if you cannot, stop and report why.`,
+  };
+}
+
 /** The shared gate used by the run coordinator before it creates a reviewer call. */
 export function supervisionEligibility(input: {
   builderOnOwnHardware: boolean;

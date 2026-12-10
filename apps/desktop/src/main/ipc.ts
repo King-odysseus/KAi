@@ -102,7 +102,7 @@ import { buildProjectContext, namedPaths } from './context-builder';
 import { resolveApiConnection, withGatewayProfile } from './api-connection';
 import type { DesktopDirectProviderRuntime, DirectApiApprovalPort, DirectApiApprovalRequest } from './direct-provider-runtime';
 import { awaitsTheUser } from './direct-provider-runtime';
-import { isWriteWarningReason, parseSupervisionReply, rememberSupervisionStop, supervisionEligibility, supervisionPrompt, type RuntimeSupervisionCall } from './cloud-supervision';
+import { isWriteWarningReason, parseSupervisionReply, rememberSupervisionStop, softenFirstStop, supervisionEligibility, supervisionPrompt, type RuntimeSupervisionCall } from './cloud-supervision';
 import { decideItsOwnApproval, decideRunHealthQuestion, itsOwnCliCommands, safestChoicePrompt } from './run-on-its-own-policy';
 import { lastReplyObject } from './reply-json';
 import { applyExecutionRulesToRequest, buildExecutionRulesBriefing, compactRules, injectRulesIntoProjects, plainDashes, RULES_MARKER, instructionsForTask, shouldCarryRules, withAutopilotException, withBuildException, withCrewException, withCrewReadOnlyException, withNoRemoteException } from './execution-rules';
@@ -3069,6 +3069,8 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
       });
       if (eligibility.eligible && choice.target) {
         const reviewer = choice.target;
+        // Stops this run has obeyed so far: the first is softened into a redirect, the rest are obeyed (softenFirstStop).
+        let supervisorStops = 0;
         const consult: RuntimeSupervisionCall = async ({ reason, round }, signal) => {
           if (signal.aborted || (request.maxCostUsd !== undefined && builderMeasuredCostUsd + supervisionCostUsd >= request.maxCostUsd)) return null;
           const brief = runBriefFor(request.conversationId);
@@ -3119,12 +3121,17 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
             supervisionCostUsd += lookCostUsd;
             supervisionCostEvents.push(...costs.map((event) => ({ ...event, taskId: conversation.id })));
             const parsed = reviewed.status === 'completed' ? parseSupervisionReply(reviewed.output) : null;
+            // Every stop is logged with the exact prompt the reviewer saw, so each one can be checked afterwards.
+            if (parsed?.action === 'stop') context.logger.warn('internal', 'Cloud supervision said stop', `${snapshot}\nReply: ${parsed.instruction}`);
             // A stop is recorded as a typed decision while it is still one: the runtime only surfaces it as an
             // ordinary failed turn, and the Architect loop must end the run with the supervisor's reason instead of
             // retrying the turn (KAI-FIX-REPORT F4). The instruction is model-written, so the record — not the
-            // failure message — is what tells the stop apart.
-            if (parsed?.action === 'stop') rememberSupervisionStop(request.conversationId, parsed.instruction);
-            return parsed ? { ...parsed, costUsd: lookCostUsd } : null;
+            // failure message — is what tells the stop apart. The first stop of a run is softened into a redirect
+            // first: the builder says what is missing before the run ends, and only a stop after the first is obeyed.
+            const effective = parsed ? softenFirstStop(parsed, supervisorStops) : null;
+            if (parsed?.action === 'stop') supervisorStops += 1;
+            if (effective?.action === 'stop') rememberSupervisionStop(request.conversationId, effective.instruction);
+            return effective ? { ...effective, costUsd: lookCostUsd } : null;
           } catch {
             return null;
           }
