@@ -43,7 +43,9 @@ import {
   stepPrompt,
   nothingLeftMessage,
   readyToCommit,
+  forgetRunBrief,
 } from './architect-loop';
+import { forgetSupervisionStop, takeSupervisionStop } from './cloud-supervision';
 import { stepFilePath } from './step-file';
 import { formatDuration } from './autopilot';
 import type { WorkState } from './work-state';
@@ -580,6 +582,9 @@ export class DesktopAutoSession {
           // Stopped, not broken. Auto stops with it, and says so, rather than counting it towards the failures that
           // would park the session on a person.
           if (turn.cancelled) return this.settle(conversationId, owner, 'stopped', 'The run was stopped, so Auto stopped too.');
+          // The cloud supervisor may have stopped the run on purpose; that decision stands, so Auto stops with it.
+          const supervisorStop = takeSupervisionStop(conversationId);
+          if (supervisorStop) return this.settle(conversationId, owner, 'failed', `Cloud supervision stopped this run: ${supervisorStop}`);
           this.record(conversationId, owner, 'warn', `The turn ended with an error: ${turn.error.slice(0, 300)}`);
           const turnSignature = `turn:${turn.error.slice(-400)}`;
           if (await this.noteFailure(input, active, turnSignature)) continue;
@@ -1295,6 +1300,8 @@ export class DesktopAutoSession {
     state.waitDetail = null;
     this.record(conversationId, owner, phase === 'failed' ? 'warn' : 'info', message);
     this.phase(conversationId, owner, phase, message);
+    forgetSupervisionStop(conversationId);
+    forgetRunBrief(conversationId);
     // A split run leaves the conversation recorded as whichever role ran last; put the composer's own choices back.
     const run = this.runs.get(conversationId);
     if (run?.architect) void Promise.resolve(this.ports.restoreComposer?.(conversationId, run.architect.composer)).catch(() => undefined);

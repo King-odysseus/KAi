@@ -10,6 +10,7 @@ import {
   type PlanItem,
 } from '@kai/contracts';
 import { DesktopAutoSession, MAX_SPLIT_DEPTH, parseAutoSplitDirective, type AutoSessionPorts, type AutoWindowPort } from '../apps/desktop/src/main/auto-session';
+import { forgetSupervisionStop, rememberSupervisionStop } from '../apps/desktop/src/main/cloud-supervision';
 
 const CONVERSATION = 'conv-1';
 
@@ -440,6 +441,32 @@ describe('desktop auto session', () => {
 
     expect(final.phase).not.toBe('stopped');
     expect(final.message).toContain('The provider refused the request');
+  });
+
+  it('stops with the cloud supervisor when it stopped the run on purpose, instead of retrying the turn', async () => {
+    // The supervisor's stop is a decision, not a broken turn: Auto used to read it as any failed turn and count it
+    // towards retries, step-ins and a fresh attempt — working against the decision it was told to carry out.
+    rememberSupervisionStop(CONVERSATION, 'no scope');
+    const h = harness({ check: () => false, changedFiles: () => [], agent: () => ({ status: 'failed' as const, output: '', error: 'The turn ended before any work was done.' }) });
+    await start(h);
+    const final = await settled(h);
+
+    expect(final.phase).toBe('failed');
+    expect(final.message).toContain('no scope');
+    // The failed turn ended the run: no second turn, no step-in, no fresh attempt.
+    expect(h.prompts).toHaveLength(1);
+  });
+
+  it('still works a failed turn through the old path when no stop was recorded', async () => {
+    forgetSupervisionStop(CONVERSATION);
+    const h = harness({ check: () => false, changedFiles: () => [], agent: () => ({ status: 'failed' as const, output: '', error: 'The provider refused the request.' }) });
+    await start(h);
+    const final = await settled(h);
+
+    expect(final.phase).not.toBe('failed');
+    // It went through noteFailure, the step-in and the fresh attempt, and parked on the person at the end.
+    expect(final.phase).toBe('waiting-for-you');
+    expect(h.prompts.length).toBeGreaterThan(1);
   });
 
   it('parks on a turn cap rather than ending the run, and carries on when resumed', async () => {
