@@ -6,6 +6,7 @@ import type { CrewRunnerPorts } from '../apps/desktop/src/main/crew-runner';
 import type { ParallelSession } from '../apps/desktop/src/main/parallel-session';
 import { parsePlan, planPrompt, reviewPrompt } from '../apps/desktop/src/main/crew-prompts';
 import { askTaskSpend, awayEligible, guideCrewRun, helperChoiceFor, parseReview, setAway } from '../apps/desktop/src/main/crew-engine';
+import { rememberSupervisionStop } from '../apps/desktop/src/main/cloud-supervision';
 
 /** How the fake Lead recognises being asked to split a card that kept being cut off. */
 const SPLIT_ASK = 'The local builder was cut off repeatedly';
@@ -523,6 +524,54 @@ describe('crew runner', () => {
     expect(taskCallCwds.at(-1)).toBeUndefined();
     expect(run.tasks.map((task) => task.status)).toEqual(['accepted', 'accepted']);
     expect(run.tasks.find((task) => task.id === 'api')?.round).toBe(2);
+  });
+
+  it('sends a task the cloud supervisor stopped straight to the Lead with the reason, not down the silent-retry path', async () => {
+    const f = fixture({
+      plan: [JSON.stringify({ tasks: [
+        { id: 'ui', title: 'Settings page', role: 'builder', description: 'Build settings UI', acceptance: ['Page renders'], dependsOn: [] },
+        { id: 'api', title: 'Settings API', role: 'builder', description: 'Build settings endpoint', acceptance: ['Endpoint responds'], dependsOn: [] },
+      ] })],
+      stuck: ['{"decision":"retry","guidance":"Check the supervision scope before building again."}'],
+    });
+    f.ports.worktrees = {
+      prepare: async () => ({
+        checkout: async (id) => `C:/isolated/${id}`,
+        commit: async (id) => `commit-${id}`,
+        filesChanged: async (commit) => [`src/${commit}.ts`],
+        integrate: async (commits) => ({ conflicts: [], applied: commits.map((item) => item.stepId), integrationCommit: 'merged', skipped: [] }),
+        dispose: async () => undefined,
+      } satisfies ParallelSession),
+    };
+    let stoppedConversations = 0;
+    const createConversation = f.ports.createConversation;
+    f.ports.createConversation = async (projectId, title, origin) => {
+      if (title.startsWith('Crew task:')) {
+        const id = `conv_supervisor_stop_${stoppedConversations++}`;
+        rememberSupervisionStop(id, 'no scope');
+        return { id };
+      }
+      return createConversation(projectId, title, origin);
+    };
+    let apiAttempts = 0;
+    const runAgent = f.ports.runAgent;
+    f.ports.runAgent = async (request, owner, options) => {
+      if (request.displayText === 'Build: Settings API') {
+        apiAttempts += 1;
+        if (apiAttempts === 1) return { conversation: {} as never, status: 'failed', output: '', error: 'The agent stopped without finishing.', costUsd: 0 };
+      }
+      return runAgent(request, owner, options);
+    };
+
+    const started = await f.runner.start({ projectId: 'p1', goal: 'Build settings', config: f.config }, 1);
+    const run = await runToIdle(f.runner, started.id);
+
+    // The first failure of the stopped task went to the Lead at once, with the supervisor's reason, instead of a silent retry.
+    const asked = f.requests.filter((request) => request.prompt.includes('A task has failed or been sent back too many times'));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.prompt).toContain('Cloud supervision stopped this task: no scope');
+    expect(run.tasks.find((task) => task.id === 'api')?.status).toBe('accepted');
+    expect(run.status).toBe('completed');
   });
 
   it('keeps independent tasks serial and explains the fallback when the project has no worktree support', async () => {

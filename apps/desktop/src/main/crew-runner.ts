@@ -12,6 +12,7 @@ import type { ParallelSession } from './parallel-session';
 import { implementerIsStuck, repeatsItself, stuckReason } from './architect-loop';
 import { readReplyObjects } from './reply-json';
 import { decideItsOwnApproval, decideRunHealthQuestion, parseApprovalArguments } from './run-on-its-own-policy';
+import { takeSupervisionStop } from './cloud-supervision';
 
 export interface CrewRunnerPorts {
   settings?(): Promise<AppSettings>;
@@ -1104,7 +1105,7 @@ export class DesktopCrewRunner {
       if (role) run = startTask(run, task.id, role.id, at());
     }
     await this.commit(active, run);
-    type Outcome = { taskId: string; status: 'success' | 'failed' | 'checkFailed'; commit?: string; files: string[]; output: string; costUsd: number; supervision: string[]; error?: string; checkOutput?: string };
+    type Outcome = { taskId: string; status: 'success' | 'failed' | 'checkFailed'; commit?: string; files: string[]; output: string; costUsd: number; supervision: string[]; error?: string; checkOutput?: string; supervisorStopped?: string };
     const outcomes = new Map<string, Outcome>();
     const tiers = new Map<string, { tier: 'local' | 'cloud'; escalated: boolean; label: string; attempts: number }>();
     try {
@@ -1134,7 +1135,8 @@ export class DesktopCrewRunner {
           if (active.cancelled) return;
           const supervision = result.conversation?.events?.flatMap((event) => event.type === 'notice' && event.message.startsWith('Cloud supervision') ? [event.message] : []) ?? [];
           if (result.status === 'failed') {
-            outcomes.set(task.id, { taskId: task.id, status: 'failed', files: [], output: result.output, costUsd: result.costUsd ?? 0, supervision, error: result.error ?? 'The agent stopped without finishing.' });
+            const stopped = takeSupervisionStop(conversationId);
+            outcomes.set(task.id, { taskId: task.id, status: 'failed', files: [], output: result.output, costUsd: result.costUsd ?? 0, supervision, error: result.error ?? 'The agent stopped without finishing.', supervisorStopped: stopped });
             return;
           }
           if (active.run.config.checkCommand && !active.baselineFailing) {
@@ -1180,6 +1182,10 @@ export class DesktopCrewRunner {
           await this.commit(active, counted);
         }
         if (outcome.status === 'failed') {
+          if (outcome.supervisorStopped) {
+            await this.recordFailure(active, addSpend(active.run, task.id, outcome.costUsd, at()), task.id, `Cloud supervision stopped this task: ${outcome.supervisorStopped}`, true);
+            continue;
+          }
           await this.recordFailure(active, addSpend(active.run, task.id, outcome.costUsd, at()), task.id, outcome.error ?? 'The agent stopped without finishing.');
           continue;
         }
