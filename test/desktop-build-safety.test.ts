@@ -45,6 +45,15 @@ describe('desktop build command safety', () => {
     expect(buildCommandRisk(command)).toBeNull();
   });
 
+  it.each(['git update-index --refresh', 'git update-index -q --refresh', 'git update-index --really-refresh', 'git update-index -q --really-refresh', 'git -C repo update-index --refresh'])('allows a refresh of what Git cached: %s', (command) => {
+    expect(buildCommandRisk(command)).toBeNull();
+  });
+
+  it.each(['git update-index --assume-unchanged a.js', 'git update-index --skip-worktree a.js', 'git update-index --remove a.js', 'git update-index --refresh --assume-unchanged a.js', 'git update-index', 'git update-index -q', 'git update-index --force-remove a.js', 'git update-index --cacheinfo 100644,abc,a.js', 'git update-index --refresh a.js'])('refuses an update-index that is not a refresh: %s', (command) => {
+    expect(buildCommandRisk(command)?.kind).toBe('destructive');
+    expect(buildCommandRisk(command)?.reason).toContain('only `git update-index --refresh` is allowed');
+  });
+
   it('leaves Git unable to push to another computer, even from inside a script', async () => {
     const root = await repository();
     await git(root, ['remote', 'add', 'origin', 'https://example.invalid/repo.git']);

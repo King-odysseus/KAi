@@ -135,6 +135,14 @@ function gitRisks(args: string[]): Risk[] {
   if (sub === 'symbolic-ref') return words.length > 1 || flagged(/^(?:-d|--delete)$/) ? blocked : [];
   if (sub === 'reflog') return words[0] === 'expire' || words[0] === 'delete' ? [destructive('removing Git history')] : [];
   if (sub === 'submodule') return !words.length || words[0] === 'status' || words[0] === 'update' || words[0] === 'init' ? [] : [destructive('a submodule command that can change or run things')];
+  // Only the refresh form is safe: it re-reads file stats and leaves the index holding what it did. The others assume,
+  // skip, add or drop entries, which hides changes or loses them from the index.
+  if (sub === 'update-index') {
+    const refreshing = flagged(/^(?:--refresh|--really-refresh)$/);
+    return !words.length && refreshing && rest.every((arg) => /^(?:--refresh|--really-refresh|-q)$/i.test(arg))
+      ? []
+      : [destructive('git update-index can hide or drop changes: only `git update-index --refresh` is allowed')];
+  }
   // Anything else may be an alias set up on this computer.
   return KNOWN_GIT.has(sub) ? [] : [destructive(`git ${sub} is not a command KAI knows, and may be an alias for anything`)];
 }
