@@ -1593,3 +1593,103 @@ describe('the brief stays inside the task', () => {
     expect(s.buildPrompts.every((prompt) => !prompt.includes('Commit the changes'))).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// One place showing how the split handles the situations that broke real runs with weaker models. Cases KAI does not
+// handle yet are `it.fails`: the suite stays green today, and the day a fix lands vitest reports the case as
+// unexpectedly passing, and it is switched to a plain `it`.
+
+describe('weak-model bench: Workspace split', () => {
+  // A check-only task changes nothing by design; a weak run once read that as a stuck Implementer and stopped.
+  it('finishes a check-only task whose brief expects no file changes, without calling the no-change turn stuck', async () => {
+    const checkOnly = `Here is the plan.\n${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ goal: 'Verify the tests', files: [], doneChecks: ['the four test files pass'] })}`;
+    const s = scripted({ unchanged: true, planOutput: checkOnly, built: ['All four test files pass.'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.log.some((entry) => entry.text.includes('changed nothing in the project'))).toBe(false);
+    expect(final.phase).toBe('finished');
+  });
+
+  // Two unreadable planning replies in a row end the run instead of building from a brief that does not exist.
+  it('fails with the reason when both planning replies are unreadable, and never starts the Implementer', async () => {
+    const s = scripted({ planOutputs: ['First bad reply.', 'Second bad reply.'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('failed');
+    expect(final.message).toMatch(/could not produce a readable brief/);
+    expect(s.buildPrompts).toHaveLength(0);
+    for (const request of s.requests) expect(request.freshSession).toBe(true);
+  });
+
+  // An unreadable first reply is not the end: the retry is told exactly what was wrong, and the run carries on.
+  it('carries on after an unreadable first reply, and tells the Architect why in the second prompt', async () => {
+    const s = scripted({ planOutputs: ['I am not able to plan this task.', brief()] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    const retry = s.architectPrompts[1]!;
+    expect(retry).toContain('could not be read as a brief');
+    expect(retry).toContain(briefParseFailure('I am not able to plan this task.')!);
+    expect(s.buildPrompts[0]).toContain(BRIEF.goal);
+  });
+
+  // A supervision stop is the reviewer's decision, not a glitch: the run ends with the reason and is never retried.
+  it('ends the run with the supervisor\'s reason when supervision stops the first build, without retrying', async () => {
+    const s = scripted({ supervisionStopFirstBuild: 'no scope' });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('failed');
+    expect(final.message).toContain('no scope');
+    expect(s.builds()).toBe(1);
+    expect(final.log.some((entry) => entry.text.includes('Trying that turn once more'))).toBe(false);
+  });
+
+  // A weak model writes "Commit the changes" even when the task says "Do not commit."; KAI drops the step and says so.
+  it('drops a commit step when the task forbids committing, and never sends it to the Implementer', async () => {
+    const commitStep = `Plan.\n${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ ...BRIEF, steps: ['Commit the changes', 'In src/parser.ts, add parse()'] })}`;
+    const s = scripted({ planOutput: commitStep });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split({ implementer: LOCAL }), { prompt: 'Fix the parser bug. Do not commit.' }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(final.log.some((entry) => /KAI dropped a brief step/.test(entry.text))).toBe(true);
+    expect(s.buildPrompts.length).toBeGreaterThan(0);
+    expect(s.buildPrompts.every((prompt) => !prompt.includes('Commit the changes'))).toBe(true);
+  });
+
+  // A weak model names a folder outside the open project; KAI warns before planning so the run is not blind to it.
+  it('warns when the task names a folder outside the open project', async () => {
+    const s = scripted({ projectRoot: 'C:\\Work\\App' });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split(), { prompt: 'Fix the parser in "C:\\Work\\App U0".' }), 1);
+    const final = await finish(loop);
+    const warning = final.log.find((entry) => entry.text.includes('outside the open project'));
+    expect(warning).toBeDefined();
+    expect(warning?.text).toContain('C:\\Work\\App');
+  });
+
+  // Weak models wrap the brief JSON in a ```json code fence after the sentinel line; KAI reads it anyway.
+  it('reads a brief whose JSON is wrapped in a code fence after the sentinel', async () => {
+    const fenced = `Here is the plan.\n${ARCHITECT_BRIEF_SENTINEL}\n\`\`\`json\n${JSON.stringify(BRIEF)}\n\`\`\``;
+    const s = scripted({ planOutput: fenced });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(s.buildPrompts[0]).toContain(BRIEF.goal);
+  });
+
+  // Weak models add a closing sentence after the brief JSON; KAI reads the brief and ignores the words after it.
+  it('reads a brief followed by a closing sentence after the JSON', async () => {
+    const s = scripted({ planOutput: `${brief()}\nLet me know if you need more.` });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(s.buildPrompts[0]).toContain(BRIEF.goal);
+  });
+});
