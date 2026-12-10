@@ -1704,6 +1704,9 @@ async function startApplication(): Promise<void> {
       return { passed: check.exitCode === 0, exitCode: check.exitCode, output: check.output };
     },
     suggestCheck: async (projectId: string) => suggestTestCommand(await projectRootFor(projectId)),
+    // The open project's folder, so a run can warn when the task names a folder outside it: KAI watches changes,
+    // runs its terminal and keeps its notes in the open project only, and work elsewhere can look like no change.
+    projectRoot: async (projectId: string) => await projectRootFor(projectId).catch(() => null),
     restoreComposer: restoreComposerRecord,
     ready: roleReadiness,
     // A fingerprint of every changed file's actual content, for "did this turn change anything". The review material

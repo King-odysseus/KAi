@@ -39,6 +39,7 @@ import { forgetSupervisionStop, safeSupervisionExcerpt, SupervisionStoppedError,
 import { NOTES_HEADING, stepFilePath } from './step-file';
 import { testGuardNote, weakenedTestFlags } from './test-guard';
 import { mentionsServerBlocker, scopedServerRule, scopeServerRules, type Offer } from './project-servers';
+import { foreignFolders, type ForeignFolder } from './task-folders';
 export { repeatsItself };
 
 /**
@@ -413,7 +414,23 @@ export function nothingLeftMessage(brief: ArchitectBrief, publishNote: string | 
   return `Nothing left to build: ${brief.goal}${readyToCommit(publishNote)}`;
 }
 
-export function planPrompt(task: string, label: string, workerLabel?: string, smallBuilder?: boolean, publishNote?: string | null): string {
+/**
+ * The log line for a task that names a folder outside the open project. KAI watches changes, runs its terminal and
+ * keeps its notes in the open project only, so real work in another folder reads as no change at all; the person is
+ * told what that means and how to work there instead. A warning, never a stop.
+ */
+export function foreignFolderWarning(folders: readonly ForeignFolder[], root: string): string {
+  const many = folders.length > 1;
+  return `The task names ${many ? `${folders.length} folders` : 'a folder'} outside the open project: ${folders.map((folder) => folder.asWritten).join('; ')}. KAI tracks changes, runs its terminal and keeps its notes in the open project (${root}) only, so work ${many ? 'there' : 'in that folder'} can look like no change. Open ${many ? 'those folders' : 'that folder'} as the project to work there.`;
+}
+
+/** The same warning, told to the Architect before it plans, so its brief accounts for the folder KAI cannot see. */
+export function foreignFolderPlanNote(folders: readonly ForeignFolder[], root: string): string {
+  const many = folders.length > 1;
+  return `The task names ${many ? `${folders.length} folders` : 'a folder'} outside the open project: ${folders.map((folder) => folder.asWritten).join('; ')}. KAI watches changes, runs commands and keeps its notes in the open project (${root}) only, so work ${many ? 'there' : 'in that folder'} can look like no change at all. Plan for it: any command for ${many ? 'those folders' : 'that folder'} must cd into ${many ? 'them' : 'it'} explicitly, and the brief must say what to check and where.`;
+}
+
+export function planPrompt(task: string, label: string, workerLabel?: string, smallBuilder?: boolean, publishNote?: string | null, foreignNote?: string | null): string {
   return [
     `[Architect · ${label}]`,
     'You are the Architect. Another agent, the Implementer, will write the code; you only plan. You are read-only: do not edit files or run commands that change anything. Read what you need to plan well.',
@@ -427,6 +444,7 @@ export function planPrompt(task: string, label: string, workerLabel?: string, sm
     ...(smallBuilder ? [STEPS_NOTE] : []),
     ...(workerLabel ? [WORKER_PLAN_NOTE(workerLabel)] : []),
     ...(publishNote ? [noPublishLine(publishNote, 'plan')] : []),
+    ...(foreignNote ? [foreignNote] : []),
   ].join('\n\n');
 }
 
@@ -756,6 +774,8 @@ export interface CoachContext {
   smallBuilder?: boolean;
   /** Why this run cannot commit or push, when it cannot; set once per run from the `publishingNote` port. */
   publishNote?: string | null;
+  /** What the task names outside the open project, and what the brief must account for; set once per run before planning. */
+  foreignNote?: string | null;
 }
 
 /**
@@ -954,7 +974,7 @@ export class ArchitectCoach {
 
   async plan(context: CoachContext, task: string): Promise<{ brief: ArchitectBrief; readable: boolean; label: string; fallbackUsed: boolean; costUsd: number }> {
     await this.publishing(context, task);
-    const answer = await this.ask(context, (label) => planPrompt(task, label, this.workerLabel(context), context.smallBuilder, context.publishNote), { ...(context.firstTurn ?? {}), splitRole: 'architect', taskText: task });
+    const answer = await this.ask(context, (label) => planPrompt(task, label, this.workerLabel(context), context.smallBuilder, context.publishNote, context.foreignNote), { ...(context.firstTurn ?? {}), splitRole: 'architect', taskText: task });
     let brief = parseBrief(answer.output);
     let costUsd = answer.costUsd;
     const failures: BriefFailure[] = [];
@@ -967,7 +987,7 @@ export class ArchitectCoach {
       this.reportBriefFailure(context, first);
       const retry = await this.ask(
         context,
-        (label) => `${planPrompt(task, label, this.workerLabel(context), context.smallBuilder, context.publishNote)}
+        (label) => `${planPrompt(task, label, this.workerLabel(context), context.smallBuilder, context.publishNote, context.foreignNote)}
 
 Your last reply could not be read as a brief: ${first.why}. Planning is your whole job here: the Implementer, not you, runs commands and edits files, so put anything that needs running or editing into the brief as steps for it. Reply with only a short brief that ends with the ${ARCHITECT_BRIEF_SENTINEL} line, and write nothing after it. The line is the marker followed by JSON of this shape, for example:
 ${ARCHITECT_BRIEF_SENTINEL} {"goal": "one or two sentences", "files": ["path/to/touch"], "doneChecks": ["a checkable statement that must be true when done"]}`,
@@ -1130,6 +1150,12 @@ export interface ArchitectLoopPorts extends ArchitectCoachPorts {
    * the person as a button beside Continue. Null when there is nothing to offer.
    */
   serverBlocker?(projectId: string): Promise<Offer | null>;
+  /**
+   * The open project's own folder, so a run can warn when the task names a folder outside it: KAI watches changes,
+   * runs its terminal and keeps its notes in the open project only, so work elsewhere can look like no change. Null
+   * when the project has no folder. Without the port, no warning is given.
+   */
+  projectRoot?(projectId: string): Promise<string | null>;
 }
 
 /** A run with its conversation settled: given, or just opened. */
@@ -1463,6 +1489,25 @@ export class ArchitectLoop {
         context.split = { ...context.split, worker: null };
       }
       let workerLabel = worker ? this.coach.label(worker) : undefined;
+
+      // The task may name a folder outside the open project: KAI watches changes, runs its terminal and keeps its
+      // notes in the open project only, so real work there can look like no change at all. Warn before planning is
+      // paid for, and tell the Architect the same, so its brief accounts for the folder KAI cannot see. A warning,
+      // never a stop.
+      if (this.ports.projectRoot) {
+        try {
+          const root = await this.ports.projectRoot(input.projectId);
+          if (root) {
+            const folders = foreignFolders(input.prompt, root);
+            if (folders.length) {
+              context.foreignNote = foreignFolderPlanNote(folders, root);
+              this.record(conversationId, owner, null, foreignFolderWarning(folders, root));
+            }
+          }
+        } catch {
+          // Reading the open project's folder is a courtesy here; a failure must not stop the run.
+        }
+      }
 
       this.phase(conversationId, owner, 'planning', 'architect', 'The Architect is planning.');
       const planned = await this.coach.plan(context, input.prompt).catch((error: unknown) => {

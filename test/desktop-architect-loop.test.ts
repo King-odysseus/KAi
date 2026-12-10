@@ -103,6 +103,8 @@ interface Script {
   suggested?: string;
   /** Agents whose subscription has hit its usage limit: every run on them fails with that message. */
   limitAgents?: string[];
+  /** The open project's folder, given when the loop should be told where the project lives. */
+  projectRoot?: string;
 }
 
 function scripted(script: Script = {}) {
@@ -162,6 +164,7 @@ function scripted(script: Script = {}) {
     cancelAgent: () => { release?.(); return true; },
     ...(script.fingerprintChanges ? { fingerprint: async () => `fp-${builds}` } : {}),
     ...(script.suggested ? { suggestCheck: async () => script.suggested! } : {}),
+    ...(script.projectRoot !== undefined ? { projectRoot: async () => script.projectRoot! } : {}),
     announce: (_owner, status) => { announced.push(structuredClone(status)); },
     now: () => Date.now(),
     agentNames: () => ({ claude: 'Claude', codex: 'Codex' }),
@@ -257,6 +260,45 @@ describe('the Architect / Implementer loop', () => {
     expect(final.round).toBe(1);
     expect(s.buildPrompts[0]).toContain('Add the parser');
     expect(s.buildPrompts[0]).toContain('parser.test.ts passes');
+  });
+
+  it('warns before planning when the task names a folder outside the open project, and tells the Architect', async () => {
+    const s = scripted({ projectRoot: 'C:\\Users\\mm\\proj' });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split(), { prompt: 'Fix the parser in "C:\\Users\\mm\\proj U0".' }), 1);
+    const final = await finish(loop);
+    const warning = final.log.find((entry) => entry.text.includes('outside the open project'));
+    expect(warning).toBeDefined();
+    // Said once, as KAI's own note in the log, naming the folder and the open project it is not in.
+    expect(final.log.filter((entry) => entry.text.includes('outside the open project'))).toHaveLength(1);
+    expect(warning?.role).toBeNull();
+    // Read back as the task wrote it, not lower-cased.
+    expect(warning?.text).toContain('C:\\Users\\mm\\proj U0');
+    expect(warning?.text).toContain('C:\\Users\\mm\\proj');
+    expect(warning?.text).toContain('Open that folder as the project to work there.');
+    // The Architect's plan prompt carries the same warning, and the cd instruction with it.
+    expect(s.architectPrompts[0]).toContain('outside the open project');
+    expect(s.architectPrompts[0]).toContain('must cd into it explicitly');
+  });
+
+  it('says nothing when the task names only folders inside the open project', async () => {
+    const s = scripted({ projectRoot: 'C:\\Users\\mm\\proj' });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split(), { prompt: 'Fix the parser in C:\\Users\\mm\\proj\\src\\parser.ts.' }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(final.log.some((entry) => entry.text.includes('outside the open project'))).toBe(false);
+    expect(s.architectPrompts[0]).not.toContain('cd into it explicitly');
+  });
+
+  it('says nothing when the task names a web route rather than a folder', async () => {
+    const s = scripted({ projectRoot: 'C:\\Users\\mm\\proj' });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split(), { prompt: 'Add the GET /settings route and fix the parser.' }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(final.log.some((entry) => entry.text.includes('outside the open project'))).toBe(false);
+    expect(s.architectPrompts[0]).not.toContain('cd into it explicitly');
   });
 
   it('keeps the Architect read-only and the Implementer on the agent that was chosen', async () => {
