@@ -105,6 +105,8 @@ interface Script {
   limitAgents?: string[];
   /** The open project's folder, given when the loop should be told where the project lives. */
   projectRoot?: string;
+  /** Why the run cannot commit or push, when it cannot. */
+  publishNote?: string;
 }
 
 function scripted(script: Script = {}) {
@@ -165,6 +167,7 @@ function scripted(script: Script = {}) {
     ...(script.fingerprintChanges ? { fingerprint: async () => `fp-${builds}` } : {}),
     ...(script.suggested ? { suggestCheck: async () => script.suggested! } : {}),
     ...(script.projectRoot !== undefined ? { projectRoot: async () => script.projectRoot! } : {}),
+    ...(script.publishNote !== undefined ? { publishingNote: async () => script.publishNote! } : {}),
     announce: (_owner, status) => { announced.push(structuredClone(status)); },
     now: () => Date.now(),
     agentNames: () => ({ claude: 'Claude', codex: 'Codex' }),
@@ -1591,6 +1594,36 @@ describe('the brief stays inside the task', () => {
     // The run works from the brief without the commit step: two steps left, run in order.
     expect(s.buildPrompts.some((prompt) => prompt.includes('Do step 1 now: Add a test for the parser'))).toBe(true);
     expect(s.buildPrompts.every((prompt) => !prompt.includes('Commit the changes'))).toBe(true);
+  });
+
+  it('leaves a brief\'s commit step for the person when the run cannot publish', async () => {
+    const note = 'This run is on its own, where KAI refuses git commit and push, and the work is left for the person to commit.';
+    const planned = { ...BRIEF, steps: ['Check the uncommitted files', 'In src/parser.ts, add parse()', 'Commit the changes'] };
+    const s = scripted({ planOutput: `Plan.\n${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify(planned)}`, publishNote: note });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split({ implementer: LOCAL }), { prompt: 'Fix the parser bug.' }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    // The Architect is told why before it plans, and the step KAI leaves behind is said once, with the reason.
+    expect(s.architectPrompts[0]).toContain(note);
+    const left = final.log.find((entry) => /KAI left a brief step/.test(entry.text));
+    expect(left?.text).toContain('"Commit the changes"');
+    expect(left?.text).toContain(note);
+    // The Implementer works from the brief without the commit step, and the run still does the rest.
+    expect(s.buildPrompts.some((prompt) => prompt.includes('Do step 1 now: Check the uncommitted files'))).toBe(true);
+    expect(s.buildPrompts.every((prompt) => !prompt.includes('Commit the changes'))).toBe(true);
+  });
+
+  it('finishes when the brief\'s only step was the commit this run cannot make', async () => {
+    const note = 'This run is on its own, where KAI refuses git commit and push, and the work is left for the person to commit.';
+    const planned = { ...BRIEF, steps: ['Commit the changes'] };
+    const s = scripted({ planOutput: `Plan.\n${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify(planned)}`, publishNote: note });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split({ implementer: LOCAL }), { prompt: 'Fix the parser bug.' }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(final.message).toMatch(/^Nothing left to build: .*Ready for you to commit: this run is on its own/);
+    expect(s.buildPrompts).toEqual([]);
   });
 });
 

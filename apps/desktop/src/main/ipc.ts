@@ -105,7 +105,7 @@ import { awaitsTheUser } from './direct-provider-runtime';
 import { isWriteWarningReason, parseSupervisionReply, rememberSupervisionStop, softenFirstStop, supervisionEligibility, supervisionPrompt, type RuntimeSupervisionCall } from './cloud-supervision';
 import { decideItsOwnApproval, decideRunHealthQuestion, itsOwnCliCommands, safestChoicePrompt } from './run-on-its-own-policy';
 import { lastReplyObject } from './reply-json';
-import { applyExecutionRulesToRequest, buildExecutionRulesBriefing, compactRules, injectRulesIntoProjects, plainDashes, RULES_MARKER, instructionsForTask, shouldCarryRules, withAutopilotException, withBuildException, withCrewException, withCrewReadOnlyException, withNoRemoteException } from './execution-rules';
+import { applyExecutionRulesToRequest, buildExecutionRulesBriefing, compactRules, injectRulesIntoProjects, plainDashes, RULES_MARKER, instructionsForTask, shouldCarryRules, withAutopilotException, withBuildException, withCrewException, withCrewReadOnlyException, withItsOwnException, withNoRemoteException } from './execution-rules';
 import type { DesktopExecutionRules } from './execution-rules';
 import { asksToPublish, publishingState } from './publishing-state';
 import type { DesktopMcpRuntime } from './mcp-runtime';
@@ -2440,6 +2440,11 @@ export async function runConversationAgent(
     crewCommits = crewRun?.config.commitWork === true;
     // The Lead, planners and reviewers only read; the session tools the rules ask for need an approval they cannot get.
     if (crewRun && request.autonomy === 'plan') authoritativeRules = withCrewReadOnlyException(authoritativeRules);
+  }
+  // A run on its own refuses commit and push itself, since nobody is there to approve a publish, while the rules call
+  // both mandatory. Build and Autopilot runs already say they never commit, so only the other runs need it.
+  if (runOnItsOwn && conversation.origin?.kind !== 'build' && conversation.origin?.kind !== 'autopilot') {
+    authoritativeRules = withItsOwnException(authoritativeRules);
   }
   // A project that was never put under git, or has no remote, has nowhere for a push to go. Every run in it, on any
   // model and from any screen, is told so inside the rules, unless the person's own words ask about committing.

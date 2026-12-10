@@ -9,10 +9,11 @@ import {
   NOT_THIS_RUN,
   withBuildException,
   withCrewException,
+  withItsOwnException,
   withNoRemoteException,
   withoutCommitStep,
 } from '../apps/desktop/src/main/execution-rules';
-import { asksToPublish, isPublishStep, publishingNote, publishingState } from '../apps/desktop/src/main/publishing-state';
+import { asksToPublish, isPublishStep, ON_ITS_OWN_NOTE, publishingNote, publishingNoteForRun, publishingState } from '../apps/desktop/src/main/publishing-state';
 import { nothingLeftMessage, noPublishLine, planPrompt, readyToCommit, reviewPrompt } from '../apps/desktop/src/main/architect-loop';
 import { planPrompt as crewPlanPrompt } from '../apps/desktop/src/main/crew-prompts';
 
@@ -61,6 +62,18 @@ describe('commit rules for runs that cannot commit', () => {
     expect(compact).not.toMatch(/ALWAYS commit and push/);
     expect(compact).toMatch(/Exception for projects without a remote/);
   });
+
+  it('replaces the commit rule in place for a run on its own', async () => {
+    const rules = await fs.readFile(bundledRulesPath, 'utf8');
+    const rewritten = withItsOwnException(rules);
+    expect(rewritten).not.toMatch(/ALWAYS commit and push/);
+    expect(rewritten).toMatch(/30\. \*\*Do not commit or push in this run\.\*\*/);
+    expect(rewritten).toMatch(/## Exception for runs on their own/);
+    expect(rewritten).toMatch(/31\. \*\*One logical change per commit\*\*/);
+    // A local model's short form keeps the exception, so the rule does not come back.
+    expect(compactRules(rewritten)).not.toMatch(/ALWAYS commit and push/);
+    expect(compactRules(rewritten)).toMatch(/Exception for runs on their own/);
+  });
 });
 
 describe('publishing state', () => {
@@ -92,6 +105,22 @@ describe('publishing state', () => {
     expect(publishingNote('no-repo')).toMatch(/not a git repository/);
     expect(publishingNote('no-remote')).toMatch(/no remote/);
     expect(publishingNote('remote')).toBeNull();
+  });
+
+  it('tells a run on its own it cannot publish, even when the task asks to commit', () => {
+    const asked = { task: 'commit this and push it', state: 'remote' as const };
+    expect(publishingNoteForRun({ ...asked, onItsOwn: true })).toBe(ON_ITS_OWN_NOTE);
+    // The same project and request, not on its own: the commit stays in play.
+    expect(publishingNoteForRun(asked)).toBeNull();
+    // A Crew whose runner commits is not stopped by the conversation's own-run setting.
+    expect(publishingNoteForRun({ ...asked, originKind: 'crew', crewCommits: true, onItsOwn: true })).toBeNull();
+    // The run kinds that never publish keep their own wording.
+    expect(publishingNoteForRun({ ...asked, originKind: 'build' })).toMatch(/build run/);
+    expect(publishingNoteForRun({ ...asked, originKind: 'autopilot' })).toMatch(/Autopilot/);
+    expect(publishingNoteForRun({ ...asked, originKind: 'crew', crewCommits: false })).toMatch(/Crew's builders do not commit/);
+    // And the project's own state still decides when the run could publish.
+    expect(publishingNoteForRun({ task: 'continue', state: 'no-remote' })).toMatch(/no remote/);
+    expect(publishingNoteForRun({ task: 'continue', state: 'remote' })).toBeNull();
   });
 
   it('leaves the rules alone when the person asks about committing', () => {
@@ -129,6 +158,15 @@ describe('the Architect when the run cannot commit', () => {
     expect(readyToCommit(null)).toBe('');
     expect(readyToCommit(note)).toBe(' Ready for you to commit: this is a build run, and KAI never commits or pushes in one.');
     expect(nothingLeftMessage(brief, note)).toMatch(/^Nothing left to build: Ledger page built Ready for you to commit/);
+  });
+
+  it('is told the same for a run on its own, and how to finish it', () => {
+    const plan = planPrompt('continue', 'Architect', undefined, false, ON_ITS_OWN_NOTE);
+    expect(plan).toContain(ON_ITS_OWN_NOTE);
+    expect(plan).toMatch(/"nothingLeft": true/);
+    expect(nothingLeftMessage(brief, ON_ITS_OWN_NOTE)).toBe(
+      `Nothing left to build: Ledger page built Ready for you to commit: this run is on its own, where KAI refuses git commit and push, and the work is left for the person to commit.`,
+    );
   });
 });
 

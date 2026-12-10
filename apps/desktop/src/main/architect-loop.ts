@@ -39,6 +39,7 @@ import { forgetSupervisionStop, safeSupervisionExcerpt, SupervisionStoppedError,
 import { NOTES_HEADING, stepFilePath } from './step-file';
 import { testGuardNote, weakenedTestFlags } from './test-guard';
 import { mentionsServerBlocker, scopedServerRule, scopeServerRules, type Offer } from './project-servers';
+import { isPublishStep } from './publishing-state';
 import { foreignFolders, type ForeignFolder } from './task-folders';
 export { repeatsItself };
 
@@ -966,21 +967,41 @@ export class ArchitectCoach {
   }
 
   /**
-   * Keeps a brief inside the task's own limits wherever it is accepted: a step that plainly contradicts a "do not
-   * commit" or "do not push" in the task is dropped, and the log says which steps went and why. Never a cut-off, and
-   * never silent.
+   * Keeps a brief inside what the run can do wherever it is accepted: a step that plainly contradicts a "do not
+   * commit" or "do not push" in the task is dropped, and so is a step that only commits or pushes when the run cannot
+   * publish at all (see `noPublishLine`). The log says which steps went and why. Never a cut-off, and never silent.
    */
   withinTaskLimits(context: CoachContext, brief: ArchitectBrief, task: string): ArchitectBrief {
     const { brief: scoped, dropped } = briefWithinTask(brief, task);
-    if (!dropped.length) return scoped;
-    const reasons = [
-      NO_COMMIT_TASK.test(task) ? 'the task says do not commit' : null,
-      NO_PUSH_TASK.test(task) ? 'the task says do not push' : null,
-    ].filter((reason): reason is string => reason !== null);
-    const message = `KAI dropped ${dropped.length === 1 ? 'a brief step' : `${dropped.length} brief steps`} that go against the task (${dropped.map((step) => `"${step}"`).join('; ')}): ${reasons.join(' and ')}.`;
-    if (context.onLog) context.onLog(message);
-    else briefFailureLog?.(message);
-    return scoped;
+    const messages: string[] = [];
+    if (dropped.length) {
+      const reasons = [
+        NO_COMMIT_TASK.test(task) ? 'the task says do not commit' : null,
+        NO_PUSH_TASK.test(task) ? 'the task says do not push' : null,
+      ].filter((reason): reason is string => reason !== null);
+      messages.push(`KAI dropped ${dropped.length === 1 ? 'a brief step' : `${dropped.length} brief steps`} that go against the task (${dropped.map((step) => `"${step}"`).join('; ')}): ${reasons.join(' and ')}.`);
+    }
+    // Chasing a commit this run cannot make is what made a finished run look stuck, round after round: the step is
+    // left for the person, and when it was the brief's only work, there is nothing left to build.
+    const leaving = context.publishNote
+      ? [...(scoped.steps ?? []), ...(scoped.routine ?? [])].filter((step) => isPublishStep(step))
+      : [];
+    let final = scoped;
+    if (leaving.length) {
+      const keep = (step: string): boolean => !isPublishStep(step);
+      final = {
+        ...scoped,
+        ...(scoped.steps ? { steps: scoped.steps.filter(keep) } : {}),
+        ...(scoped.routine ? { routine: scoped.routine.filter(keep) } : {}),
+      };
+      if ((scoped.steps?.length ?? 0) + (scoped.routine?.length ?? 0) === leaving.length) final = { ...final, nothingLeft: true };
+      messages.push(`KAI left ${leaving.length === 1 ? 'a brief step' : `${leaving.length} brief steps`} for you (${leaving.map((step) => `"${step}"`).join('; ')}): ${context.publishNote}`);
+    }
+    for (const message of messages) {
+      if (context.onLog) context.onLog(message);
+      else briefFailureLog?.(message);
+    }
+    return final;
   }
 
   async plan(context: CoachContext, task: string): Promise<{ brief: ArchitectBrief; readable: boolean; label: string; fallbackUsed: boolean; costUsd: number }> {

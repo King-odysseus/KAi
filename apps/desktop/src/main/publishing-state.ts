@@ -1,3 +1,4 @@
+import type { ConversationOrigin } from '@kai/contracts';
 import { git } from './checkpoints';
 
 /**
@@ -45,6 +46,40 @@ export function publishingNote(state: PublishingState): string | null {
   if (state === 'no-repo') return 'This project is not a git repository, so there is nothing to commit to and nothing to push.';
   if (state === 'no-remote') return 'This project has no remote (no GitHub repository), so nothing can be pushed, and its changes are left for the person to commit.';
   return null;
+}
+
+/**
+ * Why a run on its own cannot commit or push: nobody is there to approve a publish, so KAI refuses those commands,
+ * whatever the project's remote allows. The same fact is written into the run's standing rules (see execution-rules).
+ */
+export const ON_ITS_OWN_NOTE = 'This run is on its own, where KAI refuses git commit and push, and the work is left for the person to commit.';
+
+/** Everything the decision needs to know about a run, gathered by its caller. */
+export interface PublishingRunFacts {
+  /** The conversation's origin, when it has one. */
+  originKind?: ConversationOrigin['kind'];
+  /** For a Crew whose builders commit: the runner commits for them, so their own commands are not the commit. */
+  crewCommits?: boolean;
+  /** The conversation is set to run on its own, which refuses commit and push commands. */
+  onItsOwn?: boolean;
+  /** The person's request: one that asks to commit or push keeps the commit in play, for a run that could make one. */
+  task: string;
+  state: PublishingState;
+}
+
+/**
+ * One plain sentence on why a run cannot commit or push, or null when it can: the run kinds that never publish first,
+ * then a run on its own (which refuses the commands even when the person asked for one), then the project itself.
+ */
+export function publishingNoteForRun(facts: PublishingRunFacts): string | null {
+  if (facts.originKind === 'build') return 'This is a build run, and KAI never commits or pushes in one.';
+  if (facts.originKind === 'autopilot') return 'This is an Autopilot run, which works on this machine only and never commits or pushes.';
+  if (facts.originKind === 'crew' && !facts.crewCommits) return "This Crew's builders do not commit; the person commits from the Crew screen.";
+  // A Crew set to commit has its runner do it, so its own runs are judged as before.
+  if (facts.onItsOwn === true && !(facts.originKind === 'crew' && facts.crewCommits === true)) return ON_ITS_OWN_NOTE;
+  if (asksToPublish(facts.task)) return null;
+  // A Crew that commits can still commit locally with no remote; only a project with no repository stops it.
+  return facts.crewCommits && facts.state !== 'no-repo' ? null : publishingNote(facts.state);
 }
 
 /**

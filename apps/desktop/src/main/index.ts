@@ -86,7 +86,7 @@ import { EditorSessionManager } from './editor-sessions';
 import { LearningBudgetGuard, LearningUsageStore } from './learning-usage';
 import { DesktopWorkflowRunner } from './workflow-runner';
 import { DesktopCrewRunner } from './crew-runner';
-import { asksToPublish, publishingNote, publishingState } from './publishing-state';
+import { publishingNoteForRun, publishingState } from './publishing-state';
 import { CrewBlockerStore } from './crew-blockers';
 import { createProjectCheckpoint, diffFromCheckpoint, git as runGit, restoreCheckpoint, restoreCheckpointFile, textDiffFileFromCheckpoint } from './checkpoints';
 import { buildGuard } from './build-guard';
@@ -1652,21 +1652,17 @@ async function startApplication(): Promise<void> {
     if (!project) throw new Error('Project not found.');
     return project.path;
   };
-  // Why a run cannot commit or push, for the Architect and for Auto's plan: the run kinds that never commit, then the
-  // project itself (never put under git, or no remote). The same facts the standing rules are rewritten from in ipc.ts.
+  // Why a run cannot commit or push, for the Architect and for Auto's plan: the run kinds that never commit, a run on
+  // its own (which refuses the commands), then the project itself (never put under git, or no remote). The same facts
+  // the standing rules are rewritten from in ipc.ts.
   const publishingNoteFor = async (projectId: string, conversationId: string, task: string): Promise<string | null> => {
-    const origin = (await conversations.get(conversationId).catch(() => null))?.origin;
-    if (origin?.kind === 'build') return 'This is a build run, and KAI never commits or pushes in one.';
-    if (origin?.kind === 'autopilot') return 'This is an Autopilot run, which works on this machine only and never commits or pushes.';
-    let crewCommits = false;
-    if (origin?.kind === 'crew') {
-      crewCommits = (await ipcContext?.crew.get(origin.runId).catch(() => null))?.config.commitWork === true;
-      if (!crewCommits) return "This Crew's builders do not commit; the person commits from the Crew screen.";
-    }
-    if (asksToPublish(task)) return null;
+    const conversation = await conversations.get(conversationId).catch(() => null);
+    const origin = conversation?.origin;
+    const crewCommits = origin?.kind === 'crew'
+      ? (await ipcContext?.crew.get(origin.runId).catch(() => null))?.config.commitWork === true
+      : false;
     const state = await publishingState(await projectRootFor(projectId)).catch(() => 'remote' as const);
-    // A Crew that commits can still commit locally with no remote; only a project with no repository stops it.
-    return crewCommits && state !== 'no-repo' ? null : publishingNote(state);
+    return publishingNoteForRun({ originKind: origin?.kind, crewCommits, onItsOwn: conversation?.runOnItsOwn === true, task, state });
   };
   // The Architect / Implementer split. One set of ports serves both Auto and a normal send, so a role is judged
   // "ready" in exactly one way: a CLI that is signed in, an API with its key, or a local server that answers.

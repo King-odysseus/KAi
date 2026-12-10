@@ -150,6 +150,21 @@ export function withBuildException(markdown: string): string {
 }
 
 /**
+ * What a run on its own is told about committing. Nobody is watching to approve a publish, so KAI refuses git commit
+ * and git push in such a run, while the standing rules call both mandatory: one run spent round after round on a commit
+ * that was refused every time, and was read as making no progress. The commit step is replaced in place, as above.
+ */
+export const ITS_OWN_EXCEPTION = [
+  '## Exception for runs on their own',
+  '',
+  'This run is on its own: nobody is watching to approve publishing, so KAI refuses git commit, git push and anything that publishes or deploys. Leave your changes in the working tree; the person commits them. Do not report a missing commit as unfinished work, and do not record proof that one was refused. If committing is all that is left, the task is finished: say so in one line. Every other rule still applies.',
+].join('\n');
+
+export function withItsOwnException(markdown: string): string {
+  return `${withoutCommitStep(markdown, NOT_THIS_RUN).trim()}\n\n${ITS_OWN_EXCEPTION}\n`;
+}
+
+/**
  * What stands where the commit rule was, for a run that does not commit. A note added at the end lost to a rule that
  * says "non-negotiable" further up: a model tried the commit, KAI refused it, and later rounds were spent proving the
  * refusal. So the rule itself is replaced, and the run is told that a commit being all that is left means it is done.
