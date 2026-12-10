@@ -1278,7 +1278,7 @@ data: {"type":"message_stop"}
   });
 
   describe('publishing commands', () => {
-    async function runFullControl(command: string, approve: boolean, autonomy: 'full' | 'custom' = 'full', askBeforePublish = false, runOnItsOwn = false) {
+    async function runFullControl(command: string, approve: boolean, autonomy: 'full' | 'custom' = 'full', askBeforePublish = false, runOnItsOwn = false, settleReason = 'Refused automatically.') {
       const projectRoot = await mkdtemp(path.join(tmpdir(), 'kai-direct-publish-'));
       temporaryDirectories.push(projectRoot);
       const bodies: Record<string, unknown>[] = [];
@@ -1306,7 +1306,7 @@ data: {"type":"message_stop"}
       );
       const asked: Array<{ tool: string; title: string; always?: boolean }> = [];
       const result = await runtime.run({ ...runRequest(), autonomy, ...(askBeforePublish ? { askBeforePublish } : {}), ...(runOnItsOwn ? { runOnItsOwn: true } : {}) }, projectRoot, undefined, undefined, {
-        ...(runOnItsOwn ? { settle: async () => ({ approved: false, reason: 'Refused automatically.' }) } : {}),
+        ...(runOnItsOwn ? { settle: async () => ({ approved: false, reason: settleReason }) } : {}),
         request: async (approval) => {
           asked.push({ tool: approval.tool, title: approval.title, ...(approval.always ? { always: true } : {}) });
           return approve;
@@ -1349,6 +1349,23 @@ data: {"type":"message_stop"}
       expect(events.some((event) => event.type === 'approval.request')).toBe(false);
       expect(followUp).toContain('Refused automatically.');
     });
+
+    it('tells a refused run that only this action was refused, that other commands still work, and never doubles the full stop', async () => {
+      // The real reason a run-on-its-own refusal carries: it already ends in a full stop, and the refusal used to
+      // add a second one and say nothing about the tools that still work.
+      const { followUp } = await runFullControl(
+        'git update-index --refresh',
+        false,
+        'full',
+        true,
+        true,
+        'Refused: git update-index is not a command KAI knows, and may be an alias for anything. This action can destroy data..',
+      );
+      expect(followUp).toContain('Not allowed: Refused: git update-index is not a command KAI knows, and may be an alias for anything. This action can destroy data. Only this one action was refused');
+      expect(followUp).not.toContain('destroy data..');
+      expect(followUp).toMatch(/every other tool and command still works/);
+      expect(followUp).not.toContain('Do not try it again');
+    }, 30_000);
 
     it.each([
       'git push origin main',

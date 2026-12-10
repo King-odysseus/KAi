@@ -4188,6 +4188,19 @@ function writingRefusal(request: AgentRunRequest, write: boolean): string | null
 const soloGatewayRuns = new Set<string>();
 export const SOLO_GATEWAY_REFUSAL = 'Helpers are not used on this gateway: it answers one request at a time, so a helper would only wait its turn. Write the code yourself.';
 
+/**
+ * What a settled refusal says to the model. The refusal is about this one action only, but a reason can arrive with
+ * its own full stop (and one path adds a second), so the join is normalised; and a bare "Not allowed" made a weak
+ * model conclude the whole gateway had cut off its shell and stop the task, so the message states that every other
+ * tool and command still works.
+ */
+function settledRefusal(reason: string): string {
+  const clean = reason.trim().replace(/\.+$/, '');
+  return `Not allowed: ${clean}. Only this one action was refused: do not retry it or a disguised version of it, `
+    + 'but every other tool and command still works. Carry on with the task another way, or if it truly cannot be done '
+    + 'without this action, say so in the report and go on with the remaining steps.';
+}
+
 /** Why no helper may be started in this run, or null when helpers are allowed. The composer's Agents choice of 1 means none. */
 function helpersOffRefusal(request: AgentRunRequest): string | null {
   if (soloGatewayRuns.has(request.conversationId)) return SOLO_GATEWAY_REFUSAL;
@@ -4614,7 +4627,7 @@ async function executeToolCalls(
       const approved = settled ? settled.approved : approvals ? await approvals.request(question) : false;
       if (!approved) {
         const reason = settled?.reason
-          ? `Not allowed: ${settled.reason} Do not try it again; work another way.`
+          ? settledRefusal(settled.reason)
           : guard.scoped
           ? `The person did not allow changing ${unagreed.join(', ')}. This task may change only: ${taskFiles.join(', ')}. Work inside those, or say why another file is needed and stop.`
           : `The person did not allow changing ${unagreed.join(', ')} in this task. Change the test instead. If the app code is really wrong, say what is wrong and stop.`;
@@ -4656,7 +4669,7 @@ async function executeToolCalls(
       });
       const approved = settled ? settled.approved : approvals ? await approvals.request(approvalRequest) : false;
       if (!approved) {
-        const reason = settled?.reason ? `Not allowed: ${settled.reason} Do not try it again; work another way.` : 'The user denied this project change.';
+        const reason = settled?.reason ? settledRefusal(settled.reason) : 'The user denied this project change.';
         // A no from the person is an answer, not a wall: counted as an attempt that did not succeed, but never as a
         // policy blockage, so a run that asked and was told no is not then called a failure.
         toolRuntime.guard.noteToolOutcome(false);
