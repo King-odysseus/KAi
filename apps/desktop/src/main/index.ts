@@ -1819,6 +1819,8 @@ async function startApplication(): Promise<void> {
     changedFilesFor: async (projectId) => (await gitOverview(await projectRootFor(projectId))).changes.map((change) => change.path),
     workState: async (projectId, base) => workState(await projectRootFor(projectId), base),
     suggestCheck: async (projectId) => suggestTestCommand(await projectRootFor(projectId)),
+    // So a task naming a folder outside the open project can be warned about before planning; a null never stops the run.
+    projectRoot: async (id) => await projectRootFor(id).catch(() => null),
     // Auto's finish signal: the agent's own plan, read fresh after every turn. A missing or unreadable plan is no
     // plan — readPlan says so rather than throwing, which leaves the check as the thing to judge by.
     readPlan: async (projectId, conversationId) => readPlan(await projectRootFor(projectId), conversationId),

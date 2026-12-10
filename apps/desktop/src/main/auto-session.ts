@@ -39,12 +39,16 @@ import {
   RunStoppedError,
   type ArchitectCoach,
   type CoachContext,
+  ArchitectBriefError,
+  foreignFolderPlanNote,
+  foreignFolderWarning,
   isSmallBuilder,
   stepPrompt,
   nothingLeftMessage,
   readyToCommit,
   forgetRunBrief,
 } from './architect-loop';
+import { foreignFolders } from './task-folders';
 import { forgetSupervisionStop, takeSupervisionStop } from './cloud-supervision';
 import { stepFilePath } from './step-file';
 import { formatDuration } from './autopilot';
@@ -140,6 +144,11 @@ export interface AutoSessionPorts {
   /** What the project's files look like against `base` (or the current commit), so a run that changed none is known. */
   workState?(projectId: string, base: string | null): Promise<WorkState | null>;
   suggestCheck(projectId: string): Promise<string | null>;
+  /**
+   * The open project's folder, so a task naming another can be warned about before planning is paid for. Null when
+   * there is no folder to compare against; a failure to read it never stops the run.
+   */
+  projectRoot?(projectId: string): Promise<string | null>;
   capability(): Promise<AutoProviderCapability>;
   /** Turns request pacing on for the Direct API runtime while a job runs, and off again after. */
   setPacer(pacer: RequestPacer | undefined): void;
@@ -395,6 +404,10 @@ export class DesktopAutoSession {
                 fallbackSaid = true;
                 this.record(conversation.id, ownerWindowId, 'warn', message);
               },
+              // The run keeps its own log of the planning turns: an unreadable brief and a dropped plan step are
+              // said in the run, not only in the app's diagnostics.
+              onBriefFailure: (message) => this.record(conversation.id, ownerWindowId, 'warn', message),
+              onLog: (message) => this.record(conversation.id, ownerWindowId, 'info', message),
             },
           }
         : null,
@@ -871,13 +884,33 @@ export class DesktopAutoSession {
     // A local builder gets the brief as steps, each its own short turn (see the Architect loop).
     arch.context.smallBuilder = isSmallBuilder(implementer, await this.ports.settings?.());
     const architectLabel = coach.label(arch.context.split.architect!);
+    // The task may name a folder outside the open project: KAI watches changes, runs its terminal and keeps its
+    // notes in the open project only, so real work there can look like no change at all. Warn before planning is
+    // paid for, and tell the Architect the same, so its brief accounts for the folder KAI cannot see. A warning,
+    // never a stop.
+    if (this.ports.projectRoot) {
+      try {
+        const root = await this.ports.projectRoot(input.projectId);
+        if (root) {
+          const folders = foreignFolders(input.prompt, root);
+          if (folders.length) {
+            arch.context.foreignNote = foreignFolderPlanNote(folders, root);
+            this.record(conversationId, owner, 'warn', foreignFolderWarning(folders, root));
+          }
+        }
+      } catch {
+        // Reading the open project's folder is a courtesy here; a failure must not stop the run.
+      }
+    }
     this.phase(conversationId, owner, 'working', `The Architect is planning (${architectLabel}).`);
-    const planned = await coach.plan(arch.context, input.prompt);
+    const planned = await coach.plan(arch.context, input.prompt).catch((error: unknown) => {
+      // The two planning turns cost what they cost even though no brief came from them.
+      if (error instanceof ArchitectBriefError) this.state(conversationId).costUsd += error.costUsd;
+      throw error;
+    });
     this.state(conversationId).costUsd += planned.costUsd;
     arch.brief = planned.brief;
-    this.record(conversationId, owner, 'info', planned.readable
-      ? `Architect (${planned.label}) wrote the brief: ${planned.brief.goal}`
-      : `${planned.label} did not return a readable brief, so the task itself is the brief.`);
+    this.record(conversationId, owner, 'info', `Architect (${planned.label}) wrote the brief: ${planned.brief.goal}`);
     return this.firstBuildPrompt(input, conversationId, active, coach.label(implementer));
   }
 

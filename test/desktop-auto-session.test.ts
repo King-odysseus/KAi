@@ -1,15 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ARCHITECT_BRIEF_SENTINEL,
   AUTO_SPLIT_SENTINEL,
   autoStartInputSchema,
   type AgentRunRequest,
   type AgentRunResult,
+  type ArchitectSplit,
   type AutoStatus,
   type ConversationRecord,
   type Plan,
   type PlanItem,
+  type RoleTarget,
 } from '@kai/contracts';
 import { DesktopAutoSession, MAX_SPLIT_DEPTH, parseAutoSplitDirective, type AutoSessionPorts, type AutoWindowPort } from '../apps/desktop/src/main/auto-session';
+import { ArchitectCoach, type ArchitectCoachPorts } from '../apps/desktop/src/main/architect-loop';
 import { forgetSupervisionStop, rememberSupervisionStop } from '../apps/desktop/src/main/cloud-supervision';
 
 const CONVERSATION = 'conv-1';
@@ -721,6 +725,90 @@ describe('auto mode and the conversation’s own provider', () => {
     await start(h, { apiConnection });
     await settled(h);
     expect(h.requests[0].apiConnection).toBeUndefined();
+  });
+});
+
+describe('auto mode with the Architect planning', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const CLAUDE: RoleTarget = { execution: 'cli', agent: 'claude', model: 'opus' };
+  const CODEX: RoleTarget = { execution: 'cli', agent: 'codex' };
+  const architectSplit = (): ArchitectSplit => ({ enabled: true, architect: CLAUDE, implementer: CODEX, fallback: null });
+
+  /** A session with a real coach over scripted Architect replies, so the planning hooks are the ones under test. */
+  function coachingHarness(options: { planOutputs?: string[]; projectRoot?: () => Promise<string | null> } = {}) {
+    const conversations = new Map<string, ConversationRecord>([[CONVERSATION, conversation(CONVERSATION)]]);
+    const architectPrompts: string[] = [];
+    let plans = 0;
+    const coachPorts: ArchitectCoachPorts = {
+      runAgent: async (request) => {
+        if (request.freshSession) {
+          architectPrompts.push(request.prompt);
+          plans += 1;
+          const output = options.planOutputs ? options.planOutputs[Math.min(plans, options.planOutputs.length) - 1]! : 'Sorry, I cannot do that.';
+          return { conversation: {} as never, status: 'completed', output, costUsd: 0.01 };
+        }
+        return { conversation: {} as never, status: 'completed', output: 'Built it.', costUsd: 0 };
+      },
+      ready: async () => ({ ready: true }),
+      reviewMaterial: async () => '',
+      agentNames: () => ({ claude: 'Claude', codex: 'Codex' }),
+    };
+    const ports: AutoSessionPorts = {
+      getConversation: async (id) => conversations.get(id) ?? null,
+      saveConversation: async (record) => { conversations.set(record.id, record); return record; },
+      createConversation: async (_projectId, title) => {
+        const record = conversation(`conv-${conversations.size + 1}`, title);
+        conversations.set(record.id, record);
+        return record;
+      },
+      runAgent: async () => ({ conversation: {} as never, status: 'completed', output: 'Built it.', costUsd: 0 }),
+      cancelAgent: () => true,
+      runCheck: async () => ({ passed: true, exitCode: 0, output: '' }),
+      readPlan: async () => null,
+      reviewPlan: async () => null,
+      checkCoverage: async () => null,
+      changedFilesFor: async () => [],
+      suggestCheck: async () => null,
+      ...(options.projectRoot ? { projectRoot: options.projectRoot } : {}),
+      capability: async () => ({ available: true, name: 'DeepSeek', model: 'deepseek-chat' }),
+      setPacer: () => undefined,
+      openConversation: () => undefined,
+      openNewTab: () => undefined,
+      announce: () => undefined,
+      now: () => Date.now(),
+    };
+    return { ports, architectPrompts, session: new DesktopAutoSession(ports, memoryWindows(), new ArchitectCoach(coachPorts)) };
+  }
+
+  it('says in the run when both Architect replies could not be read as a brief, and fails', async () => {
+    const h = coachingHarness();
+    await h.session.start(autoStartInputSchema.parse({
+      projectId: 'p1', conversationId: CONVERSATION, prompt: 'Add a parser for the config file.',
+      agent: 'claude', route: 'direct', autonomy: 'full', architect: architectSplit(),
+    }), 1);
+    const final = await settled(h);
+    expect(final.phase).toBe('failed');
+    expect(final.log.some((entry) => entry.text.includes('could not be read as a brief'))).toBe(true);
+    expect(final.message).toContain('could not produce a readable brief');
+  });
+
+  it('warns before planning when the task names a folder outside the open project, and tells the Architect', async () => {
+    const h = coachingHarness({ projectRoot: async () => 'C:\\Work\\App' });
+    await h.session.start(autoStartInputSchema.parse({
+      projectId: 'p1', conversationId: CONVERSATION, prompt: 'Fix the parser in "C:\\Other\\Project".',
+      agent: 'claude', route: 'direct', autonomy: 'full', architect: architectSplit(),
+    }), 1);
+    const final = await settled(h);
+    const warning = final.log.find((entry) => entry.text.includes('outside the open project'));
+    expect(warning).toBeDefined();
+    // Read back as the task wrote it, and naming the open project it is not in.
+    expect(warning!.text).toContain('C:\\Other\\Project');
+    expect(warning!.text).toContain('C:\\Work\\App');
+    // The Architect's plan prompt carries the same warning, with the cd instruction.
+    expect(h.architectPrompts[0]).toContain('outside the open project');
+    expect(h.architectPrompts[0]).toContain('must cd into it explicitly');
   });
 });
 
