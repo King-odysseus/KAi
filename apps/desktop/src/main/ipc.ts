@@ -3134,6 +3134,12 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
           lookLimit: settings.cloudSupervision.mostLooksPerTask,
           mode: settings.cloudSupervision.mode,
           canLook: () => request.maxCostUsd === undefined || builderMeasuredCostUsd + supervisionCostUsd < request.maxCostUsd,
+          // Read each round: a run with a check-only brief never spends a look on the write-stall warnings, and a
+          // brief planned later in the run is picked up. The check inside consult stays as a second guard.
+          expectsWrites: () => {
+            const brief = runBriefFor(request.conversationId);
+            return !brief || briefExpectsWrites(brief);
+          },
         };
       } else if (eligibility.reason !== 'Cloud supervision is off') {
         emit({ schemaVersion: 1, id: `evt_${crypto.randomUUID()}`, taskId: conversation.id, timestamp: new Date().toISOString(), agent: request.agent, type: 'notice', message: `Cloud supervision is unavailable because ${eligibility.reason}.` });

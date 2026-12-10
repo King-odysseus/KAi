@@ -67,10 +67,11 @@ describe('cloud supervision policy', () => {
   it('warns a run expected to write files when twelve rounds change nothing', async () => {
     let now = 1_000;
     const reasons: string[] = [];
+    const looks: number[] = [];
     const observer = new CloudSupervisionObserver(async (input) => {
       reasons.push(input.reason);
       return { action: 'continue', instruction: 'Carry on.' };
-    }, 6, () => now, 100, 'key-moments', undefined, undefined, true);
+    }, 6, () => now, 100, 'key-moments', undefined, (report) => { looks.push(report.look); }, () => true);
     const signal = new AbortController().signal;
     // A plan in round one, then twelve distinct read-only rounds: the only warning left to fire is the write stall.
     await observer.afterToolRound({ round: 1, calls: [{ name: 'update_plan', arguments: '{"items":[{"text":"Build it","state":"active"}]}' }], results: 'plan set' }, signal);
@@ -79,23 +80,47 @@ describe('cloud supervision policy', () => {
       await observer.afterToolRound({ round, calls: [{ name: `read_file_${round}`, arguments: `{"path":"src/file${round}.ts"}` }], results: `contents of file ${round}` }, signal);
     }
     expect(reasons).toContain('no file write in twelve tool rounds');
+    // The write-stall warning spent a look of its own: the plan look and the warning look, nothing skipped in between.
+    expect(looks).toEqual([1, 2]);
   });
 
   it('never warns a check-only run — no files to edit — that it wrote nothing', async () => {
     let now = 1_000;
     const reasons: string[] = [];
+    const looks: number[] = [];
     const observer = new CloudSupervisionObserver(async (input) => {
       reasons.push(input.reason);
       return { action: 'continue', instruction: 'Carry on.' };
-    }, 6, () => now, 100, 'key-moments', undefined, undefined, false);
+    }, 6, () => now, 100, 'key-moments', undefined, (report) => { looks.push(report.look); }, () => false);
     const signal = new AbortController().signal;
     await observer.afterToolRound({ round: 1, calls: [{ name: 'update_plan', arguments: '{"items":[{"text":"Run the checks","state":"active"}]}' }], results: 'plan set' }, signal);
     for (let round = 2; round <= 15; round += 1) {
       now += 40_000;
       await observer.afterToolRound({ round, calls: [{ name: `read_file_${round}`, arguments: `{"path":"src/file${round}.ts"}` }], results: `contents of file ${round}` }, signal);
     }
-    // Only the first-plan look happens: the write-stall warnings never fire for a run with nothing to write.
+    // Only the first-plan look happens: the write-stall warnings never fire for a run with nothing to write, and
+    // they spend no look of their own — the look count stays at the plan look.
     expect(reasons).toEqual(['the builder wrote its first step plan']);
+    expect(looks).toEqual([1]);
+  });
+
+  it('reads expectsWrites each round, so a run that starts expecting writes picks the warning up mid-run', async () => {
+    let now = 1_000;
+    let expectsWrites = false;
+    const reasons: string[] = [];
+    const observer = new CloudSupervisionObserver(async (input) => {
+      reasons.push(input.reason);
+      return { action: 'continue', instruction: 'Carry on.' };
+    }, 6, () => now, 100, 'key-moments', undefined, undefined, () => expectsWrites);
+    const signal = new AbortController().signal;
+    await observer.afterToolRound({ round: 1, calls: [{ name: 'update_plan', arguments: '{"items":[{"text":"Build it","state":"active"}]}' }], results: 'plan set' }, signal);
+    // The run's brief arrives after the first round: from then on the write-stall warning is live again.
+    expectsWrites = true;
+    for (let round = 2; round <= 13; round += 1) {
+      now += 40_000;
+      await observer.afterToolRound({ round, calls: [{ name: `read_file_${round}`, arguments: `{"path":"src/file${round}.ts"}` }], results: `contents of file ${round}` }, signal);
+    }
+    expect(reasons).toContain('no file write in twelve tool rounds');
   });
 
   it('tolerantly reads valid reply objects and rejects invalid replies', () => {

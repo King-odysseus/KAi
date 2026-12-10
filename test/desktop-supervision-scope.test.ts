@@ -149,6 +149,16 @@ describe('the write-stall warnings only apply when the task is expected to chang
     expect(briefExpectsWrites(BRIEF)).toBe(true);
   });
 
+  it('still expects writes when the goal or a step asks for a change, even with no files listed', () => {
+    // A coding task whose Architect forgot to list files must keep the write warnings.
+    expect(briefExpectsWrites({ ...CHECK_ONLY, goal: 'Fix the login bug' })).toBe(true);
+    expect(briefExpectsWrites({ ...CHECK_ONLY, goal: 'Run the suite', steps: ['Add a regression test for the fix'] })).toBe(true);
+    expect(briefExpectsWrites({ ...CHECK_ONLY, files: ['a.ts'] })).toBe(true);
+    // A brief that only runs, checks, verifies, tests or reports does not.
+    expect(briefExpectsWrites({ ...CHECK_ONLY, goal: 'Run the four test files and report' })).toBe(false);
+    expect(briefExpectsWrites({ ...CHECK_ONLY, goal: 'Check the suite', steps: ['Verify each result', 'Report the outcome'] })).toBe(false);
+  });
+
   it('lets no write warning through for a check-only brief', () => {
     expect(supervisionWriteWarningApplies(CHECK_ONLY, 'no file write in twelve tool rounds')).toBe(false);
     expect(supervisionWriteWarningApplies(CHECK_ONLY, 'no file write for ten minutes')).toBe(false);

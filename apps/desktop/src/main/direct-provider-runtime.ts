@@ -751,6 +751,11 @@ export interface DirectApiSupervisorPort {
   lookLimit?: number;
   mode?: 'key-moments' | 'close';
   canLook?: () => boolean;
+  /**
+   * Whether this run is expected to change files, read each round so it can change mid-run. False skips the two
+   * write-stall warnings before any look is spent on them, instead of letting the consult turn them down afterwards.
+   */
+  expectsWrites?: () => boolean;
   onLook?: (report: SupervisionLookReport) => void;
 }
 
@@ -1397,6 +1402,7 @@ export class DesktopDirectProviderRuntime {
         supervisor.record?.(event);
         onEvent?.(event);
       },
+      supervisor.expectsWrites,
     ) : undefined;
     // Registered before any `await` below, not after — `cancel(conversationId)` only has something to abort once
     // this exists, and the awaits below (capability, credential, proxy-route lookups) used to run first, so a

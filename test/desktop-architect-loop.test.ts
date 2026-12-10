@@ -1611,6 +1611,16 @@ describe('weak-model bench: Workspace split', () => {
     expect(final.phase).toBe('finished');
   });
 
+  // The goal mentions "fix", but the brief lists no files, so the task runs checks only; a passing turn is not stuck.
+  it('finishes a check-only task whose goal says "fix", without calling the no-change turn stuck', async () => {
+    const fixWorded = `Here is the plan.\n${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ goal: 'Run the four test files; fix only the files in that commit, and only if they fail', files: [], doneChecks: ['the four test files pass'] })}`;
+    const s = scripted({ unchanged: true, planOutput: fixWorded, built: ['All four test files pass.'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.log.some((entry) => entry.text.includes('changed nothing in the project'))).toBe(false);
+  });
+
   // Two unreadable planning replies in a row end the run instead of building from a brief that does not exist.
   it('fails with the reason when both planning replies are unreadable, and never starts the Implementer', async () => {
     const s = scripted({ planOutputs: ['First bad reply.', 'Second bad reply.'] });

@@ -124,8 +124,11 @@ export class CloudSupervisionObserver {
     private readonly mode: CloudSupervisionMode = 'key-moments',
     private readonly canLook: () => boolean = () => true,
     private readonly onLook?: (report: SupervisionLookReport) => void,
-    /** False for a run whose task is not expected to change files, which never gets the two write-stall warnings. */
-    private readonly expectsWrites: boolean = true,
+    /**
+     * Read each round, not once at construction: whether this run is expected to change files can change mid-run.
+     * False for a run whose task is not expected to change files, which never gets the two write-stall warnings.
+     */
+    private readonly expectsWrites: () => boolean = () => true,
   ) {}
 
   async afterToolRound(round: RuntimeSupervisionRound, signal: AbortSignal): Promise<RuntimeSupervisionDecision> {
@@ -151,11 +154,12 @@ export class CloudSupervisionObserver {
       const file = /(?:"path"\s*:\s*"([^"]+)"|"file"\s*:\s*"([^"]+)")/.exec(writeCall.arguments);
       if (file) this.changedFiles.add(file[1] ?? file[2]!);
     }
+    const expectsWrites = this.expectsWrites();
     const rawWarning = this.repeatedToolRounds >= 3 ? 'the same tool call repeated three times'
       : this.repeatedResultRounds >= 3 ? 'the same tool result repeated three times'
       : this.repeatedCheckFailures >= 2 ? 'the same check failed twice'
-      : this.expectsWrites && this.rounds - this.lastWriteRound >= 12 ? 'no file write in twelve tool rounds'
-      : this.expectsWrites && now - (this.lastWriteAt || this.firstRoundAt) >= 10 * 60_000 ? 'no file write for ten minutes'
+      : expectsWrites && this.rounds - this.lastWriteRound >= 12 ? 'no file write in twelve tool rounds'
+      : expectsWrites && now - (this.lastWriteAt || this.firstRoundAt) >= 10 * 60_000 ? 'no file write for ten minutes'
       : null;
     const warning = rawWarning && rawWarning !== this.lastWarningSent ? rawWarning : null;
     if (!rawWarning) this.lastWarningSent = '';

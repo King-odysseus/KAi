@@ -279,11 +279,22 @@ export function forgetRunBrief(conversationId: string): void {
   briefsByConversation.delete(conversationId);
 }
 
+/** A whole-word change ask in the goal or a step: the run is expected to change files even when no file is listed. */
+const BRIEF_CHANGE_WORD = /\b(?:add|change|edit|write|create|fix|implement|update|remove|delete|rename|refactor|replace|move)\b/i;
+
 /**
- * Whether a brief expects the run to change files. A brief with no files only runs checks or verification, so the
- * supervision warnings about a run writing nothing are not about this run (KAI-FIX-REPORT F3).
+ * Whether a brief expects the run to change files. A brief with no files whose goal and steps only run, check,
+ * verify, test or report only runs checks or verification, so the supervision warnings about a run writing nothing
+ * are not about that run (KAI-FIX-REPORT F3). A brief with no files whose goal or a step asks for a change is still
+ * expected to write — the file list alone must not silence the warnings for a coding task.
  */
 export function briefExpectsWrites(brief: ArchitectBrief): boolean {
+  if ((brief.files?.length ?? 0) > 0) return true;
+  return BRIEF_CHANGE_WORD.test(brief.goal) || (brief.steps ?? []).some((step) => BRIEF_CHANGE_WORD.test(step));
+}
+
+/** Whether a brief lists files. The stuck rule asks this, not briefExpectsWrites: a check-only task whose goal mentions "fix" changes nothing by design. */
+export function briefListsFiles(brief: ArchitectBrief): boolean {
   return (brief.files?.length ?? 0) > 0;
 }
 
@@ -1603,7 +1614,7 @@ export class ArchitectLoop {
         // is stuck only when the brief asked for file changes: a check-only brief, which lists no files, is done when
         // a turn passes its checks without editing anything.
         const treeAfter = asked || looping ? null : await this.treeSnapshot(input.projectId);
-        const changedNothing = briefExpectsWrites(brief) && treeBefore !== null && treeAfter !== null && treeBefore === treeAfter;
+        const changedNothing = briefListsFiles(brief) && treeBefore !== null && treeAfter !== null && treeBefore === treeAfter;
         const stuck = asked || looping || changedNothing;
         const reason = asked ? stuckReason(builtOutput) : looping ? 'its reply repeats the same paragraphs' : changedNothing ? 'its turn changed nothing in the project' : null;
         if (stuck) {
