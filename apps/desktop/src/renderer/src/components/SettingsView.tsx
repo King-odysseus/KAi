@@ -704,7 +704,9 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
             <SelectField label="Autonomy" value={draft.defaultAutonomy} onChange={(value) => setDraft({ ...draft, defaultAutonomy: value as AppSettings['defaultAutonomy'] })} options={ACCESS_LEVELS.map((level) => ({ value: level.value, label: level.label }))} />
             <SelectField label="Theme" value={draft.theme} onChange={(value) => setDraft({ ...draft, theme: value as AppSettings['theme'] })} options={THEME_MODES.map((item) => ({ value: item.id, label: item.label }))} />
             <NumberField label="Log entries" value={draft.logRetentionEntries} min={100} max={100000} onChange={(value) => setDraft({ ...draft, logRetentionEntries: value })} />
+            <NumberField label="Check timeout (minutes)" value={draft.checkTimeoutMinutes} min={1} max={180} onChange={(value) => setDraft({ ...draft, checkTimeoutMinutes: value })} />
           </div>
+          <p className="settings-note">How long a project check may run before KAI stops it. A check that is cut off is reported as cut off, not as a failing test, so a long suite needs a limit long enough to finish.</p>
           <p className="settings-note">{experienceProfile(draft.experienceLevel).summary} Changing the level also resets the default access to match; you can still pick any access level per chat. {ACCESS_LEVELS.find((level) => level.value === draft.defaultAutonomy)?.description}</p>
           <div className="settings-subsection">
             <div className="settings-subsection-title"><span>Cloud supervision</span></div>

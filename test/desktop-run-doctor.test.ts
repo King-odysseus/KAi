@@ -66,6 +66,12 @@ describe('diagnosing a failed run', () => {
     expect(diagnosis).toBeNull();
   });
 
+  it('names a check that reached its time limit, rather than a failing test', () => {
+    const diagnosis = failed('The check `npm test` reached its time limit before it finished, so its result is unknown.');
+    expect(diagnosis?.cause).toBe('check-timeout');
+    expect(diagnosis?.advice).toContain('Raise the check timeout');
+  });
+
   it('falls back to the exit code when that is all there is', () => {
     const diagnosis = failed('Codex exited with code 7.');
     expect(diagnosis?.cause).toBe('cli-exit');

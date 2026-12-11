@@ -897,6 +897,7 @@ export const ipcInputSchemas = {
       cloudSupervision: z.object({ mode: z.enum(['off', 'key-moments', 'close']).optional(), mostLooksPerTask: z.number().int().min(1).max(30).optional() }).strict().optional(),
       theme: themeModeSchema.optional(),
       logRetentionEntries: z.number().int().min(100).max(100_000).optional(),
+      checkTimeoutMinutes: z.number().int().min(1).max(180).optional(),
       diagnosticsEnabled: z.boolean().optional(),
       gatewayOwnHardware: z.boolean().optional(),
       gatewayEffort: z.enum(GATEWAY_EFFORTS).optional(),
@@ -1580,6 +1581,7 @@ export interface SettingsUpdate {
   cloudSupervision?: Partial<AppSettings['cloudSupervision']>;
   theme?: AppSettings['theme'];
   logRetentionEntries?: number;
+  checkTimeoutMinutes?: number;
   diagnosticsEnabled?: boolean;
   mcpServers?: AppSettings['mcpServers'];
   directApi?: Partial<AppSettings['directApi']>;

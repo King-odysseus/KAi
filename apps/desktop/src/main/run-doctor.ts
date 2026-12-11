@@ -25,6 +25,7 @@ export type RunCause =
   | 'gateway-queued'
   | 'gateway-memory'
   | 'gateway-queue-full'
+  | 'check-timeout'
   | 'cli-exit';
 
 export interface RunDiagnosis {
@@ -121,6 +122,13 @@ export function diagnoseRun(input: RunDoctorInput): RunDiagnosis | null {
       cause: 'context-exhausted',
       summary: 'The conversation no longer fits the model\'s context window.',
       advice: 'Let KAI summarise the conversation, or continue in a new one.',
+    };
+  }
+  if (/reached its time limit|was stopped at KAI's time limit/i.test(text)) {
+    return {
+      cause: 'check-timeout',
+      summary: 'The project check reached its time limit before it finished, so its result is unknown.',
+      advice: 'Raise the check timeout in Settings, or confirm the change with a narrower check.',
     };
   }
   const tool = failedTool(input);

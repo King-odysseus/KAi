@@ -465,6 +465,8 @@ async function startApplication(): Promise<void> {
   const buildIdentifier = await identifyBuild(app.getVersion());
   const settings = new SettingsService(paths.settings, fileSystem);
   configureGatewayRequests(() => settings.load());
+  // How long a project check may run, read per check so a change in Settings applies to the next one.
+  const checkLimitMs = async (): Promise<number> => Math.round(((await settings.load().catch(() => undefined))?.checkTimeoutMinutes ?? 10) * 60_000);
   const projects = new ProjectStore(paths.projects, fileSystem);
   const preferences = new ProjectPreferenceStore(paths.preferences, fileSystem);
   const teamRecord = new TeamRecordStore(path.join(paths.root, 'team-record.json'), fileSystem);
@@ -1097,7 +1099,7 @@ async function startApplication(): Promise<void> {
     runCheck: async (projectId, command, signal) => {
       const project = (await ipcContext!.projects.list()).find((candidate) => candidate.id === projectId);
       if (!project) throw new Error('The workflow project is no longer available.');
-      const check = await runCheckCommand(project.path, command, signal);
+      const check = await runCheckCommand(project.path, command, signal, undefined, 20_000, await checkLimitMs());
       await recordVerification(ipcContext!.verification, project.id, project.path, check).catch(() => undefined);
       return { passed: check.exitCode === 0, exitCode: check.exitCode, output: check.output };
     },
@@ -1150,7 +1152,7 @@ async function startApplication(): Promise<void> {
     runCheck: async (projectId, command, signal, options) => {
       const project = (await ipcContext!.projects.list()).find((candidate) => candidate.id === projectId);
       if (!project) throw new Error('The crew project is no longer available.');
-      const check = await runCheckCommand(options?.cwd ?? project.path, command, signal);
+      const check = await runCheckCommand(options?.cwd ?? project.path, command, signal, undefined, 20_000, await checkLimitMs());
       if (options?.cwd) return { passed: check.exitCode === 0, output: check.output };
       await recordVerification(ipcContext!.verification, project.id, project.path, check).catch(() => undefined);
       return { passed: check.exitCode === 0, output: check.output };
@@ -1624,11 +1626,11 @@ async function startApplication(): Promise<void> {
       // In a card's own copy the check is an early filter only: it is not filed, because the board's done rule reads
       // the verification run of the project itself.
       if (options?.cwd) {
-        const early = await runCheckCommand(options.cwd, command, signal);
+        const early = await runCheckCommand(options.cwd, command, signal, undefined, 20_000, await checkLimitMs());
         return { passed: early.exitCode === 0, exitCode: early.exitCode, output: early.output, runId: null };
       }
       const projectPath = await studioProjectRoot(projectId);
-      const check = await runCheckCommand(projectPath, command, signal);
+      const check = await runCheckCommand(projectPath, command, signal, undefined, 20_000, await checkLimitMs());
       const run = await recordVerification(ipcContext!.verification, projectId, projectPath, check).catch(() => null);
       return { passed: check.exitCode === 0, exitCode: check.exitCode, output: check.output, runId: run?.id ?? null };
     },
@@ -1695,7 +1697,7 @@ async function startApplication(): Promise<void> {
     // The brief's check command, once it has passed the safe-command test. Recorded like any other verification run.
     runCheck: async (projectId: string, command: string, signal: AbortSignal) => {
       const projectPath = await projectRootFor(projectId);
-      const check = await runCheckCommand(projectPath, command, signal);
+      const check = await runCheckCommand(projectPath, command, signal, undefined, 20_000, await checkLimitMs());
       await recordVerification(ipcContext!.verification, projectId, projectPath, check).catch(() => null);
       return { passed: check.exitCode === 0, exitCode: check.exitCode, output: check.output };
     },
@@ -1808,9 +1810,9 @@ async function startApplication(): Promise<void> {
     runCheck: async (projectId, command, signal) => {
       const projectPath = await projectRootFor(projectId);
       // A check never needs to push, so it cannot.
-      const check = await runCheckCommand(projectPath, command, signal, pushBlockEnv());
+      const check = await runCheckCommand(projectPath, command, signal, pushBlockEnv(), 20_000, await checkLimitMs());
       await recordVerification(ipcContext!.verification, projectId, projectPath, check).catch(() => null);
-      return { passed: check.exitCode === 0, exitCode: check.exitCode, output: check.output };
+      return { passed: check.exitCode === 0, exitCode: check.exitCode, output: check.output, ...(check.timedOut ? { timedOut: true } : {}) };
     },
     changedFilesFor: async (projectId) => (await gitOverview(await projectRootFor(projectId))).changes.map((change) => change.path),
     workState: async (projectId, base) => workState(await projectRootFor(projectId), base),

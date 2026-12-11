@@ -12,7 +12,7 @@ import {
   type PlanItem,
   type RoleTarget,
 } from '@kai/contracts';
-import { DesktopAutoSession, MAX_SPLIT_DEPTH, parseAutoSplitDirective, type AutoSessionPorts, type AutoWindowPort } from '../apps/desktop/src/main/auto-session';
+import { checkFailureSignature, DesktopAutoSession, MAX_SPLIT_DEPTH, parseAutoSplitDirective, type AutoSessionPorts, type AutoWindowPort } from '../apps/desktop/src/main/auto-session';
 import { ArchitectCoach, type ArchitectCoachPorts } from '../apps/desktop/src/main/architect-loop';
 import { forgetSupervisionStop, rememberSupervisionStop } from '../apps/desktop/src/main/cloud-supervision';
 
@@ -55,6 +55,8 @@ interface Harness {
 function harness(options: {
   agent?: (call: number, request: AgentRunRequest) => Partial<AgentRunResult> | Error;
   check?: (call: number) => boolean;
+  /** What a failing check prints, for tests where the failure text itself is what matters. */
+  checkOutput?: (call: number) => string;
   capabilityAvailable?: boolean;
   changedFiles?: () => string[];
   suggestCheck?: string | null;
@@ -101,7 +103,7 @@ function harness(options: {
     runCheck: async () => {
       checkCalls += 1;
       const passed = options.check?.(checkCalls) ?? true;
-      return { passed, exitCode: passed ? 0 : 1, output: passed ? '' : 'FAIL: expected 1 to be 2' };
+      return { passed, exitCode: passed ? 0 : 1, output: passed ? '' : options.checkOutput?.(checkCalls) ?? 'FAIL: expected 1 to be 2' };
     },
     readPlan: async (_projectId, _conversationId) => {
       planCalls += 1;
@@ -163,6 +165,16 @@ describe('auto mode split directive', () => {
     expect(parseAutoSplitDirective('This is too big for one session, so I will stop here.')).toBeNull();
     expect(parseAutoSplitDirective(`${AUTO_SPLIT_SENTINEL} not json`)).toBeNull();
     expect(parseAutoSplitDirective(`${AUTO_SPLIT_SENTINEL} {"title":"x"}`)).toBeNull();
+  });
+});
+
+describe('check failure signature', () => {
+  it('treats the same failure with different durations and colour codes as identical, and real differences as different', () => {
+    const plain = 'FAIL: expected 1 to be 2\n  at parser.spec.ts > parses\nDuration 1.23s';
+    const coloured = '\u001B[31mFAIL\u001B[39m: expected 1 to be 2\n  at parser.spec.ts > parses\nDuration 1.30s\u001B[0m';
+    expect(checkFailureSignature(plain)).toBe(checkFailureSignature(coloured));
+    expect(checkFailureSignature(plain)).toBe(checkFailureSignature('FAIL: expected 1 to be 2\n  at parser.spec.ts > parses\nDuration 3 s'));
+    expect(checkFailureSignature(plain)).not.toBe(checkFailureSignature('FAIL: expected 2 to be 3\n  at parser.spec.ts > parses'));
   });
 });
 
@@ -388,6 +400,20 @@ describe('desktop auto session', () => {
 
   it('stops and asks when the same check failure comes back with no files changed', async () => {
     const h = harness({ check: () => false, changedFiles: () => [] });
+    await start(h, { maxRepeatedFailures: 3 });
+    const final = await settled(h);
+    expect(final.phase).toBe('waiting-for-you');
+    expect(final.waitReason).toBe('repeated-failure');
+    expect(final.turnCount).toBe(3);
+  });
+
+  it('counts a failing check whose output differs only in its duration as the same failure', async () => {
+    // The runner's timing line changes on every run; the repeat detector must still see one persistent failure.
+    const h = harness({
+      check: () => false,
+      checkOutput: (call) => `FAIL: expected 1 to be 2\nDuration ${call === 1 ? '1.23s' : '1.30s'}`,
+      changedFiles: () => [],
+    });
     await start(h, { maxRepeatedFailures: 3 });
     const final = await settled(h);
     expect(final.phase).toBe('waiting-for-you');

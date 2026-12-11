@@ -14,6 +14,7 @@ import {
   type VerificationRun,
 } from '@kai/contracts';
 import { git, isGitRepo } from './checkpoints';
+import { terminateProcessTree } from './project-tools';
 
 const MAX_HASHED_BYTES = 2_000_000;
 const MAX_HISTORY = 50;
@@ -170,6 +171,8 @@ export interface RecordedCheck {
   startedAt: Date;
   durationMs: number;
   output: string;
+  /** True when KAI stopped the check at its time limit. A cut-off check is not a failing test. */
+  timedOut?: boolean;
   task?: { id: string; outcome: string };
 }
 
@@ -198,19 +201,29 @@ export async function recordVerification(store: VerificationStore, projectId: st
 }
 
 /** Run a check command in the project. The caller must have the user's confirmation. */
-export function runCheckCommand(projectPath: string, command: string, signal?: AbortSignal, env?: Record<string, string>, keep = 20_000): Promise<RecordedCheck> {
+export function runCheckCommand(projectPath: string, command: string, signal?: AbortSignal, env?: Record<string, string>, keep = 20_000, timeoutMs = RUN_TIMEOUT_MS): Promise<RecordedCheck> {
   return new Promise((resolve) => {
     const startedAt = new Date();
     let output = '';
+    let timedOut = false;
     // The output is read by people and models, never by a terminal: colour codes would reach both as stray characters.
-    const child = spawn(command, { cwd: projectPath, shell: true, windowsHide: true, signal, timeout: RUN_TIMEOUT_MS, env: { ...process.env, FORCE_COLOR: '0', ...env } });
+    const child = spawn(command, { cwd: projectPath, shell: true, windowsHide: true, signal, detached: process.platform !== 'win32', env: { ...process.env, FORCE_COLOR: '0', ...env } });
+    // KAI stops the check itself so it can say plainly that it was cut off, rather than let an exit code read as a failure.
+    // The whole tree goes: a test runner's workers keep the output pipes open, and a killed shell alone would leave them.
+    const timer = setTimeout(() => {
+      timedOut = true;
+      void terminateProcessTree(child);
+    }, timeoutMs);
+    timer.unref();
     const append = (chunk: Buffer): void => {
       output = (output + chunk.toString('utf8')).slice(-keep);
     };
     child.stdout?.on('data', append);
     child.stderr?.on('data', append);
-    const finish = (exitCode: number | null): void =>
-      resolve({ command, source: 'user', exitCode, startedAt, durationMs: Date.now() - startedAt.getTime(), output: stripVTControlCharacters(output) });
+    const finish = (exitCode: number | null): void => {
+      clearTimeout(timer);
+      resolve({ command, source: 'user', exitCode, startedAt, durationMs: Date.now() - startedAt.getTime(), output: stripVTControlCharacters(output), ...(timedOut ? { timedOut: true } : {}) });
+    };
     child.once('error', (error) => {
       output += `\n${error.message}`;
       finish(null);

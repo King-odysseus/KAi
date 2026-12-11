@@ -14,10 +14,13 @@ import {
   type AppSettings,
   type McpServerSettings,
 } from '@kai/contracts';
+import { PLAYWRIGHT_MCP_VERSION } from './playwright-host';
 
 const PLAYWRIGHT_CLI_SERVER_NAME = 'playwright';
 const PLAYWRIGHT_CLI_COMMAND = 'npx';
-const PLAYWRIGHT_ARGS = ['-y', '@playwright/mcp@latest'];
+/** The same pinned version KAI's shared browser runs, so an agent never talks to a different build than the one tested. */
+const PLAYWRIGHT_MCP_PACKAGE = `@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}`;
+const PLAYWRIGHT_ARGS = ['-y', PLAYWRIGHT_MCP_PACKAGE];
 export const COGNITIVE1_CLI_SERVER_NAME = 'cognitive1';
 export const KAI_PROJECT_CLI_SERVER_NAME = 'kai-project';
 export const KAI_TERMINAL_CLI_SERVER_NAME = KAI_TERMINAL_MCP_SERVER_ID;
@@ -171,7 +174,7 @@ export async function installPlaywrightMcpForAgents(
   }), [
     '[mcp_servers.playwright]',
     `command = "${PLAYWRIGHT_CLI_COMMAND}"`,
-    'args = ["-y", "@playwright/mcp@latest"]',
+    `args = ["-y", "${PLAYWRIGHT_MCP_PACKAGE}"]`,
   ], options);
 }
 
@@ -385,7 +388,7 @@ function playwrightDesktopServer(platform: NodeJS.Platform): McpServerSettings {
       enabled: true,
       transport: 'stdio',
       command: 'cmd.exe',
-      args: ['/d', '/s', '/c', 'npx -y @playwright/mcp@latest'],
+      args: ['/d', '/s', '/c', `npx -y ${PLAYWRIGHT_MCP_PACKAGE}`],
       cwd: null,
       envCredentialIds: {},
     };

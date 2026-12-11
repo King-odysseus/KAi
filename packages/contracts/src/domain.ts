@@ -396,6 +396,9 @@ export const appSettingsV1Schema = z
     projectOrder: z.array(z.string()),
     windowBounds: windowBoundsSchema.nullable(),
     logRetentionEntries: z.number().int().min(100).max(100_000),
+    // How long a project check may run before KAI stops it. A check that is cut off is reported as cut off, never as
+    // a failing test: a suite longer than this can otherwise never pass the gate.
+    checkTimeoutMinutes: z.number().int().min(1).max(180).default(10),
     diagnosticsEnabled: z.boolean(),
     installedFeatures: z.array(z.string().min(1).max(100)).max(200).default([]),
     // Local models KAI has seen, per local provider. A refresh adds to this list and never replaces it, so a model
@@ -720,6 +723,7 @@ export function createDefaultSettings(): AppSettings {
     projectOrder: [],
     windowBounds: null,
     logRetentionEntries: 2000,
+    checkTimeoutMinutes: 10,
     diagnosticsEnabled: true,
     localFirst: true,
     installedFeatures: [],

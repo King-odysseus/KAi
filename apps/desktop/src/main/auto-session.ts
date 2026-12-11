@@ -86,6 +86,8 @@ export interface AutoCheckResult {
   passed: boolean;
   exitCode: number | null;
   output: string;
+  /** True when KAI stopped the check at its time limit. The check did not fail; it never finished. */
+  timedOut?: boolean;
 }
 
 /** What the Direct API provider can do right now, read once and cached for the run. */
@@ -309,6 +311,21 @@ function weakenedNotes(result: AgentRunResult | null, since: number): string[] {
   return events
     .filter((event) => event.type === 'notice' && event.message?.startsWith(WEAKER_TEST_NOTICE) && Date.parse(event.timestamp ?? '') >= since)
     .map((event) => event.message!.slice(WEAKER_TEST_NOTICE.length).trim());
+}
+
+/**
+ * A stable signature of a failing check's output, for repeat detection only. Runners append timings ("Duration
+ * 1.23s", "(1.6s)") that differ on every run and colour codes that differ by terminal, so the raw tail would make
+ * the same failure read as a new one every time and the repeat detector would never reach its limit. What the model
+ * and the person are shown keeps its raw form.
+ */
+export function checkFailureSignature(output: string): string {
+  return output
+    .slice(-400)
+    .replace(/\x1B\[[0-9;]*[A-Za-z]/g, '')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|minutes?|mins?|seconds?|secs?|s|m)\b/gi, '<time>')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /** Carries one composer task to its check, on its own, switching provider when the CLI's usage window runs out. */
@@ -746,6 +763,9 @@ export class DesktopAutoSession {
             `Finished after ${turns(state.turnCount)}. No files changed, so \`${command}\` was not run.${readyToCommit(publishNote)}`);
         }
 
+        // The tree is judged as it stood before the check ran: a check that writes its own artifacts (snapshots,
+        // coverage reports) would otherwise always read as files the agent changed.
+        const filesBeforeCheck = await filesNow();
         this.phase(conversationId, owner, 'checking', `Checking with \`${command}\`.`);
         const check = await this.ports.runCheck(input.projectId, command, active.controller.signal);
         state.checkStatus = check.passed ? 'passing' : 'failing';
@@ -763,18 +783,27 @@ export class DesktopAutoSession {
           return this.settle(conversationId, owner, 'finished', `Done: \`${command}\` passed after ${turns(state.turnCount)}.${readyToCommit(publishNote)}`);
         }
 
-        const failure = `The check \`${command}\` failed${check.exitCode === null ? '' : ` (exit ${check.exitCode})`}. Fix the cause, do not weaken the check. Output:\n${check.output.slice(-TAIL_CHARS)}`;
-        this.record(conversationId, owner, 'check', `Check failed after ${turns(state.turnCount)}.`);
+        // A check cut off at its time limit never finished, so it says nothing about the change. Telling the agent it
+        // "failed" sends it hunting a failure that is not there; the honest answer is to narrow the check instead.
+        const failure = check.timedOut
+          ? `The check \`${command}\` was stopped at KAI's time limit before it finished, so its result is unknown; this is not a failing test. Confirm the change with the narrowest command that covers it (one test file, or a typecheck), and say plainly that the whole suite was not run. Raise the limit in Settings under Agent defaults if the full check needs longer. Output so far:\n${check.output.slice(-TAIL_CHARS)}`
+          : `The check \`${command}\` failed${check.exitCode === null ? '' : ` (exit ${check.exitCode})`}. Fix the cause, do not weaken the check. Output:\n${check.output.slice(-TAIL_CHARS)}`;
+        this.record(conversationId, owner, 'check', check.timedOut ? `Check stopped at its time limit after ${turns(state.turnCount)}.` : `Check failed after ${turns(state.turnCount)}.`);
         active.failedChecks += 1;
         // Told about it once, the agent changed nothing more: sending it again would only push it into unrelated work.
-        const filesAtFailure = await filesNow();
+        // The mark taken before the check ran, so what the check itself writes is not counted as the agent's edits.
+        const filesAtFailure = filesBeforeCheck;
         if (sentBackWith !== null && filesAtFailure === sentBackWith) {
           return this.settle(conversationId, owner, 'finished',
-            `Finished, not verified: \`${command}\` is failing and the agent changed nothing more when told, so KAI stopped sending it back. The failures may be older than this run.`);
+            check.timedOut
+              ? `Finished, not verified: \`${command}\` was stopped at its time limit and the agent changed nothing more when told, so KAI stopped sending it back. Raise the check timeout, or confirm the change with a narrower check.`
+              : `Finished, not verified: \`${command}\` is failing and the agent changed nothing more when told, so KAI stopped sending it back. The failures may be older than this run.`);
         }
         sentBackWith = filesAtFailure;
-        const checkSignature = `check:${check.output.slice(-400)}`;
-        if (!(await this.noteFailure(input, active, checkSignature))) {
+        const checkSignature = `check:${checkFailureSignature(check.output)}`;
+        const repeatFingerprint = filesAtFailure
+          ?? [...await this.ports.changedFilesFor(input.projectId).catch(() => ['unknown'])].sort().join('\n');
+        if (!(await this.noteFailure(input, active, checkSignature, repeatFingerprint))) {
           const checkStepIn = await this.tryStepIn(input, conversationId, active, checkSignature, `The check \`${command}\` keeps failing the same way: ${check.output.slice(-400)}`);
           if (checkStepIn) { prompt = checkStepIn; continue; }
           const checkRetry = await this.freshAttempt(input, conversationId, active, command, `the check kept failing the same way. It reported: ${check.output.slice(-TAIL_CHARS)}`);
@@ -1194,14 +1223,14 @@ export class DesktopAutoSession {
    * Notes a failure and says whether Auto should press on (true) or stop and ask (false). The test is a real one:
    * the same failure text and the same working tree means nothing moved, however the model describes it.
    */
-  private async noteFailure(input: AutoStartInput, active: ActiveAutoRun, signature: string): Promise<boolean> {
-    const files = await this.ports.changedFilesFor(input.projectId).catch(() => ['unknown']);
-    const fingerprint = [...files].sort().join('\n');
-    if (active.repeatSignature === signature && active.repeatFiles === fingerprint) {
+  private async noteFailure(input: AutoStartInput, active: ActiveAutoRun, signature: string, fingerprint?: string): Promise<boolean> {
+    const files = fingerprint
+      ?? [...await this.ports.changedFilesFor(input.projectId).catch(() => ['unknown'])].sort().join('\n');
+    if (active.repeatSignature === signature && active.repeatFiles === files) {
       active.repeatCount += 1;
     } else {
       active.repeatSignature = signature;
-      active.repeatFiles = fingerprint;
+      active.repeatFiles = files;
       active.repeatCount = 1;
     }
     return active.repeatCount < input.maxRepeatedFailures;

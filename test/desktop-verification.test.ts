@@ -116,6 +116,15 @@ describe('recording checks against real files', () => {
     expect(await store.list('other-project')).toEqual([]);
     await expect(store.list('../escape')).resolves.toEqual([]);
   });
+
+  it('says a check reached its time limit rather than letting the exit code read as a test failure', async () => {
+    const root = await repository();
+    const check = await runCheckCommand(root, 'node -e "setTimeout(() => {}, 30000)"', undefined, undefined, 20_000, 500);
+    expect(check.timedOut).toBe(true);
+    // The same shape a killed process always has; the flag is what tells them apart.
+    expect(check.exitCode === 0).toBe(false);
+    expect(check.durationMs).toBeLessThan(10_000);
+  });
 });
 
 describe('recognising checks', () => {
