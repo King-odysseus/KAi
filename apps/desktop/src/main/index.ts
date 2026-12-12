@@ -109,6 +109,7 @@ import { inspectProjectStart, startProject } from './project-start';
 import { ProjectStateStore } from './project-state-store';
 import { fullAccessGrants } from './full-access';
 import { ArchitectCoach, ArchitectLoop, targetLabel } from './architect-loop';
+import { architectConversationPorts, isolatedArchitectReply } from './architect-conversation';
 import { appendArchitectNote, type ArchitectNote } from './architect-notes';
 import { readStepNotes, tickStepInFile, writeStepFile } from './step-file';
 import { serverOffer } from './project-servers';
@@ -1691,6 +1692,21 @@ async function startApplication(): Promise<void> {
     await conversations.save({ ...conversation, activeAgent: composer.agent, execution: composer.execution, route: composer.route, autonomy: composer.autonomy });
   };
   const architectPorts = {
+    ...architectConversationPorts(conversations, (conversationId) => desktopWindows.broadcast('app:conversation-changed', { conversationId })),
+    runIsolated: async (request: AgentRunRequest, signal?: AbortSignal) => {
+      const conversation = await conversations.get(request.conversationId);
+      if (!conversation?.projectId) throw new Error('The Architect conversation has no project.');
+      const root = await projectRootFor(conversation.projectId);
+      return isolatedArchitectReply(request, signal, {
+        run: async (child) => {
+          const result = child.execution === 'api'
+            ? await directApi.run({ ...child, supervisorOnly: true } as AgentRunRequest, root)
+            : await agents.run(child, root, undefined, undefined, undefined, child.model);
+          return { ...result, conversation };
+        },
+        cancel: (id) => { directApi.cancel(id); agents.cancel(id); },
+      });
+    },
     settings: () => settings.load(),
     runAgent: (request: AgentRunRequest, ownerWindowId: number) => runConversationAgent(ipcContext!, request, ownerWindowId),
     cancelAgent: (conversationId: string) => cancelConversationRun(ipcContext!, conversationId, 'the Architect'),
@@ -1768,11 +1784,6 @@ async function startApplication(): Promise<void> {
       return created;
     },
     // Saved on the conversation so the tab reopens with the same Architect, Implementer and fallback.
-    rememberSplit: async (conversationId: string, split: ArchitectSplit) => {
-      const conversation = await conversations.get(conversationId);
-      if (!conversation) return;
-      await conversations.save({ ...conversation, architect: split });
-    },
     announce: (ownerWindowId: number, status: ArchitectStatus) => desktopWindows.send(ownerWindowId, 'architect:changed', status),
     now: () => Date.now(),
   };

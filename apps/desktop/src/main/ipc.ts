@@ -1129,7 +1129,8 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'architect:run', async (input, request) => context.architect.start(input, request.ownerWindowId));
   handle(context, 'architect:stop', async ({ conversationId }) => context.architect.stop(conversationId));
   handle(context, 'architect:handoff', async ({ conversationId }) => context.architect.handoff(conversationId));
-  handle(context, 'architect:answer', async ({ conversationId, carryOn, takeOffer }) => context.architect.answer(conversationId, carryOn, takeOffer === true));
+  handle(context, 'architect:answer', async ({ conversationId, carryOn, takeOffer, message }) => context.architect.answer(conversationId, carryOn, takeOffer === true, message));
+  handle(context, 'architect:respond', async ({ conversationId, message, clientMessageId, composer }, request) => context.architect.respond(conversationId, message, request.ownerWindowId, clientMessageId, composer));
   handle(context, 'architect:status', async ({ conversationId }) => context.architect.status(conversationId));
   handle(context, 'architect:ready', async ({ target }) => context.architectReadiness(target));
   handle(context, 'studio:design-read', async ({ projectId }) => context.studio.design(projectId));

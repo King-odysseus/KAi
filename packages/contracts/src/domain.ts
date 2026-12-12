@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { roleTargetSchema } from './architect';
 import { leadCompletionSchema, leadCycleSchema, leadDeliverySettingsSchema } from './lead';
 import { leadAccessSchema, leadEditProposalSchema } from './lead-edits';
-import { architectSplitSchema } from './architect';
+import { architectSplitSchema, architectClosingSchema } from './architect';
 import { persistedEventV1Schema } from './events';
 import { experienceLevelSchema } from './experience';
 import {
@@ -637,6 +637,8 @@ export const conversationRecordV1Schema = z
     execution: executionModeSchema.optional(),
     /** The Architect / Implementer split chosen for this tab, so it comes back when the tab is reopened. */
     architect: architectSplitSchema.optional(),
+    architectTask: z.string().max(20_000).optional(),
+    architectClosing: architectClosingSchema.optional(),
     agentSessionId: z.string().min(1).optional(),
     goal: workbenchGoalSchema.nullable().optional(),
     workflow: workflowSchema.nullable().optional(),

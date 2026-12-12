@@ -3,6 +3,7 @@ import { normalizeText, onRepeatDetected, repeatsItself } from './repeat-watch';
 import { detectRateLimit } from './rate-limit';
 import {
   ARCHITECT_BRIEF_SENTINEL,
+  ARCHITECT_MESSAGE_SENTINEL,
   ARCHITECT_REPORT_SENTINEL,
   architectReportSchema,
   type ArchitectReport,
@@ -10,6 +11,8 @@ import {
   ARCHITECT_STUCK_SENTINEL,
   ARCHITECT_VERDICT_SENTINEL,
   architectBriefSchema,
+  architectMessageReadingSchema,
+  architectRunInputSchema,
   architectSplitActive,
   architectVerdictSchema,
   roleTargetKey,
@@ -22,13 +25,17 @@ import {
   type AgentRunRequest,
   type AgentRunResult,
   type ArchitectBrief,
+  type ArchitectClosing,
   type ArchitectLogEntry,
+  type ArchitectMessageReading,
+  type ArchitectOutcome,
   type ArchitectPhase,
   type ArchitectRunInput,
   type ArchitectSplit,
   type ArchitectStatus,
   type ArchitectVerdict,
   type AutonomyMode,
+  type ConversationRecord,
   type RoleTarget,
   type RouteMode,
 } from '@kai/contracts';
@@ -53,6 +60,18 @@ export { repeatsItself };
  */
 
 const LOG_LIMIT = 80;
+/** The phase in words, for the one line KAI itself says when a question has to wait for the run to move on. */
+const PHASE_WORDS_FOR_STATE: Partial<Record<ArchitectPhase, string>> = {
+  preparing: 'getting ready',
+  planning: 'planning',
+  implementing: 'building from the brief',
+  reviewing: 'reviewing the work',
+  correcting: 'fixing what was sent back',
+  replanning: 'stepping in with a new plan',
+  finished: 'finished',
+  stopped: 'stopped',
+  failed: 'failed',
+};
 /** Revisions in a row the Implementer may fail review before the Architect steps in with a new brief. */
 export const REVISIONS_BEFORE_STEP_IN = 3;
 /** Rounds without an approval before the person is asked whether to carry on. A question, never a cut-off. */
@@ -210,6 +229,82 @@ export function parseReport(output: string): ArchitectReport | null {
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * The Architect's reading of one typed message: what the person meant, against the state of the run. Read by the
+ * Architect model itself (see `leadMessagePrompt`), never guessed from a phrase list: an unreadable reply gets exactly
+ * one retry with the reason said, and only then falls back to keeping the words as guidance.
+ */
+export function parseMessageReading(output: string): ArchitectMessageReading | null {
+  const raw = extractJsonAfter(output, ARCHITECT_MESSAGE_SENTINEL);
+  if (!raw) return null;
+  const parsed = lenient(architectMessageReadingSchema).safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+/** Why a reply cannot be read as a message reading, in the words to show the model on the one retry; null when it can. */
+export function messageReadingProblem(output: string): string | null {
+  if (parseMessageReading(output)) return null;
+  const index = output.lastIndexOf(ARCHITECT_MESSAGE_SENTINEL);
+  if (index === -1) return `the reply contained no ${ARCHITECT_MESSAGE_SENTINEL} line`;
+  const after = output.slice(index + ARCHITECT_MESSAGE_SENTINEL.length);
+  if (!after.includes('{')) return `the ${ARCHITECT_MESSAGE_SENTINEL} line was not followed by JSON`;
+  const raw = extractJsonAfter(output, ARCHITECT_MESSAGE_SENTINEL);
+  if (raw === null) return `the JSON after ${ARCHITECT_MESSAGE_SENTINEL} was incomplete or invalid`;
+  const parsed = lenient(architectMessageReadingSchema).safeParse(raw);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.slice(0, 3).map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`).join('; ');
+    return `the reading JSON did not fit the required shape (${issues})`;
+  }
+  return 'the reading could not be read';
+}
+
+const MESSAGE_SHAPE = `{"intent": "answer" | "question" | "correction" | "new-work" | "stop", "carryOn": true only for "answer" on a parked run (true to carry on, false to finish), "guidance": "the person's words worth keeping, for answer and correction", "reply": "your conversational answer to a question, or one line about a correction or new work"}`;
+
+/**
+ * What the Architect is told to read one typed message against. The state is the loop's own view: the phase, the task,
+ * the brief, the parked question, the recent log and every word already kept — so an answer already given, a decision
+ * already made and a question already asked are all in front of the model that has to tell them apart.
+ *
+ * `mode` says whether the run is still going or has settled, because the same words mean different things: mid-run a
+ * correction steers the work, while after it a correction asks for new work. A settled conversation is only ever asked
+ * a question or given new work, never a status to wait on.
+ */
+export function leadMessagePrompt(state: string, message: string, label: string, mode: 'running' | 'settled' = 'running'): string {
+  const rules = mode === 'settled'
+    ? [
+        'The task this conversation was about has settled. The person just typed a message. You are read-only: you read the message and answer it; you never plan, build or run anything here.',
+        state,
+        `The person's message:\n${message}`,
+        [
+          'Read the message against the state above, then classify it:',
+          '- "question": they are asking about the finished work — what it did, how it went, what changed, or an explanation. Answer it now, in "reply", from the state and the project. Never answer a question by starting or redoing work; the work is finished and must not be built again.',
+          '- "new-work": they are asking for something new, or a change that needs working on. Put the ask in "guidance" and confirm in one line in "reply" that it is noted. KAI will start it as its own run.',
+          '- "correction": they are pointing out something wrong with the finished work that needs fixing. Put it in "guidance"; like new work, it is done as its own run, not here.',
+          '- "answer" and "stop" do not apply to a settled task; use "new-work" if they clearly want something done, otherwise "question".',
+          'When unsure whether they want an answer or work, choose "question": never start work on a guess.',
+          `Finish your reply with its own line:\n${ARCHITECT_MESSAGE_SENTINEL} ${MESSAGE_SHAPE}`,
+        ].join('\n'),
+      ]
+    : [
+        'You are the Architect of a running Architect / Implementer task. The person just typed a message. You are read-only: you classify the message and answer it; you never plan, build or run anything here.',
+        state,
+        `The person's message:\n${message}`,
+        [
+          'Read the message against the state above, then classify it:',
+          '- "question": they want to know something — status, progress, an explanation, or what you are doing. Answer it now, in "reply", from the state and the project. Never answer a question by starting work.',
+          '- "answer": they are answering the parked question or confirming a direction. Set "carryOn" (true to carry on, false to finish here) and keep any words worth acting on in "guidance".',
+          '- "correction": they are steering the work under way — changing what it should do. Put the correction in "guidance" and acknowledge it in one line in "reply". It reaches the builders at the next turn.',
+          'In hands-on participation, a correction is not permission to build: set carryOn true only when the person also explicitly says to proceed.',
+          '- "new-work": they are asking for something beyond this run. Confirm in one line in "reply" that it is noted; it starts only after this run settles. Never fold it into the current work.',
+          '- "stop": they want the run to stop. Nothing else to write.',
+          'When unsure between two, choose the milder one: a question over an answer, an answer over a correction. An answer already given above is not asked again.',
+          `Finish your reply with its own line:\n${ARCHITECT_MESSAGE_SENTINEL} ${MESSAGE_SHAPE}`,
+        ].join('\n'),
+      ];
+  return [`[Architect · ${label}]`, ...rules].join('\n\n');
+}
+
+
 const normalizePath = (value: string): string => value.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
 
 /** The paths in the review material: each changed file starts its own chunk with `--- path`. */
@@ -360,7 +455,7 @@ export function briefWithinTask(brief: ArchitectBrief, task: string): { brief: A
 // ---------------------------------------------------------------------------------------------------------------------
 
 const BRIEF_SHAPE = `{"goal": "one or two sentences", "files": ["path/to/touch"], "avoid": ["things to leave alone"], "doneChecks": ["a checkable statement that must be true when done"], "checkCommand": "optional: one plain test or typecheck command, for example npm test", "oneTestCommand": "optional: the exact command that runs one test file here, with {file} where the path goes", "buildCommand": "optional: what must run before the tests see a change, when they read built output"}`;
-const VERDICT_SHAPE = `{"verdict": "approve" | "revise" | "replan", "summary": "one or two sentences", "corrections": ["a specific fix"], "brief": <a new brief, only for "replan">}`;
+const VERDICT_SHAPE = `{"verdict": "approve" | "revise" | "replan", "summary": "one or two sentences", "corrections": ["a specific fix"], "brief": <a new brief, only for "replan">, "closing": <for "approve" only, the person's closing words: what was asked, what was done, what was checked, what is left>}`;
 /** The brief and verdict shapes when a Worker is in the split: the brief may list routine steps, and a verdict may say its fixes are mechanical. */
 const BRIEF_SHAPE_WITH_WORKER = BRIEF_SHAPE.replace('"checkCommand"', '"routine": ["a mechanical step for the Worker, specific enough to do without judgement"], "checkCommand"');
 const VERDICT_SHAPE_WITH_WORKER = VERDICT_SHAPE.replace('"brief"', '"routine": true only when every correction is mechanical and the Worker may apply it, "brief"');
@@ -574,7 +669,7 @@ export function reviewPrompt(brief: ArchitectBrief, task: string, material: stri
     TASK_SCOPE_NOTE,
     [
       'Decide:',
-      '- "approve": every "Done when" item holds.',
+      '- "approve": every "Done when" item holds. Then write "closing": two to six plain sentences for the person, saying what they asked for, what was done, what was checked and how it came out (only claim a check passed if the evidence above shows it did), and anything left for them. This closing is what they read when the task ends, so it must be truthful and must not read as a cost or round report.',
       '- "revise": the approach is right but specific things are wrong; list them in "corrections", each one fixable on its own.',
       '- "replan": the approach itself is wrong or the Implementer is going in circles; give a new "brief".',
       ...(withWorker ? ['A Worker model is available for mechanical fixes. For "revise", set "routine": true only if every correction is mechanical (a rename, a missing line, a listed edit); anything needing judgement stays with the Implementer.'] : []),
@@ -734,6 +829,12 @@ export interface ArchitectCoachPorts {
    */
   publishingNote?(projectId: string, conversationId: string, task: string): Promise<string | null>;
   runAgent(request: AgentRunRequest, ownerWindowId: number): Promise<AgentRunResult>;
+  /**
+   * A bounded, read-only question in a conversation of its own: the request's conversation is never loaded, saved or
+   * cancelled by it, and `signal` stops it when the run stops. This is how the Architect reads a typed message beside a
+   * live builder turn. Optional: without it, conversational calls are ordinary runs.
+   */
+  runIsolated?(request: AgentRunRequest, signal?: AbortSignal): Promise<AgentRunResult>;
   /** Whether a target can run right now: a CLI that is signed in, an API with its key or its server reachable. */
   ready(target: RoleTarget): Promise<TargetReadiness>;
   /** The changes in the project's working tree, as text for the Architect to read; empty when there are none. */
@@ -925,6 +1026,7 @@ export class ArchitectCoach {
     context: CoachContext,
     buildPrompt: (label: string) => string,
     extra: Partial<AgentRunRequest> = {},
+    options: { isolated?: boolean; signal?: AbortSignal } = {},
   ): Promise<{ output: string; label: string; fallbackUsed: boolean; costUsd: number }> {
     // A usage limit moves the work to the next available model and the answer is asked for again; any other failure,
     // or running out of models, is reported as it always was. At most one switch per model in the split.
@@ -935,11 +1037,15 @@ export class ArchitectCoach {
         { ...context.base, autonomy: 'plan' },
         // The Architect runs read-only, and a CLI in plan mode refuses any tool that writes, the project plan tool
         // included: three refused calls a turn was all it got. KAI builds the plan from the brief, so it is told not to.
-        `${buildPrompt(this.label(target))}\n\nDo not call update_plan or any other tool that writes: you are read-only, and KAI turns your brief into the plan.`,
+        `${buildPrompt(this.label(target))}\n\n${options.isolated ? 'Answer using the supplied conversation and task facts. Do not use tools; return the requested message JSON.' : 'Do not call update_plan or any other tool that writes: you are read-only, and KAI turns your brief into the plan.'}`,
         // KAI wrote this prompt, so the Architect's transcript shows it folded as KAI's, not as a wall of text from the person.
         { freshSession: true, displaySource: 'kai', ...extra },
       );
-      const result = await this.ports.runAgent(request, context.ownerWindowId);
+      // An isolated call asks the question in a conversation of its own, so reading a typed message never queues
+      // behind a live builder turn and never touches the worker's session. Without the port it is a normal run.
+      const result = options.isolated && this.ports.runIsolated
+        ? await this.ports.runIsolated(request, options.signal)
+        : await this.ports.runAgent(request, context.ownerWindowId);
       if (result.cancelled) throw new RunStoppedError();
       if (result.status === 'failed' || result.error) {
         if (context.exhausted && attempt < 4 && failedOnLimit(result)) {
@@ -951,6 +1057,17 @@ export class ArchitectCoach {
       }
       return { output: result.output ?? '', label: this.label(target), fallbackUsed, costUsd: result.costUsd ?? 0 };
     }
+  }
+
+  /**
+   * One read-only Architect reply outside the plan-and-review cycle: reading the person's typed message against the
+   * state of the run, or answering a question about settled work. The prompt is already built; the extra fields say
+   * what the run it belongs to is. `isolated` asks it in a conversation of its own, so it runs beside a live builder
+   * turn instead of behind it; `signal` cancels it when the run stops. Bounded the same way every other Architect
+   * call is: fresh session, read-only, and a usage limit moves it to the next available model.
+   */
+  async askMessage(context: CoachContext, prompt: string, extra: Partial<AgentRunRequest> = {}, options: { isolated?: boolean; signal?: AbortSignal } = {}): Promise<{ output: string; label: string; fallbackUsed: boolean; costUsd: number }> {
+    return this.ask(context, () => prompt, extra, options);
   }
 
   /** Hands a note to the port without waiting for it: the notes are a record, and a slow or failed write must not hold up the run. */
@@ -1166,6 +1283,26 @@ ${ARCHITECT_BRIEF_SENTINEL} {"goal": "one or two sentences", "files": ["path/to/
 export interface ArchitectLoopPorts extends ArchitectCoachPorts {
   settings?(): Promise<AppSettings>;
   cancelAgent(conversationId: string): boolean;
+  /**
+   * A bounded, read-only question asked in isolation: a fresh conversation the person's transcript never sees, no
+   * tools, no saving, and cancelled when the run is. This is how the Architect reads a typed message or answers a
+   * status question while a builder turn is live, without queueing behind it or touching the worker's session.
+   * Without it, conversational calls fall back to `runAgent`.
+   */
+  runIsolated?(request: AgentRunRequest, signal?: AbortSignal): Promise<AgentRunResult>;
+  /**
+   * Keeps the back-and-forth of a conversation — the person's typed messages and the Architect's conversational
+   * replies — in the real transcript, so it is there when the tab reopens and not only on the status. The loop calls
+   * it only at a safe boundary, when no builder turn holds the conversation, and marks each turn persisted once.
+   * Optional: without it the exchange lives on the status alone.
+   */
+  saveDialogue?(conversationId: string, turns: readonly DialogueTurn[]): Promise<void>;
+  /**
+   * The split a conversation was last run with, for a message typed after a restart where no run is in memory. Null
+   * when the conversation carries no split. Without it, a settled question after a restart cannot be answered.
+   */
+  loadSplit?(conversationId: string): Promise<ArchitectSplit | null>;
+  loadConversation?(conversationId: string): Promise<ConversationRecord | null>;
   /** Opens a blank conversation for a task started with none, and shows it in the window. Without it one must be given. */
   openNewConversation?(projectId: string, title: string, ownerWindowId: number): Promise<{ id: string }>;
   /**
@@ -1174,9 +1311,14 @@ export interface ArchitectLoopPorts extends ArchitectCoachPorts {
    */
   restoreComposer?(conversationId: string, composer: ComposerRecord): Promise<void>;
   /** Saves the split on the conversation, so the tab comes back with the same Architect and Implementer. */
-  rememberSplit?(conversationId: string, split: ArchitectSplit): Promise<void>;
+  rememberSplit?(conversationId: string, split: ArchitectSplit, input?: ArchitectRunInput): Promise<void>;
   announce(ownerWindowId: number, status: ArchitectStatus): void;
   now(): number;
+  /**
+   * Keeps the Architect's closing account of a settled run in the conversation itself, so it is there when the tab is
+   * reopened and not only while the run's status lives. Optional: without it the account lives on the status alone.
+   */
+  saveClosing?(conversationId: string, closing: ArchitectClosing, deliveryId?: string): Promise<void>;
   /**
    * When the builder is blocked on the project's dev servers, the action that clears it (see `serverOffer`), offered to
    * the person as a button beside Continue. Null when there is nothing to offer.
@@ -1201,7 +1343,17 @@ export interface ComposerRecord {
   autonomy: AutonomyMode;
 }
 
+/** One turn of the conversation between the person and the Architect, kept in the real transcript. */
+export interface DialogueTurn {
+  id?: string;
+  clientMessageId?: string;
+  role: 'user' | 'assistant';
+  text: string;
+}
+
 interface ActiveLoop {
+  runId: string;
+  history?: string;
   split: ArchitectSplit;
   composer: ComposerRecord;
   controller: AbortController;
@@ -1213,16 +1365,111 @@ interface ActiveLoop {
   handoff: boolean;
   /** What the hand-off says about why the turn ended. */
   handoffReason: string;
+  /** The run as it was asked for, so a typed message can be read against the task it belongs to. */
+  input: ResolvedRun;
+  /**
+   * Words the person typed that steer the work, kept for the whole run: every builder turn, review and step-in sees
+   * them, so a decision carries forward instead of being spliced into one round and forgotten. Capped when used.
+   */
+  standing: string[];
+  /** Words typed that a round has not applied yet: checked before an approval settles, so a mid-build correction
+   *  cannot be lost to it. */
+  pending: string[];
+  /** The standing text the last round applied, so the log says "your words reach the work" once, not every round. */
+  standingAppliedText: string;
+  /** The conversation between the person and the Architect, buffered until a safe boundary, then persisted once. */
+  dialogue: DialogueTurn[];
+  /** One typed message is read at a time: the chain keeps a second message from racing the first. */
+  typed: Promise<void> | null;
+  /** Typed messages still being read or waiting their turn, counted so an approval waits for them. */
+  readingCount: number;
+  /** Set the moment the run settles, so a message arriving mid-settlement is answered about the settled run. */
+  settled: boolean;
+  /** New work the person typed for after this run: it starts once this one has settled, never beside it. */
+  followUp: string | null;
+  /** The run's own coach context, reused by any side call so a model a limit exhausted stays exhausted. */
+  context?: CoachContext;
 }
 
 /** Plan → implement → review → correct, for a normal send. The same Architect that Auto uses, without Auto's check loop. */
 export class ArchitectLoop {
   private readonly runs = new Map<string, ActiveLoop>();
+  private readonly starting = new Set<string>();
   private readonly statuses = new Map<string, ArchitectStatus>();
+  /**
+   * What the last run in each conversation was, kept after it settles: the split, the task, the window and the
+   * Architect's closing. A question typed about finished work is still answered by the same Architect, from the same
+   * record, without starting anything.
+   */
+  private readonly rememberedSplit = new Map<string, ArchitectSplit>();
+  private readonly rememberedTask = new Map<string, string>();
+  private readonly rememberedOwner = new Map<string, number>();
+  private readonly rememberedComposer = new Map<string, ComposerRecord>();
+  /** How many builder/architect turns of the conversation are in flight: the dialogue is written only at zero. */
+  private readonly mainRunsInFlight = new Map<string, number>();
+  private readonly dialogueBuffers = new Map<string, { turns: DialogueTurn[]; flushed: number; writing: Promise<void> }>();
+  private readonly settledMessages = new Map<string, Promise<unknown>>();
   readonly coach: ArchitectCoach;
+  private readonly ports: ArchitectLoopPorts;
 
-  constructor(private readonly ports: ArchitectLoopPorts) {
-    this.coach = new ArchitectCoach(ports);
+  constructor(ports: ArchitectLoopPorts) {
+    // Every builder/architect turn of the conversation is counted while it runs, so the back-and-forth is written to
+    // the transcript only when none holds it. Conversational reads go through `runIsolated`, never this path, so they
+    // are not counted and never queue behind a live turn.
+    this.ports = {
+      ...ports,
+      runAgent: async (request, ownerWindowId) => {
+        const id = request.conversationId;
+        this.mainRunsInFlight.set(id, (this.mainRunsInFlight.get(id) ?? 0) + 1);
+        await this.flushDialogue(id, true);
+        try {
+          return await ports.runAgent(request, ownerWindowId);
+        } finally {
+          const left = (this.mainRunsInFlight.get(id) ?? 1) - 1;
+          this.mainRunsInFlight.set(id, left);
+          if (left <= 0) await this.flushDialogue(id);
+        }
+      },
+    };
+    this.coach = new ArchitectCoach(this.ports);
+  }
+
+  /**
+   * The conversation's back-and-forth, written to the real transcript only when no builder turn holds it: a run that
+   * is mid-turn keeps its own copy of the conversation and would overwrite anything written under it. Each turn is
+   * marked persisted once, so a flush never writes the same turn twice, and a failed save is retried at the next
+   * boundary rather than dropped.
+   */
+  private async flushDialogue(conversationId: string, boundary = false): Promise<void> {
+    const buffer = this.dialogueBuffers.get(conversationId);
+    if (!buffer || (!boundary && (this.mainRunsInFlight.get(conversationId) ?? 0) > 0)) return;
+    const write = buffer.writing.then(async () => {
+      if (!boundary && (this.mainRunsInFlight.get(conversationId) ?? 0) > 0) return;
+      const end = buffer.turns.length;
+      const pending = buffer.turns.slice(buffer.flushed, end);
+      if (!pending.length) return;
+      try {
+        await this.ports.saveDialogue?.(conversationId, pending);
+        buffer.flushed = end;
+      } catch {
+        if (this.statuses.has(conversationId)) this.record(conversationId, this.rememberedOwner.get(conversationId) ?? 0, null,
+          'The conversation could not be saved. Your messages are still buffered; the next boundary will retry.');
+      }
+    });
+    buffer.writing = write;
+    await write;
+  }
+
+  /** Buffers one turn of the conversation to be written at the next safe boundary. */
+  private bufferDialogue(conversationId: string, turn: DialogueTurn): void {
+    const entry = { ...turn, id: turn.id ?? `architect_${crypto.randomUUID()}` };
+    let buffer = this.dialogueBuffers.get(conversationId);
+    if (!buffer) {
+      buffer = { turns: [], flushed: 0, writing: Promise.resolve() };
+      this.dialogueBuffers.set(conversationId, buffer);
+    }
+    buffer.turns.push(entry);
+    this.runs.get(conversationId)?.dialogue.push(entry);
   }
 
   status(conversationId: string): ArchitectStatus | null {
@@ -1233,7 +1480,7 @@ export class ArchitectLoop {
     return this.runs.has(conversationId);
   }
 
-  async start(requested: ArchitectRunInput, ownerWindowId: number): Promise<ArchitectStatus> {
+  async start(requested: ArchitectRunInput, ownerWindowId: number, userRecorded = false): Promise<ArchitectStatus> {
     if (!architectSplitActive(requested.split)) throw new Error('Choose an Architect and an Implementer first.');
     let conversationId = requested.conversationId;
     if (!conversationId) {
@@ -1241,29 +1488,61 @@ export class ArchitectLoop {
       conversationId = (await this.ports.openNewConversation(requested.projectId, requested.prompt.slice(0, 64), ownerWindowId)).id;
     }
     const input: ResolvedRun = { ...requested, conversationId };
-    if (this.runs.has(input.conversationId)) throw new Error('The Architect is already working on this conversation.');
-    await this.ports.rememberSplit?.(input.conversationId, input.split).catch(() => undefined);
-    const active: ActiveLoop = {
-      split: input.split,
-      composer: { agent: input.agent, execution: input.execution ?? 'cli', route: input.route, autonomy: input.autonomy },
-      controller: new AbortController(),
-      ownerWindowId,
-      done: Promise.resolve(),
-      waiting: null,
-      handoff: false,
-      handoffReason: '',
-    };
-    const status = this.fresh(input);
-    this.runs.set(input.conversationId, active);
-    this.statuses.set(input.conversationId, status);
-    this.phase(input.conversationId, ownerWindowId, 'preparing', null, 'Checking that both agents are ready.');
-    active.done = this.drive(input, active).finally(() => this.runs.delete(input.conversationId));
-    return status;
+    if (this.runs.has(input.conversationId) || this.starting.has(input.conversationId)) throw new Error('The Architect is already working on this conversation.');
+    this.starting.add(input.conversationId);
+    try {
+      await this.ports.rememberSplit?.(input.conversationId, input.split, input);
+      const active: ActiveLoop = {
+        runId: crypto.randomUUID(),
+        split: input.split,
+        composer: { agent: input.agent, execution: input.execution ?? 'cli', route: input.route, autonomy: input.autonomy },
+        controller: new AbortController(),
+        ownerWindowId,
+        done: Promise.resolve(),
+        waiting: null,
+        handoff: false,
+        handoffReason: '',
+        input,
+        standing: [],
+        pending: [],
+        standingAppliedText: '',
+        dialogue: [],
+        typed: null,
+        readingCount: 0,
+        settled: false,
+        followUp: null,
+      };
+      const saved = await this.ports.loadConversation?.(conversationId).catch(() => null);
+      active.history = this.savedDialogue(saved ?? null);
+      const status = this.fresh(input);
+      this.runs.set(input.conversationId, active);
+      this.statuses.set(input.conversationId, status);
+      this.rememberedSplit.set(input.conversationId, input.split);
+      this.rememberedTask.set(input.conversationId, requested.prompt);
+      this.rememberedOwner.set(input.conversationId, ownerWindowId);
+      this.rememberedComposer.set(input.conversationId, active.composer);
+      if (!userRecorded) this.bufferDialogue(conversationId, { role: 'user', text: input.prompt,
+        ...(input.clientMessageId ? { id: `architect_user_${input.clientMessageId}`, clientMessageId: input.clientMessageId } : {}) });
+      this.phase(input.conversationId, ownerWindowId, 'preparing', null, 'Checking that both agents are ready.');
+      active.done = this.drive(input, active).finally(() => {
+        this.runs.delete(input.conversationId);
+        // New work the person typed for after this run starts here, once the run is out of the way: never beside it.
+        const followUp = active.followUp;
+        active.followUp = null;
+        if (followUp) void this.startFollowUp(input.conversationId, followUp, ownerWindowId).catch((error: unknown) => {
+          this.record(input.conversationId, ownerWindowId, null, `The follow-up could not start: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      });
+      return status;
+    } finally { this.starting.delete(input.conversationId); }
   }
 
   async stop(conversationId: string): Promise<ArchitectStatus | null> {
     const active = this.runs.get(conversationId);
     if (!active) return this.status(conversationId);
+    // A stop ends the run and anything asked to follow it: new work typed mid-run starts on its own account later,
+    // not as the tail of a run the person has just ended.
+    active.followUp = null;
     active.controller.abort(new Error('Stopped.'));
     active.waiting?.(false);
     this.ports.cancelAgent(conversationId);
@@ -1285,9 +1564,171 @@ export class ArchitectLoop {
     return this.status(conversationId);
   }
 
-  /** The person's answer to a Continue / Finish question. */
-  answer(conversationId: string, carryOn: boolean, takeOffer = false): ArchitectStatus | null {
-    this.runs.get(conversationId)?.waiting?.(carryOn, takeOffer);
+  /**
+   * The person's answer to a Continue / Finish question. The buttons stay exactly as they were; `message` is any
+   * words typed beside them, kept with the work instead of being only a yes or a no.
+   */
+  answer(conversationId: string, carryOn: boolean, takeOffer = false, message?: string): ArchitectStatus | null {
+    const active = this.runs.get(conversationId);
+    if (!active) return this.status(conversationId);
+    const words = message?.trim();
+    if (words) {
+      // Words typed beside the buttons steer the work from here on, and reach the transcript at the next boundary.
+      active.standing.push(words.slice(0, 4_000));
+      this.bufferDialogue(conversationId, { role: 'user', text: words });
+    }
+    active.waiting?.(carryOn, takeOffer);
+    return this.status(conversationId);
+  }
+
+  /**
+   * Something the person typed while the split run is going or parked. It is never a new task and never a second run:
+   * the Architect reads it against the current state — the parked question, the brief, the decisions already made —
+   * and the reading decides what happens. A typed answer clears the wait with the words kept; a question is answered
+   * conversationally and builds nothing; a correction is steered in at the next boundary; new work waits for the run
+   * to settle; a stop ends the run. Messages are read one at a time, so none is dropped and none races another.
+   */
+  async respond(conversationId: string, message: string, ownerWindowId?: number, clientMessageId?: string, composer?: ComposerRecord): Promise<ArchitectStatus | null> {
+    if (ownerWindowId !== undefined) this.rememberedOwner.set(conversationId, ownerWindowId);
+    if (composer) {
+      this.rememberedComposer.set(conversationId, composer);
+      const current = this.runs.get(conversationId);
+      if (current) current.composer = composer;
+    }
+    if (clientMessageId) {
+      const buffered = this.dialogueBuffers.get(conversationId)?.turns.some((turn) => turn.clientMessageId === clientMessageId);
+      const saved = buffered ? null : await this.ports.loadConversation?.(conversationId);
+      if (buffered || saved?.turns.some((turn) => turn.clientMessageId === clientMessageId)) return this.status(conversationId);
+    }
+    const active = this.runs.get(conversationId);
+    if (active?.settled) {
+      await active.done;
+      return this.respond(conversationId, message, ownerWindowId, clientMessageId, composer);
+    }
+    if (active) {
+      // The person's words go to the transcript at the next safe boundary, and are read one message at a time so a
+      // second message never races the first.
+      this.bufferDialogue(conversationId, { role: 'user', text: message,
+        ...(clientMessageId ? { id: `architect_user_${clientMessageId}`, clientMessageId } : {}) });
+      const previous = active.typed ?? Promise.resolve();
+      active.readingCount += 1;
+      const task = previous
+        .then(() => this.readTypedMessage(conversationId, active, message))
+        .catch((error: unknown) => {
+          const reply = `I could not handle that message: ${error instanceof Error ? error.message : String(error)}. Your message is kept; retry it or use the run controls.`;
+          this.rememberMessage(conversationId, reply);
+          this.bufferDialogue(conversationId, { role: 'assistant', text: reply });
+        })
+        .finally(() => { active.readingCount -= 1; if (active.typed === task) active.typed = null; });
+      active.typed = task;
+      await task;
+      await this.flushDialogue(conversationId);
+      return this.status(conversationId);
+    }
+    const previous = this.settledMessages.get(conversationId) ?? Promise.resolve();
+    const reply = previous.catch(() => undefined).then(() => this.runs.has(conversationId)
+      ? this.respond(conversationId, message, ownerWindowId, clientMessageId, composer)
+      : this.respondSettled(conversationId, message, clientMessageId));
+    this.settledMessages.set(conversationId, reply);
+    try { return await reply; }
+    finally { if (this.settledMessages.get(conversationId) === reply) this.settledMessages.delete(conversationId); }
+  }
+
+  private savedDialogue(saved: ConversationRecord | null): string {
+    return (saved?.turns ?? []).filter((turn) => turn.displaySource !== 'kai'
+      && !/<<KAI_(?:BRIEF|VERDICT|REPORT)>>/.test(turn.text))
+      .slice(-12).map((turn) => `${turn.role}: ${turn.text.slice(0, 1_000)}`).join('\n').slice(-10_000);
+  }
+
+  /**
+   * A typed message to a conversation whose run has settled — or after a restart, where no run is in memory. The
+   * Architect reads it against the saved record: a question about the finished work is answered conversationally and
+   * builds nothing; real new work, or a correction that needs doing, starts a fresh run on the conversation's own
+   * split and the choices it last ran with. A status question never starts a build, and finished work is never
+   * rebuilt.
+   */
+  private async respondSettled(conversationId: string, message: string, clientMessageId?: string, userRecorded = false): Promise<ArchitectStatus | null> {
+    let status = this.status(conversationId);
+    const saved = await this.ports.loadConversation?.(conversationId).catch(() => null);
+    const owner = this.rememberedOwner.get(conversationId) ?? 0;
+    // The split: the remembered one, or the one the conversation carries after a restart.
+    let split = this.rememberedSplit.get(conversationId) ?? null;
+    split ??= saved?.architect ?? null;
+    if (!split && this.ports.loadSplit) split = await this.ports.loadSplit(conversationId).catch(() => null);
+    if (!split || !architectSplitActive(split)) {
+      throw new Error('There is no saved Architect conversation here. Start your task with Architect and Implementer enabled.');
+    }
+    const projectId = status?.projectId ?? saved?.projectId ?? '';
+    const task = this.rememberedTask.get(conversationId) ?? saved?.architectTask ?? '';
+    const composer = this.rememberedComposer.get(conversationId) ?? (saved ? {
+      agent: saved.activeAgent ?? split.architect!.agent ?? 'claude', execution: saved.execution ?? 'cli',
+      route: saved.route ?? 'direct', autonomy: saved.autonomy ?? 'autoEdit',
+    } : undefined);
+    if (!projectId) throw new Error('This conversation is not attached to a project.');
+    if (!status) {
+      status = this.fresh({ conversationId, projectId, prompt: task || message, split, route: composer?.route ?? 'direct',
+        autonomy: composer?.autonomy ?? 'autoEdit', agent: composer?.agent ?? 'claude' });
+      status.phase = saved?.architectClosing?.outcome === 'failed' ? 'failed'
+        : saved?.architectClosing?.outcome === 'stopped' ? 'stopped' : 'finished';
+      status.closing = saved?.architectClosing ?? null;
+      this.statuses.set(conversationId, status);
+    }
+    this.rememberedSplit.set(conversationId, split);
+    if (!userRecorded) this.bufferDialogue(conversationId, { role: 'user', text: message,
+      ...(clientMessageId ? { id: `architect_user_${clientMessageId}`, clientMessageId } : {}) });
+    const context: CoachContext = {
+      split,
+      projectId,
+      base: {
+        conversationId,
+        route: composer?.route ?? 'direct',
+        autonomy: composer?.autonomy ?? 'autoEdit',
+        placeholderAgent: composer?.agent ?? split.architect?.agent ?? 'claude',
+      },
+      ownerWindowId: owner,
+      exhausted: new Set<string>(),
+    };
+    const settledState = [
+      'The task this conversation was about has settled.',
+      `The task was: ${task.slice(0, 1_500)}`,
+      status?.closing ? `KAI closed it with: ${status.closing.text}` : status ? `It closed as ${status.phase}.` : 'It settled.',
+      `Recent conversation:\n${this.savedDialogue(saved ?? null)}`,
+    ].join('\n');
+    const label = split.architect ? this.coach.label(split.architect) : 'the Architect';
+    let reading: ArchitectMessageReading | null = null;
+    let problem: string | null = null;
+    for (let attempt = 0; attempt < 2 && !reading; attempt += 1) {
+      const prompt: string = attempt === 0
+        ? leadMessagePrompt(settledState, message, label, 'settled')
+        : `${leadMessagePrompt(settledState, message, label, 'settled')}\n\nYour last reply could not be used (${problem}). Reply with only the JSON block after the ${ARCHITECT_MESSAGE_SENTINEL} line.`;
+      const answer: Awaited<ReturnType<ArchitectCoach['askMessage']>> | null = await this.coach
+        .askMessage(context, prompt, { splitRole: 'architect' }, { isolated: true })
+        .catch(() => null);
+      if (!answer) { problem = 'the Architect could not be reached'; break; }
+      this.addCost(conversationId, 'architect', answer.costUsd);
+      reading = parseMessageReading(answer.output);
+      problem = messageReadingProblem(answer.output) ?? 'the reading could not be read';
+    }
+    // The words reach the transcript whichever way this goes.
+    const wantsWork = reading && (reading.intent === 'new-work' || reading.intent === 'correction') && (reading.guidance?.trim() || message.trim());
+    if (!wantsWork) {
+      const reply = reading?.reply?.trim() || (reading ? null : `Your message could not be read (${problem}), so I have kept it but not acted on it. Tell me what you would like about this finished task.`);
+      if (reply) {
+        this.rememberMessage(conversationId, reply);
+        this.bufferDialogue(conversationId, { role: 'assistant', text: reply });
+        await this.flushDialogue(conversationId);
+      }
+      return this.status(conversationId);
+    }
+    // Real new work: start it on the conversation's own split and last choices, now that the run is free.
+    const ask = `${message}${reading?.guidance?.trim() && reading.guidance.trim() !== message.trim() ? `\n\nArchitect interpretation: ${reading.guidance.trim()}` : ''}`.slice(0, 20_000);
+    const acknowledged = reading?.reply?.trim();
+    if (acknowledged) {
+      this.rememberMessage(conversationId, acknowledged);
+      this.bufferDialogue(conversationId, { role: 'assistant', text: acknowledged });
+    }
+    await this.flushDialogue(conversationId);
+    await this.startFollowUp(conversationId, ask, owner, split, projectId, composer);
     return this.status(conversationId);
   }
 
@@ -1316,6 +1757,8 @@ export class ArchitectLoop {
       startedAt: now,
       updatedAt: now,
       log: [],
+      closing: null,
+      messages: [],
     };
   }
 
@@ -1342,6 +1785,196 @@ export class ArchitectLoop {
     this.ports.announce(ownerWindowId, { ...state });
   }
 
+  /** The Architect's own words to the person about the run, kept on the status so they survive the run and the log. */
+  private rememberMessage(conversationId: string, text: string): void {
+    const state = this.statuses.get(conversationId);
+    if (!state) return;
+    const owner = this.runs.get(conversationId)?.ownerWindowId ?? this.rememberedOwner.get(conversationId) ?? 0;
+    state.messages = [...(state.messages ?? []), { at: new Date(this.ports.now()).toISOString(), text: text.slice(0, 6_000) }].slice(-20);
+    state.updatedAt = new Date(this.ports.now()).toISOString();
+    this.ports.announce(owner, { ...state });
+  }
+
+  /** The run's own view of the person's typed message, for the Architect to read it against. */
+  private typedState(conversationId: string, active: ActiveLoop): string {
+    const state = this.statuses.get(conversationId);
+    const brief = runBriefFor(conversationId);
+    const participation = (active.split.participation ?? 'automatic') === 'handsOn' ? 'hands-on: KAI asks before each block' : 'automatic';
+    const lines = [
+      `State of the run:`,
+      `- Phase: ${state?.phase ?? 'settled'}${state ? `, round ${state.round}` : ''}.`,
+      `- Task: ${active.input.prompt.slice(0, 1_500)}`,
+      brief ? `- The current brief:\n${briefText(brief)}` : '- No brief has been planned yet.',
+      state && state.phase === 'waiting-for-you' ? `- The run is parked asking the person: ${state.message}` : null,
+      active.standing.length ? `- Words already kept with the work: ${active.standing.slice(-6).join(' / ')}` : null,
+      `- Recent conversation:\n${active.history ?? ''}\n${active.dialogue.slice(-12).map((turn) => `${turn.role}: ${turn.text.slice(0, 1_000)}`).join('\n')}`,
+      `- Participation: ${participation}.`,
+      state && state.log.length ? `- What was said recently:\n${state.log.slice(-6).map((entry) => `${entry.role === 'architect' ? 'Architect' : entry.role === 'implementer' ? 'Implementer' : 'KAI'}: ${entry.text}`).join('\n')}` : null,
+    ];
+    return lines.filter((line): line is string => line !== null).join('\n');
+  }
+
+  /**
+   * One typed message, read against the current state and acted on. The reading comes from the Architect itself, with
+   * one retry when it cannot be read; a reading that still cannot be read keeps the words as guidance, because a
+   * message is never dropped and a guessed stop is never taken.
+   */
+  private async readTypedMessage(conversationId: string, active: ActiveLoop, message: string): Promise<void> {
+    if (active.settled) {
+      // The run settled while this message was on its way: it is a question or new work about the settled run.
+      await this.answerSettledQuestion(conversationId, active, message);
+      return;
+    }
+    const context: CoachContext = {
+      split: active.split,
+      projectId: active.input.projectId,
+      base: { conversationId, route: active.input.route, autonomy: active.input.autonomy, placeholderAgent: active.input.agent },
+      ownerWindowId: active.ownerWindowId,
+      // The run's own exhausted set, so a model a builder turn already spent is not retried here.
+      exhausted: active.context?.exhausted ?? new Set<string>(),
+    };
+    const label = active.split.architect ? this.coach.label(active.split.architect) : 'the Architect';
+    let reading: ArchitectMessageReading | null = null;
+    let problem: string | null = null;
+    for (let attempt = 0; attempt < 2 && !reading; attempt += 1) {
+      const prompt: string = attempt === 0
+        ? leadMessagePrompt(this.typedState(conversationId, active), message, label)
+        : `${leadMessagePrompt(this.typedState(conversationId, active), message, label)}\n\nYour last reply could not be used (${problem}). Reply with only the JSON block after the ${ARCHITECT_MESSAGE_SENTINEL} line.`;
+      // Isolated: read beside a live builder turn, cancelled if the run stops, never in the worker's transcript.
+      const answer: { output: string } | null = await this.coach
+        .askMessage(context, prompt, { splitRole: 'architect', taskText: active.input.prompt }, { isolated: true, signal: active.controller.signal })
+        .catch(() => null);
+      if (!answer) {
+        if (active.controller.signal.aborted) return;
+        problem = 'the Architect could not be reached';
+        break;
+      }
+      if ('costUsd' in answer) this.addCost(conversationId, 'architect', answer.costUsd as number);
+      reading = parseMessageReading(answer.output);
+      problem = messageReadingProblem(answer.output) ?? 'the reading could not be read';
+    }
+    if (active.controller.signal.aborted) return;
+    if (active.settled) { await this.answerSettledQuestion(conversationId, active, message); return; }
+    if (!reading) {
+      // Kept as guidance rather than dropped, and said so: the words still reach the work, and nothing is stopped,
+      // started or finished on a guess.
+      this.record(conversationId, active.ownerWindowId, 'architect', `Your message could not be interpreted (${problem}). It is kept in the conversation; retry it or use the run controls.`);
+      this.bufferDialogue(conversationId, { role: 'assistant', text: `I have kept your message with the work: "${message.slice(0, 200)}". I could not tell what you wanted from it, so tell me if you want me to stop, change course, or just keep going.` });
+      this.flushDialogue(conversationId);
+      return;
+    }
+    await this.actOnReading(conversationId, active, message, reading);
+  }
+
+  /** What the run does with the Architect's reading of one typed message. */
+  private async actOnReading(conversationId: string, active: ActiveLoop, message: string, reading: ArchitectMessageReading): Promise<void> {
+    const owner = active.ownerWindowId;
+    // The person's own words are the floor for guidance: a reading that leaves "guidance" empty never drops what they
+    // actually typed, so a correction is never silently thinned to nothing.
+    const words = (reading.guidance?.trim() || (reading.intent === 'correction' || reading.intent === 'answer' ? message.trim() : '')).slice(0, 4_000);
+    switch (reading.intent) {
+      case 'stop':
+        this.record(conversationId, owner, 'architect', reading.reply?.trim() || 'You asked for the run to stop, so it is stopping.');
+        void this.stop(conversationId).catch(() => undefined);
+        return;
+      case 'answer': {
+        // Parked on Continue / Finish: an answer clears the pause, with the words kept. A correction typed while
+        // parked is enough direction to carry on too, so it clears the pause rather than waiting for an answer that
+        // has already been given. Only an explicit finish ends it.
+        if (active.waiting) {
+          if (words) active.pending.push(words);
+          const carryOn = reading.carryOn ?? true;
+          const waiting = active.waiting;
+          active.waiting = null;
+          waiting(carryOn, false);
+          this.record(conversationId, owner, 'architect', carryOn
+            ? `Carrying on, with your words kept: ${reading.reply?.trim() || 'the work continues with your guidance.'}`
+            : 'Finishing here, as you asked.');
+          this.acknowledge(conversationId, active, reading.reply);
+          return;
+        }
+        // Not parked: the words are kept with the work for the next round.
+        active.pending.push(...(words ? [words] : []));
+        this.record(conversationId, owner, 'architect', reading.reply?.trim() || 'Kept with the work; it reaches the builders from the next turn.');
+        this.acknowledge(conversationId, active, reading.reply);
+        return;
+      }
+      case 'correction':
+        if (words) {
+          active.pending.push(words);
+        }
+        this.record(conversationId, owner, 'architect', `Kept as a correction for the work${reading.reply?.trim() ? `: ${reading.reply.trim()}` : '.'} It reaches the builders at the next turn.`);
+        // A correction while parked is enough direction to carry on: it resolves the pause instead of waiting for an
+        // answer the person has already given.
+        if (active.waiting && (active.split.participation !== 'handsOn' || reading.carryOn === true)) {
+          const waiting = active.waiting;
+          active.waiting = null;
+          waiting(true, false);
+          this.record(conversationId, owner, 'architect', 'Carrying on with your correction, from the next turn.');
+        }
+        this.acknowledge(conversationId, active, reading.reply);
+        return;
+      case 'new-work':
+        { const request = `${message}${reading.guidance?.trim() ? `\n\nArchitect interpretation: ${reading.guidance.trim()}` : ''}`;
+        active.followUp = active.followUp ? `${active.followUp}\n\n${request}` : request; }
+        this.record(conversationId, owner, 'architect', reading.reply?.trim() || 'Noted as new work: it starts when this run settles, not beside it.');
+        this.acknowledge(conversationId, active, reading.reply);
+        return;
+      case 'question':
+      default:
+        await this.answerConversational(conversationId, active, message, reading.reply ?? null);
+    }
+  }
+
+  /** The Architect's one-line acknowledgement of a typed message, kept in the transcript at the next boundary. */
+  private acknowledge(conversationId: string, active: ActiveLoop, reply: string | undefined): void {
+    const text = reply?.trim();
+    if (!text) return;
+    this.bufferDialogue(conversationId, { role: 'assistant', text });
+    this.flushDialogue(conversationId);
+  }
+
+  /**
+   * The Architect's conversational answer to a question: recorded in the run's log and on the status, never a build,
+   * a new run or a change to the work. When the model gave no words, the question is still not left silent: the
+   * run's own state is said, and the person is told what it is.
+   */
+  private async answerConversational(conversationId: string, active: ActiveLoop | null, message: string, reply: string | null): Promise<void> {
+    const state = this.statuses.get(conversationId);
+    if (!state) return;
+    const owner = active?.ownerWindowId ?? this.rememberedOwner.get(conversationId) ?? 0;
+    const words = reply?.trim();
+    if (words) {
+      this.rememberMessage(conversationId, words);
+      this.record(conversationId, owner, 'architect', words.slice(0, 600));
+      if (active) {
+        this.bufferDialogue(conversationId, { role: 'assistant', text: words });
+        this.flushDialogue(conversationId);
+      }
+      return;
+    }
+    const said = state.phase === 'waiting-for-you'
+      ? `Your question about "${message.slice(0, 160)}": the run is parked asking you: ${state.message}`
+      : `Your question about "${message.slice(0, 160)}": the run is ${PHASE_WORDS_FOR_STATE[state.phase] ?? state.phase}${state.round > 0 ? ` (round ${state.round})` : ''}.`;
+    this.rememberMessage(conversationId, said);
+    this.record(conversationId, owner, 'architect', said);
+    if (active) {
+      this.bufferDialogue(conversationId, { role: 'assistant', text: said });
+      this.flushDialogue(conversationId);
+    }
+  }
+
+  /**
+   * A typed message whose run settled while it was on its way: read against the settled record. A question is answered
+   * conversationally and builds nothing; real new work starts as its own run. The finished work is never rebuilt.
+   */
+  private async answerSettledQuestion(conversationId: string, active: ActiveLoop, message: string): Promise<void> {
+    // The run is over; hand the message to the settled path, which owns starting new work and answering questions.
+    // The user turn is already buffered by `respond`; this marks the run settled so the path reads it as settled.
+    await active.done;
+    await this.respondSettled(conversationId, message, undefined, true);
+  }
+
   private addCost(conversationId: string, role: 'architect' | 'implementer', usd: number | undefined): void {
     if (!usd || usd <= 0) return;
     const state = this.state(conversationId);
@@ -1349,25 +1982,131 @@ export class ArchitectLoop {
     else state.implementerCostUsd += usd;
   }
 
-  private settle(conversationId: string, ownerWindowId: number, phase: 'finished' | 'stopped' | 'failed', message: string): void {
+  /**
+   * Ends the run, once. The phase and the outcome are the same verdict said two ways: the machine line the loop closes
+   * on, and the person's closing — the Architect's own words when the review gave them, the run's own facts otherwise.
+   * A run is never marked complete because its worker's reply ended: the outcome comes from the approval the review
+   * gave, the stop the person gave, or the failure that ended it. The closing is built here from what actually
+   * happened, with no new model call, so a stop or a failure is told by what happened and never dressed up as success.
+   *
+   * `closingSource` carries the evidence for the words: the approve verdict's closing or summary, the check that ran,
+   * and the brief. Settlement is awaited and idempotent, so the run's delivery is finished before the next work in
+   * this conversation starts, and a second settlement never says the closing twice.
+   */
+  private async settle(
+    conversationId: string,
+    ownerWindowId: number,
+    phase: 'finished' | 'stopped' | 'failed',
+    message: string,
+    outcome: ArchitectOutcome = phase === 'finished' ? 'completed' : phase === 'stopped' ? 'stopped' : 'failed',
+    closingSource: { words?: string; check?: BriefCheck | null; brief?: ArchitectBrief | null } = {},
+  ): Promise<void> {
+    const run = this.runs.get(conversationId);
+    // Said once: a second settlement (a late message, a retry) does not close the run again.
+    if (run?.settled) return;
+    if (run) run.settled = true;
+    const state = this.statuses.get(conversationId);
+    if (!state) return;
+    const brief = closingSource.brief ?? runBriefFor(conversationId) ?? null;
     // The run is over: whatever reads the brief by conversation (ipc.ts's supervision prompt) must not find this one.
     forgetRunBrief(conversationId);
     // Nor a stop recorded for it: the next run in this conversation decides for itself.
     forgetSupervisionStop(conversationId);
-    const state = this.state(conversationId);
     const spent = state.architectCostUsd + state.implementerCostUsd;
-    const split = this.runs.get(conversationId)?.split;
+    const split = run?.split;
     // A CLI on its own subscription does not report what a run cost, so "$0.00" would read as "free" when it is "unknown".
     const share = (usd: number, target: RoleTarget | null | undefined): string =>
       usd > 0 ? `$${usd.toFixed(2)}` : target?.execution === 'cli' ? 'not reported' : '$0.00';
     // Said once, at the end, so a strong planner's share sits next to the builder's.
-    const closing = spent > 0
+    const machineLine = spent > 0
       ? `${message} Cost about $${spent.toFixed(2)} (what was reported): Architect ${share(state.architectCostUsd, split?.architect)}, Implementer ${share(state.implementerCostUsd, split?.implementer)}.`
       : message;
-    this.phase(conversationId, ownerWindowId, phase, null, closing);
-    this.record(conversationId, ownerWindowId, null, closing);
-    const run = this.runs.get(conversationId);
-    if (run) void Promise.resolve(this.ports.restoreComposer?.(conversationId, run.composer)).catch(() => undefined);
+    this.phase(conversationId, ownerWindowId, phase, null, machineLine);
+    this.record(conversationId, ownerWindowId, null, machineLine);
+    if (run) await Promise.resolve(this.ports.restoreComposer?.(conversationId, run.composer)).catch(() => undefined);
+    await this.flushDialogue(conversationId);
+    // The person's closing, written to the status this run ended on and only that one: a later run in this
+    // conversation gets a fresh status and its own closing, so a late write here can never land on it.
+    const closingText = this.closingText(outcome, machineLine, { ...closingSource, brief });
+    if (closingText && !state.closing && this.statuses.get(conversationId) === state) {
+      const closing: ArchitectClosing = { outcome, text: closingText };
+      state.closing = closing;
+      state.updatedAt = new Date(this.ports.now()).toISOString();
+      this.ports.announce(ownerWindowId, { ...state });
+      this.record(conversationId, ownerWindowId, 'architect', closingText.slice(0, 600));
+      // The closing is part of the conversation, persisted once. A save that fails is said, not swallowed.
+      if (this.ports.saveClosing) {
+        try {
+          await this.ports.saveClosing(conversationId, closing, run?.runId);
+        } catch {
+          this.record(conversationId, ownerWindowId, null, 'The closing could not be written to the transcript; it is shown above.');
+        }
+      }
+    }
+    // The back-and-forth of the run, written at this boundary, where no builder turn holds the conversation.
+    this.mainRunsInFlight.set(conversationId, 0);
+    await this.flushDialogue(conversationId);
+  }
+
+  /**
+   * The person's closing, from the run's own facts: the Architect's words when the review gave them, the check's real
+   * result appended, and a plain truthful line for a partial, stopped or failed run. A check is only ever called
+   * passed when it actually passed, so a missing, skipped or failed check is never reported as a success.
+   */
+  private closingText(outcome: ArchitectOutcome, machineLine: string, source: { words?: string; check?: BriefCheck | null; brief?: ArchitectBrief | null }): string {
+    const check = (c: BriefCheck | null | undefined): string => {
+      if (!c) return ' No command check was recorded for this task.';
+      const what = c.command ? `The check "${c.command}"` : 'The check';
+      if (!c.ran) return ` ${what} was not run${c.skipped ? `: ${c.skipped}` : '.'}`;
+      if (c.passed === true) return ` ${what} passed.`;
+      if (c.passed === false) return ` ${what} did not pass.`;
+      return ` ${what} did not run to a result.`;
+    };
+    const goal = source.brief?.goal?.trim();
+    if (outcome === 'completed') {
+      const words = source.words?.trim();
+      return `${words || machineLine}${check(source.check)}`.trim();
+    }
+    if (outcome === 'partial') {
+      return `You ended the run before the Architect approved it, so the work is only partly done.${goal ? ` It was working towards: ${goal}.` : ''}${check(source.check)}`.trim();
+    }
+    if (outcome === 'stopped') {
+      return `You stopped the run.${goal ? ` It was working towards: ${goal}.` : ''} Nothing was marked complete.${check(source.check)}`.trim();
+    }
+    // failed: the machine line already says what happened; no success is claimed over it.
+    return machineLine;
+  }
+
+  /**
+   * The new work typed for after a settled run: one fresh split run, on the same conversation, with the choices the
+   * last run ran with — never a default that overrides what the person picked. `split`, `projectId` and `composer`
+   * are passed when the caller already holds them (a settled reply after a restart); otherwise they are remembered.
+   */
+  private async startFollowUp(
+    conversationId: string,
+    prompt: string,
+    ownerWindowId: number,
+    split?: ArchitectSplit | null,
+    projectId?: string,
+    composer?: ComposerRecord,
+  ): Promise<void> {
+    const theSplit = split ?? this.rememberedSplit.get(conversationId);
+    const remembered = this.statuses.get(conversationId);
+    const theComposer = composer ?? this.rememberedComposer.get(conversationId);
+    const theProject = projectId || remembered?.projectId || '';
+    if (!theSplit || !architectSplitActive(theSplit) || !theProject) return;
+    if (theComposer?.autonomy === 'plan') throw new Error('Your request is saved. Choose Edit files or Full access before starting implementation.');
+    this.record(conversationId, ownerWindowId, null, 'Starting the new work you typed for after the last run.');
+    await this.start(architectRunInputSchema.parse({
+      conversationId,
+      projectId: theProject,
+      prompt: prompt.slice(0, 20_000),
+      split: theSplit,
+      route: theComposer?.route ?? 'direct',
+      autonomy: theComposer?.autonomy ?? 'autoEdit',
+      agent: theComposer?.agent ?? theSplit.architect?.agent ?? 'claude',
+      ...(theComposer?.execution ? { execution: theComposer.execution } : {}),
+    }), ownerWindowId, true);
   }
 
   /** Parks for Continue / Finish. Resolves true to carry on. */
@@ -1393,6 +2132,42 @@ export class ArchitectLoop {
   private async blockerOffer(projectId: string, said: string): Promise<Offer | null> {
     if (!this.ports.serverBlocker || !mentionsServerBlocker(said)) return null;
     return this.ports.serverBlocker(projectId).catch(() => null);
+  }
+
+  /**
+   * The words the person typed that steer the work, for a builder prompt, a review or a step-in. The most recent ones,
+   * kept whole where it fits, so a decision carries into every later turn without the prompt growing without bound.
+   */
+  private guidanceText(active: ActiveLoop): string {
+    const items = active.standing.slice(-6).reverse();
+    let text = '';
+    const kept: string[] = [];
+    for (const item of items) {
+      if (text && text.length + item.length > 2_000) break;
+      kept.unshift(item);
+      text = kept.join('\n');
+    }
+    return text;
+  }
+
+  /** Moves the words typed since the last round into the standing set, so the round applies them and later turns keep them. */
+  private applyPendingGuidance(active: ActiveLoop): void {
+    if (active.pending.length === 0) return;
+    active.standing.push(...active.pending);
+    active.pending = [];
+  }
+
+  /**
+   * Waits for the typed messages still being read or queued for this run, so an approval does not close while a
+   * correction is still on its way. Bounded: a message arriving during the wait is read at the next boundary, and the
+   * loop never hangs on a read that will not finish.
+   */
+  private async drainTyped(active: ActiveLoop): Promise<void> {
+    while (active.readingCount > 0 && !active.controller.signal.aborted) {
+      const typed = active.typed;
+      if (!typed) return;
+      await typed.catch(() => undefined);
+    }
   }
 
   /** What the project's changed files hold right now, to compare one moment with another; null when it cannot be read. */
@@ -1507,6 +2282,8 @@ export class ArchitectLoop {
         this.record(conversationId, owner, 'architect', message);
       },
     };
+    // Conversational requests share the run's model availability and exhausted accounts.
+    active.context = context;
     const stopped = (): boolean => active.controller.signal.aborted;
     try {
       // The Implementer must be ready before any planning is paid for.
@@ -1556,7 +2333,8 @@ export class ArchitectLoop {
       let planDone = 0;
       this.state(conversationId).fallbackUsed = planned.fallbackUsed || this.state(conversationId).fallbackUsed;
       this.record(conversationId, owner, 'architect', `Brief ready (${planned.label}): ${brief.goal}`);
-      if (brief.nothingLeft) return this.settle(conversationId, owner, 'finished', nothingLeftMessage(brief, context.publishNote));
+      // The Architect found the work already done: that is a completion, not a partial one.
+      if (brief.nothingLeft) return this.settle(conversationId, owner, 'finished', nothingLeftMessage(brief, context.publishNote), 'completed');
 
       // What one round builds: the Implementer first, then the Worker for the brief's routine steps when there are any.
       let stepCursor = 0;
@@ -1594,7 +2372,7 @@ export class ArchitectLoop {
             : brief.goal;
           const number = context.smallBuilder && (brief.steps?.length ?? 0) >= 2 ? `Block ${stepCursor + 1} of ${brief.steps!.length}` : 'Next block';
           const carryOn = await this.ask(conversationId, active, `The Architect proposes ${number}: ${block}\n\nContinue to send this block to the Implementer, or Finish here?`);
-          if (!carryOn) return this.settle(conversationId, owner, 'finished', 'Finished at your request before the next block.');
+          if (!carryOn) return this.settle(conversationId, owner, 'finished', 'Finished at your request before the next block.', 'partial');
         }
         const state = this.state(conversationId);
         state.round += 1;
@@ -1607,13 +2385,20 @@ export class ArchitectLoop {
         // What the project looked like before this round, so a round that changed nothing is seen as that.
         const treeBefore = await this.treeSnapshot(input.projectId);
         const outputs: string[] = [];
+        // Words the person typed and the Architect kept are applied at the round boundary: they reach every builder
+        // turn of the round, its review and any step-in, and they stay for the turns after, so a decision carries
+        // forward instead of being spliced into one round and forgotten.
+        this.applyPendingGuidance(active);
+        const kept = this.guidanceText(active);
+        if (kept && kept !== active.standingAppliedText) this.record(conversationId, owner, null, 'The words you kept with the work reach the builders and the review.');
+        active.standingAppliedText = kept;
         for (const [index, turn] of turns.entries()) {
           const isWorker = turn.role === 'worker' && worker !== null;
           const label = isWorker ? (workerLabel ?? 'Worker') : implementerLabel;
           this.phase(conversationId, owner, state.round === 1 && index === 0 ? 'implementing' : 'correcting', 'implementer',
             isWorker ? 'The Worker is doing the routine steps.' : turn.step ? `The Implementer is on step ${turn.step.index + 1} of ${turn.step.of}.` : state.round === 1 ? 'The Implementer is building from the brief.' : 'The Implementer is fixing what the Architect sent back.', label);
           const outcome = await this.buildTurn({
-            context, input, active, owner, base: builderBase, prompt: turn.prompt,
+            context, input, active, owner, base: builderBase, prompt: kept ? `${turn.prompt}\n\nThe person said, and it holds for this and every later turn:\n${kept}` : turn.prompt,
             target: isWorker ? worker! : implementer, first: state.round === 1 && index === 0,
           });
           const built = outcome.built;
@@ -1664,8 +2449,10 @@ export class ArchitectLoop {
           reviewed = { verdict: checkFailedVerdict(precheck, 'The brief\'s check command failed, so the work went back without a review.'), readable: true, label: 'KAI check', fallbackUsed: false, costUsd: 0, check: precheck };
         } else {
           this.phase(conversationId, owner, 'reviewing', 'architect', 'The Architect is reviewing the work.');
-          const notes = context.smallBuilder ? scopedServerRule(await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '') : '';
-          reviewed = await this.coach.review(context, brief, input.prompt, notes ? `${builtOutput}\n\nThe builder's notes from its steps:\n${notes}` : builtOutput, active.controller.signal, precheck);
+          const stepNotes = context.smallBuilder ? scopedServerRule(await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '') : '';
+          // The person's kept words travel with the work into the review too, so a correction is judged against.
+          const reviewedMaterial = kept ? `${builtOutput}\n\nThe person said during this round, and it holds: ${kept}` : builtOutput;
+          reviewed = await this.coach.review(context, brief, input.prompt, stepNotes ? `${reviewedMaterial}\n\nThe builder's notes from its steps:\n${stepNotes}` : reviewedMaterial, active.controller.signal, precheck);
         }
         this.addCost(conversationId, 'architect', reviewed.costUsd);
         if (reviewed.check) {
@@ -1681,6 +2468,19 @@ export class ArchitectLoop {
         if (!reviewed.readable) this.record(conversationId, owner, null, 'The review could not be read, so the work was sent back rather than waved through.');
 
         if (verdict.verdict === 'approve' && !stuck) {
+          // A correction typed while the round was being built or reviewed is read before this approval closes the
+          // run: wait for the messages still being read, and if new words arrived, they go back to the builder rather
+          // than being lost to an approval that never saw them.
+          await this.drainTyped(active);
+          if (stopped()) return this.settle(conversationId, owner, 'stopped', 'Stopped.');
+          if (active.pending.length > 0) {
+            const correction = active.pending.join('\n');
+            active.pending = [];
+            active.standing.push(correction);
+            this.record(conversationId, owner, 'architect', `You said something while the work was being approved, so it goes back to the builder before the run closes: ${correction.slice(0, 200)}`);
+            turns = [{ role: 'implementer', prompt: implementPrompt(brief, `${input.prompt}\n\nThe person added: ${correction}`, implementerLabel) }];
+            continue;
+          }
           // Persist a block as complete only after its review approves it. A finished builder turn can still fail
           // checks or be sent back by the Architect, so marking it done earlier made the saved plan lie.
           const approvedStep = turns.find((turn) => turn.step)?.step;
@@ -1691,7 +2491,11 @@ export class ArchitectLoop {
             turns = turnsFor(brief);
             continue;
           }
-          return this.settle(conversationId, owner, 'finished', `Approved by the Architect after ${state.round} round${state.round === 1 ? '' : 's'}.${readyToCommit(context.publishNote)}`);
+          return this.settle(conversationId, owner, 'finished', `Approved by the Architect after ${state.round} round${state.round === 1 ? '' : 's'}.${readyToCommit(context.publishNote)}`, 'completed', {
+            words: verdict.closing?.trim() || verdict.summary,
+            check: reviewed.check,
+            brief,
+          });
         }
 
         revisionsInARow = verdict.verdict === 'revise' ? revisionsInARow + 1 : 0;
@@ -1704,13 +2508,13 @@ export class ArchitectLoop {
           const carryOn = await this.ask(conversationId, active, offer
             ? `The Implementer is stuck on the same thing again${reason ? ` (${reason})` : ''}: it is blocked on this project's dev server. Clear it with the button, or Continue or finish here.`
             : `The Implementer is stuck on the same thing again${reason ? ` (${reason})` : ''}, and another brief is unlikely to change that. Continue, or finish here?`, offer);
-          if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.');
+          if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.', active.controller.signal.aborted ? 'stopped' : 'partial');
           roundsSinceAsk = 0;
           askedThisRound = true;
           lastStuckReason = null;
         } else if (roundsSinceAsk >= ROUNDS_BEFORE_ASKING) {
           const carryOn = await this.ask(conversationId, active, `${state.round} rounds and the Architect has not approved. Continue, or finish here?`, await this.blockerOffer(input.projectId, builtOutput));
-          if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.');
+          if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.', active.controller.signal.aborted ? 'stopped' : 'partial');
           roundsSinceAsk = 0;
           askedThisRound = true;
         }
@@ -1719,7 +2523,7 @@ export class ArchitectLoop {
           // One question per round: having just been told to carry on, the person is not asked the same thing again.
           if (!askedThisRound && steppedInSinceApproval && revisionsInARow >= REVISIONS_BEFORE_STEP_IN) {
             const carryOn = await this.ask(conversationId, active, 'The Architect has already stepped in and the work is still not right. Continue, or finish here?');
-            if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.');
+            if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.', active.controller.signal.aborted ? 'stopped' : 'partial');
             revisionsInARow = 0;
           }
           this.phase(conversationId, owner, 'replanning', 'architect', 'The Architect is stepping in.');
@@ -1739,14 +2543,16 @@ export class ArchitectLoop {
           } else {
             const notes = context.smallBuilder ? scopedServerRule(await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '') : '';
             const why = drift ? `${whyBase}\n\n${drift}` : whyBase;
-            const stepped = await this.coach.stepIn(context, brief, input.prompt, notes ? `${why}\n\nWhat the builder noted in its steps:\n${notes}` : why);
+            // The person's kept words go with the step-in, so the new brief accounts for what they said.
+            const withKept = kept ? `${why}\n\nThe person said during the run, and the new brief must account for it: ${kept}` : why;
+            const stepped = await this.coach.stepIn(context, brief, input.prompt, notes ? `${withKept}\n\nWhat the builder noted in its steps:\n${notes}` : withKept);
             this.addCost(conversationId, 'architect', stepped.costUsd);
             if (stopped()) return this.settle(conversationId, owner, 'stopped', 'Stopped.');
             brief = stepped.brief;
             stepCursor = 0;
             this.record(conversationId, owner, 'architect', stepped.readable ? `Stepped in with a new brief (${stepped.label}).` : 'Stepped in, but the new brief could not be read; the old one stands.');
           }
-          if (brief.nothingLeft) return this.settle(conversationId, owner, 'finished', nothingLeftMessage(brief, context.publishNote));
+          if (brief.nothingLeft) return this.settle(conversationId, owner, 'finished', nothingLeftMessage(brief, context.publishNote), 'completed');
           steppedInSinceApproval = true;
           revisionsInARow = 0;
           turns = turnsFor(brief);

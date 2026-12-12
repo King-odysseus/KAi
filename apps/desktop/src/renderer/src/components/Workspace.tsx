@@ -148,7 +148,8 @@ import {
 import { Select } from './ui/Select';
 import { Composer, ComposerInput, ComposerPause, ComposerSend, ComposerStop, ComposerToolbar } from './ui/Composer';
 import { IconButton } from './ui/IconButton';
-import { ArchitectChip, ArchitectParticipation, ArchitectRow, ArchitectStatusLine, ArchitectToggle, useArchitectSplit, useArchitectStatus } from './ArchitectControls';
+import { hasArchitectConversation } from '@kai/contracts';
+import { ARCHITECT_ACTIVE, ArchitectChip, ArchitectParticipation, ArchitectRow, ArchitectStatusLine, ArchitectToggle, useArchitectSplit, useArchitectStatus } from './ArchitectControls';
 import { ActionsMenu } from './ui/ActionsMenu';
 import { PageHeader } from './ui/PageHeader';
 import { NoticeBanner } from './ui/NoticeBanner';
@@ -970,9 +971,32 @@ export function WorkspaceView({
     if (canvas) stickToBottomRef.current = canvas.scrollHeight - canvas.scrollTop - canvas.clientHeight < 80;
   };
 
+  /**
+   * A typed message to the Architect / Implementer run that is going or parked in this conversation. It is never a
+   * new task and never a second run: the Architect reads it against the state of the run — the parked question, the
+   * brief, the decisions already made — and answers, clears the wait, steers, notes new work or stops. The optimistic
+   * bubble is shown either way, and the run's own log carries the Architect's reply.
+   */
+  const respondToArchitect = (text: string): void => {
+    if (!activeConversation) return;
+    const conversationId = activeConversation.id;
+    setPendingUser({ text, baseCount: activeConversation?.turns.length ?? 0, images: [] });
+    void window.kaiDesktop.architectRespond({ conversationId, message: text, clientMessageId: crypto.randomUUID(),
+      composer: { agent: selectedAgent, execution: executionMode, route: selectedRoute, autonomy: selectedAutonomy } })
+      .then(unwrap)
+      .catch((caught) => { setWorkbenchNotice(messageOf(caught)); setPendingUser(null); });
+  };
+
   const queueOrSend = (text: string, options = sendOptions): void => {
-    if (!text || !activeProject || !ready) return;
+    if (!text || !activeProject) return;
     const runOptions = { ...(options ?? {}), ...(apiRun && selectedApiConnection ? { apiConnection: withComposerModel(selectedApiConnection, selectedModel) } : {}) };
+    // The split is on and its run in this conversation is going or parked on the person: the message is conversation
+    // with the Architect, not a queued follow-up that would start a second run once the first ends.
+    if (activeConversation && hasArchitectConversation(architect.split, activeConversation, architectStatus)) {
+      respondToArchitect(text);
+      return;
+    }
+    if (!ready) return;
     if (running) {
       if (queueConversationId) onQueuePrompt({ id: crypto.randomUUID(), conversationId: queueConversationId, text, options: { ...runOptions, ...(architectSplitActive(architect.split) ? { architect: architect.split } : {}), autonomy: selectedAutonomy }, status: 'queued' });
       return;
@@ -1172,6 +1196,15 @@ export function WorkspaceView({
     if (!text || !activeProject || busy || refiningPrompt || !ready || !queueConversationId) return;
     if (!running) {
       send();
+      return;
+    }
+    // The live run is the split's: the steer is conversation with the Architect, read against the run's state and
+    // applied at its next boundary — not a queued instruction for a second run to pick up afterwards.
+    if (architect.split.enabled && architectStatus && ARCHITECT_ACTIVE.has(architectStatus.phase)) {
+      respondToArchitect(text);
+      setPrompt('');
+      clearComposerContext();
+      setSelectedSkills([]);
       return;
     }
     if (apiRun) {

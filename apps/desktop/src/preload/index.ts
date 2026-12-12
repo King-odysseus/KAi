@@ -234,6 +234,7 @@ const bridge: KaiDesktopBridge = {
   stopArchitect: (request) => ipcRenderer.invoke('architect:stop', request),
   handoffArchitect: (request) => ipcRenderer.invoke('architect:handoff', request),
   answerArchitect: (request) => ipcRenderer.invoke('architect:answer', request),
+  architectRespond: (request) => ipcRenderer.invoke('architect:respond', request),
   architectStatus: (request) => ipcRenderer.invoke('architect:status', request),
   architectReady: (target) => ipcRenderer.invoke('architect:ready', { target }),
   onArchitectChanged: (listener) => {

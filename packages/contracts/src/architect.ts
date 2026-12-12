@@ -90,6 +90,13 @@ export function architectSplitActive(split: ArchitectSplit | null | undefined): 
   return Boolean(split?.enabled && split.architect && split.implementer);
 }
 
+/** A saved task stays conversational after settlement and across app restarts. */
+export function hasArchitectConversation(split: ArchitectSplit | null | undefined,
+  saved: { architectTask?: string; architectClosing?: unknown } | null | undefined,
+  status?: { phase: string } | null): boolean {
+  return architectSplitActive(split) && Boolean(status || saved?.architectTask || saved?.architectClosing);
+}
+
 /** A stable identity for a target, so a selection can be compared and remembered without display names. */
 export function roleTargetKey(target: RoleTarget): string {
   if (target.execution === 'cli') return `cli:${target.agent ?? ''}:${target.model ?? ''}`;
@@ -158,6 +165,12 @@ export const architectVerdictSchema = z
     brief: architectBriefSchema.optional(),
     /** For `revise`: true when every correction is mechanical, so the Worker can apply them instead of the Implementer. */
     routine: z.boolean().optional(),
+    /**
+     * On `approve` only: the Architect's own words for the person, closing the task — what was asked for, what was
+     * done, what was checked and anything left. Optional: without it the closing falls back to `summary`, so an
+     * approve that omits it is still a clean finish.
+     */
+    closing: z.string().trim().max(2_000).optional(),
   })
   .strict();
 export type ArchitectVerdict = z.infer<typeof architectVerdictSchema>;
@@ -209,6 +222,19 @@ export const architectLogEntrySchema = z
   .strict();
 export type ArchitectLogEntry = z.infer<typeof architectLogEntrySchema>;
 
+/** What the Architect said the run amounted to, persisted once when the run settles: the person's closing read. */
+export const ARCHITECT_OUTCOMES = ['completed', 'partial', 'stopped', 'failed'] as const;
+export type ArchitectOutcome = (typeof ARCHITECT_OUTCOMES)[number];
+
+export const architectClosingSchema = z
+  .object({
+    outcome: z.enum(ARCHITECT_OUTCOMES),
+    /** The Architect's own words: what was asked for, what changed, what was checked, what is left. */
+    text: z.string().max(4_000),
+  })
+  .strict();
+export type ArchitectClosing = z.infer<typeof architectClosingSchema>;
+
 export const architectStatusSchema = z
   .object({
     conversationId: z.string().min(1),
@@ -233,6 +259,13 @@ export const architectStatusSchema = z
     log: z.array(architectLogEntrySchema).max(80),
     /** While waiting for you: the one action that would clear the blocker, offered as a button beside Continue. */
     offer: z.object({ label: z.string().min(1).max(200) }).nullable().optional(),
+    /**
+     * The Architect's own account of the settled run, said once and persisted on the status: what the work amounted
+     * to, in the run's own words, beside the machine line the loop closes on. Null until the run settles.
+     */
+    closing: architectClosingSchema.nullable().optional(),
+    /** The Architect's conversational replies to the person's typed messages during the run, oldest first. */
+    messages: z.array(z.object({ at: z.string().min(1), text: z.string().max(6_000) }).strict()).max(20).optional(),
   })
   .strict();
 export type ArchitectStatus = z.infer<typeof architectStatusSchema>;
@@ -244,6 +277,7 @@ export const architectRunInputSchema = z
     conversationId: z.string().min(1).optional(),
     projectId: z.string().min(1),
     prompt: z.string().trim().min(1).max(20_000),
+    clientMessageId: z.string().min(1).max(128).optional(),
     split: architectSplitSchema,
     route: z.enum(['direct', 'proxy']),
     autonomy: z.enum(['plan', 'ask', 'autoEdit', 'full', 'custom']),
@@ -260,9 +294,56 @@ export const architectRunInputSchema = z
 export type ArchitectRunInput = z.infer<typeof architectRunInputSchema>;
 
 export const architectAnswerInputSchema = z
-  .object({ conversationId: z.string().min(1), carryOn: z.boolean(), takeOffer: z.boolean().optional() })
+  .object({
+    conversationId: z.string().min(1),
+    carryOn: z.boolean(),
+    takeOffer: z.boolean().optional(),
+    /** Words the person typed with the answer: kept with the work, not only a yes or a no. */
+    message: z.string().trim().max(4_000).optional(),
+  })
   .strict();
 export type ArchitectAnswerInput = z.infer<typeof architectAnswerInputSchema>;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A typed message to a running split: read by the Architect, never guessed from a phrase list
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * What the Architect read the person's typed message as. A parked run takes an `answer` (carry on or finish, with the
+ * words kept); an active run takes a `correction` at the next boundary; a `question` is answered conversationally and
+ * never builds anything; `new-work` starts a run only once the current one has settled; `stop` ends the run.
+ */
+export const ARCHITECT_MESSAGE_INTENTS = ['answer', 'question', 'correction', 'new-work', 'stop'] as const;
+export type ArchitectMessageIntent = (typeof ARCHITECT_MESSAGE_INTENTS)[number];
+
+/** The marker the Architect's classification of one typed message ends with, on its own line followed by JSON. */
+export const ARCHITECT_MESSAGE_SENTINEL = '<<KAI_MESSAGE>>';
+
+export const architectMessageReadingSchema = z
+  .object({
+    intent: z.enum(ARCHITECT_MESSAGE_INTENTS),
+    /** For `answer` on a parked run: true to carry on, false to finish here. */
+    carryOn: z.boolean().optional(),
+    /** What the person said, kept with the work: folded into the brief, the next prompts and the closing. */
+    guidance: z.string().trim().max(4_000).optional(),
+    /** The Architect's conversational answer to a `question`, or its note about a correction or new work. */
+    reply: z.string().trim().max(6_000).optional(),
+  })
+  .strict().superRefine((reading, context) => {
+    if (reading.intent === 'answer' && reading.carryOn === undefined) context.addIssue({ code: z.ZodIssueCode.custom,
+      path: ['carryOn'], message: 'An answer must say whether to continue or finish.' });
+    if (reading.intent === 'question' && !reading.reply) context.addIssue({ code: z.ZodIssueCode.custom,
+      path: ['reply'], message: 'A question needs a conversational answer.' });
+  });
+export type ArchitectMessageReading = z.infer<typeof architectMessageReadingSchema>;
+
+export const architectRespondInputSchema = z
+  .object({ conversationId: z.string().min(1), message: z.string().trim().min(1).max(20_000), clientMessageId: z.string().min(1).max(128).optional(),
+    composer: z.object({ agent: agentIdSchema, execution: executionModeSchema, route: z.enum(['direct', 'proxy']),
+      autonomy: z.enum(['plan', 'ask', 'autoEdit', 'full', 'custom']) }).strict().optional(),
+  })
+  .strict();
+export type ArchitectRespondInput = z.infer<typeof architectRespondInputSchema>;
 
 export const architectConversationInputSchema = z.object({ conversationId: z.string().min(1) }).strict();
 export type ArchitectConversationInput = z.infer<typeof architectConversationInputSchema>;

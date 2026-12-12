@@ -61,10 +61,12 @@ import {
   architectAnswerInputSchema,
   architectConversationInputSchema,
   architectReadinessInputSchema,
+  architectRespondInputSchema,
   architectRunInputSchema,
   type ArchitectAnswerInput,
   type ArchitectConversationInput,
   type ArchitectReadiness,
+  type ArchitectRespondInput,
   type ArchitectRunInput,
   type ArchitectStatus,
   type RoleTarget,
@@ -706,6 +708,7 @@ export const ipcChannels = [
   'architect:stop',
   'architect:handoff',
   'architect:answer',
+  'architect:respond',
   'architect:status',
   'architect:ready',
   'studio:design-pull',
@@ -1204,6 +1207,7 @@ export const ipcInputSchemas = {
   'architect:stop': architectConversationInputSchema,
   'architect:handoff': architectConversationInputSchema,
   'architect:answer': architectAnswerInputSchema,
+  'architect:respond': architectRespondInputSchema,
   'architect:status': architectConversationInputSchema,
   'architect:ready': architectReadinessInputSchema,
   'studio:design-pull': studioDesignPullInputSchema,
@@ -1922,8 +1926,15 @@ export interface KaiDesktopBridge {
   stopArchitect(request: ArchitectConversationInput): Promise<IpcResponse<ArchitectStatus | null>>;
   /** Ends the Implementer's turn and has the Architect step in, instead of stopping the run. */
   handoffArchitect(request: ArchitectConversationInput): Promise<IpcResponse<ArchitectStatus | null>>;
-  /** The person's answer to "continue or finish here?" */
+  /** The person's answer to "continue or finish here?", with any words typed beside the buttons. */
   answerArchitect(request: ArchitectAnswerInput): Promise<IpcResponse<ArchitectStatus | null>>;
+  /**
+   * Something the person typed while the split run is going or parked. The Architect reads it against the current
+   * state — question, answer, correction, new work or stop — and acts on it: a question is answered conversationally,
+   * an answer clears the wait with the words kept, a correction is steered in at the next boundary. It never starts a
+   * second run beside the one going.
+   */
+  architectRespond(request: ArchitectRespondInput): Promise<IpcResponse<ArchitectStatus | null>>;
   architectStatus(request: ArchitectConversationInput): Promise<IpcResponse<ArchitectStatus | null>>;
   /** Whether one role's choice can run right now, and why not when it cannot. */
   architectReady(target: RoleTarget): Promise<IpcResponse<ArchitectReadiness>>;

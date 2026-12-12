@@ -377,14 +377,30 @@ export function ArchitectStatusLine({ status }: { status: ArchitectStatus | null
       )}
       {!active && <UiButton type="button" className="secondary-button" aria-label="Dismiss" onClick={() => setDismissed(status.updatedAt)}><X size={11} /></UiButton>}
     </div>
+    {/* The Architect's own account of the settled run: what the work amounted to, in the run's words, beside the
+        machine line above. Shown once the run has settled, so a completion is never only a round count. */}
+    {active && (status.messages?.length ?? 0) > 0 && (
+      <div className="grid gap-1 pt-1 text-xs text-[var(--text-muted)]" aria-live="polite">
+        {status.messages!.slice(-3).map((message, index) => (
+          <span key={`${message.at}-${index}`} className="whitespace-pre-wrap"><strong>Architect:</strong> {message.text}</span>
+        ))}
+      </div>
+    )}
     {/* What each side said and the full log sit behind one closed line, so a running split run adds one row to the composer, not a block. */}
-    {status.log.length > 0 && (
+    {(status.log.length > 0 || (status.messages?.length ?? 0) > 0) && (
       <details className="pt-1 text-xs text-[var(--text-muted)]">
         <summary className="cursor-pointer">Log ({status.log.length}){guidance || answer ? ' · what each side said' : ''}</summary>
         {(guidance || answer) && (
           <div className="grid gap-0.5 pt-1">
             {guidance && <span><strong>Architect:</strong> {guidance}</span>}
             {answer && <span><strong>Implementer:</strong> {answer}</span>}
+          </div>
+        )}
+        {(status.messages?.length ?? 0) > 0 && (
+          <div className="grid gap-0.5 pt-1">
+            {status.messages!.map((message, index) => (
+              <span key={`${message.at}-${index}`}><strong>Architect, to you:</strong> {message.text}</span>
+            ))}
           </div>
         )}
         <ol className="m-0 grid max-h-48 list-none gap-0.5 overflow-auto p-0 pt-1">

@@ -57,6 +57,7 @@ import type {
 } from '@kai/contracts';
 import { compactThresholdFor, modelContextFor, experienceProfile, CLI_EFFORT_LEVELS, COMPACTION_WARNING_TOKENS, REASONING_LABEL, helperChoiceSchema, responseStyleSchema, effortFitsAgent, modelBelongsToOtherAgent, contextChipSchema, estimateConversationTokens, skillSummarySchema, THEME_MODES, themeFamily, architectSplitActive, boardCardSchema, RESPONSE_STYLES, HELPER_CHOICES, ACCESS_LEVELS, type ThemeMode } from '@kai/contracts';
 import { StatusBar } from './components/StatusBar';
+import { hasArchitectConversation } from '@kai/contracts';
 import { applyColorOverrides, loadColorOverrides } from './custom-colors';
 import { applyAppearance, clampScale, loadAppearance, saveAppearance, type Appearance } from './appearance';
 import { CommandPalette, ConversationSidebar, NavigationRail, TitleBar, navigation, type CommandPaletteItem } from './components/Chrome';
@@ -2127,10 +2128,15 @@ export function App(): ReactNode {
             if (next.options.architect && architectSplitActive(next.options.architect)) {
               // A scope idea typed during an Architect run is queued by the composer. Start its follow-up with
               // the same pair and mode instead of silently routing it through the one-agent send path.
-              await window.kaiDesktop.runArchitect({
+              if (hasArchitectConversation(next.options.architect, latest)) {
+                await window.kaiDesktop.architectRespond({ conversationId, message: next.text, clientMessageId: next.id,
+                  composer: { agent: next.options.agent ?? selectedAgent, execution: next.options.execution ?? executionMode,
+                    route: next.options.route ?? selectedRoute, autonomy: next.options.autonomy ?? selectedAutonomy } }).then(unwrap);
+              } else await window.kaiDesktop.runArchitect({
                 projectId: latest.projectId,
                 conversationId,
                 prompt: next.text,
+                clientMessageId: next.id,
                 split: next.options.architect,
                 agent: next.options.agent ?? selectedAgent,
                 execution: next.options.execution ?? executionMode,
