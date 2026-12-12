@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentRunRequest, AgentRunResult } from '@kai/contracts';
-import { isolatedLeadReply, leadClosingText, readLeadIntent } from '../apps/desktop/src/main/lead-conversation';
+import { asksFor, deliveryNote, deliveryPrompt, deliveryShortfall, isolatedLeadReply, leadClosingText, readLeadIntent, type DeliveryGitFacts } from '../apps/desktop/src/main/lead-conversation';
 
 const request: AgentRunRequest = {
   conversationId: 'live-run', prompt: 'the work under way', agent: 'claude', route: 'direct', autonomy: 'autoEdit', maxCostUsd: 2,
@@ -34,6 +34,54 @@ describe('reading one typed message against a run', () => {
     const { reading } = await readLeadIntent({ state: 'the task settled', message: 'now add it', label: 'the Planner', mode: 'settled', ask });
     expect(reading).toMatchObject({ intent: 'new-work' });
     expect(ask.mock.calls[0][0]).toContain('has settled');
+  });
+
+  it('does not call the fallback when the first reply reads', async () => {
+    const ask = vi.fn(() => Promise.resolve(`<<KAI_MESSAGE>> ${JSON.stringify({ intent: 'answer', carryOn: true, reply: 'It is working.' })}`));
+    const fallback = vi.fn(() => Promise.resolve('never used'));
+    const { reading, problem } = await readLeadIntent({ state: 'state', message: 'hi', label: 'the build', ask, fallback });
+    expect(reading).toMatchObject({ intent: 'answer' });
+    expect(problem).toBe('');
+    expect(ask).toHaveBeenCalledOnce();
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it('reads on the fallback model after the lead model’s two replies could not be used', async () => {
+    const ask = vi.fn(() => Promise.resolve('I am not sure what to say.'));
+    const fallback = vi.fn(() => Promise.resolve(`<<KAI_MESSAGE>> ${JSON.stringify({ intent: 'question', reply: 'The other model read it.' })}`));
+    const { reading, problem } = await readLeadIntent({ state: 'state', message: 'hi', label: 'the build', ask, fallback });
+    expect(reading).toMatchObject({ intent: 'question', reply: 'The other model read it.' });
+    expect(problem).toBe('');
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(fallback).toHaveBeenCalledOnce();
+    // The fallback gets the same first prompt with the reason the last reply could not be used.
+    expect(fallback.mock.calls[0][0]).toContain('hi');
+    expect(fallback.mock.calls[0][0]).toContain('could not be used');
+  });
+
+  it('reads on the fallback model once when the lead model could not be reached', async () => {
+    const ask = vi.fn(() => Promise.reject(new Error('the model is offline')));
+    const fallback = vi.fn(() => Promise.resolve(`<<KAI_MESSAGE>> ${JSON.stringify({ intent: 'question', reply: 'The other model read it.' })}`));
+    const { reading, problem } = await readLeadIntent({ state: 'state', message: 'hi', label: 'the build', ask, fallback });
+    expect(reading).toMatchObject({ intent: 'question' });
+    expect(problem).toBe('');
+    expect(ask).toHaveBeenCalledOnce();
+    expect(fallback).toHaveBeenCalledOnce();
+  });
+
+  it('rethrows the original error when the fallback could not be reached either', async () => {
+    const ask = vi.fn(() => Promise.reject(new Error('the model is offline')));
+    const fallback = vi.fn(() => Promise.reject(new Error('the other model is offline')));
+    await expect(readLeadIntent({ state: 'state', message: 'hi', label: 'the build', ask, fallback })).rejects.toThrow('the model is offline');
+  });
+
+  it('gives up with the problem named when the fallback’s reply could not be read either', async () => {
+    const ask = vi.fn(() => Promise.resolve('I am not sure what to say.'));
+    const fallback = vi.fn(() => Promise.resolve('still not usable'));
+    const { reading, problem } = await readLeadIntent({ state: 'state', message: 'hi', label: 'the build', ask, fallback });
+    expect(reading).toBeNull();
+    expect(problem).toBeTruthy();
+    expect(fallback).toHaveBeenCalledOnce();
   });
 });
 
@@ -86,5 +134,95 @@ describe('the closing a settled run leaves in the conversation', () => {
     const failed = leadClosingText('failed', { detail: 'The model could not be reached.' });
     expect(failed).toBe('The model could not be reached.');
     expect(failed).not.toMatch(/done|passed|complete/i);
+  });
+});
+
+describe('the delivery check against the project’s own git', () => {
+  const facts = (over: Partial<DeliveryGitFacts> = {}): DeliveryGitFacts => ({ head: 'abc123', dirty: 0, ahead: 0, upstream: true, ...over });
+
+  it('reads commit and push out of the person’s words, on word boundaries', () => {
+    expect(asksFor('commit push and rebuild')).toEqual({ commit: true, push: true });
+    expect(asksFor('Commit the changes')).toEqual({ commit: true, push: false });
+    expect(asksFor('push it')).toEqual({ commit: false, push: true });
+    expect(asksFor('pushed and committed already')).toEqual({ commit: true, push: true });
+    // "rebuild" and "repackage" carry neither word whole, so neither is asked for.
+    expect(asksFor('rebuild the app')).toEqual({ commit: false, push: false });
+    expect(asksFor('')).toEqual({ commit: false, push: false });
+  });
+
+  it('says nothing when the request asked for neither, or the facts cannot be checked', () => {
+    expect(deliveryShortfall('rebuild the app', facts(), facts({ head: 'def456' }))).toBeNull();
+    // Not a git repo, or the read failed: nothing can be checked, so nothing is claimed missing.
+    expect(deliveryShortfall('commit push', null, null)).toBeNull();
+    expect(deliveryShortfall('commit', facts(), null)).toBeNull();
+    expect(deliveryShortfall('commit', null, facts())).toBeNull();
+  });
+
+  it('names a commit that never happened, with the files it left behind', () => {
+    const same = deliveryShortfall('commit and push', facts({ dirty: 2 }), facts({ dirty: 2 }));
+    expect(same).toContain("KAI's own check found no new commit");
+    expect(same).toContain('the latest commit is the same as before the run');
+    expect(same).toContain('2 changed file(s) are still uncommitted');
+    // One file is still named as still uncommitted.
+    expect(deliveryShortfall('commit', facts({ dirty: 1 }), facts({ dirty: 1 }))).toContain('1 changed file(s) are still uncommitted');
+    // A tree with changes that were committed away elsewhere still names only the missing commit.
+    expect(deliveryShortfall('commit', facts({ dirty: 3 }), facts())).toBe('KAI\'s own check found no new commit: the latest commit is the same as before the run.');
+    // Nothing to commit before the run: the same head is not a shortfall.
+    expect(deliveryShortfall('commit', facts(), facts())).toBeNull();
+  });
+
+  it('names commits left unpushed and a missing remote branch', () => {
+    const ahead = deliveryShortfall('push', facts({ head: 'abc123' }), facts({ head: 'def456', ahead: 2 }));
+    expect(ahead).toBe('KAI\'s own check found 2 commit(s) not pushed to the remote yet.');
+    expect(deliveryShortfall('push', facts(), facts({ ahead: 1 }))).toBe('KAI\'s own check found 1 commit(s) not pushed to the remote yet.');
+    expect(deliveryShortfall('push', facts(), facts({ upstream: false, ahead: null }))).toBe('KAI\'s own check found no remote branch to push to, so nothing was pushed.');
+    // A commit asked for that really landed is not called missing, even with files still dirty.
+    expect(deliveryShortfall('commit', facts(), facts({ head: 'def456', dirty: 3 }))).toBeNull();
+  });
+
+  it('stays quiet when the commit and push the run was asked for really happened', () => {
+    expect(deliveryShortfall('commit push and rebuild', facts({ head: 'abc123', dirty: 2 }), facts({ head: 'def456', dirty: 0, ahead: 0, upstream: true }))).toBeNull();
+  });
+});
+
+describe('the note a delivery that worked leaves in the project’s notes', () => {
+  it('names the commands the run found in its own words, once each and at most six', () => {
+    const note = deliveryNote('commit push and rebuild',
+      'I ran `npm run dist` and it passed. Then `npm run dist` again, and `git add -A`, `git commit -m done`, `git push`, `npm test`, `pnpm build`, `node scripts/x.js`, `make install` and `pwsh ./a.ps1`.');
+    expect(note).toBe('Delivery that worked: "commit push and rebuild" -> npm run dist; git add -A; git commit -m done; git push; npm test; pnpm build');
+  });
+
+  it('keeps a path that ends in an executable as a command even when the span starts with something else', () => {
+    expect(deliveryNote('rebuild', 'The installer ran `open C:\\tools\\setup.exe` and finished.')).toContain('-> open C:\\tools\\setup.exe');
+  });
+
+  it('falls back to the output’s first sentence when no command can be named', () => {
+    const note = deliveryNote('rebuild the app', 'The build passed cleanly.\nIt also installed.');
+    expect(note).toBe('Delivery that worked: "rebuild the app" -> The build passed cleanly.');
+  });
+
+  it('stays short: the request is cut to 120 chars and the whole note to 400', () => {
+    const long = 'a'.repeat(300);
+    expect(deliveryNote(long, 'nothing useful here.')).toBe(`Delivery that worked: "${'a'.repeat(120)}" -> nothing useful here.`);
+    const many = Array.from({ length: 9 }, (_, index) => `\`npm run task${index}\``).join(' ');
+    const capped = deliveryNote(long, many);
+    expect(capped.length).toBeLessThanOrEqual(400);
+    expect(capped).toContain('npm run task0; npm run task1; npm run task2; npm run task3; npm run task4; npm run task5');
+    expect(capped).not.toContain('task6');
+  });
+});
+
+describe('what the delivery prompt tells the run about earlier deliveries', () => {
+  it('carries the earlier notes only when there are some', () => {
+    const without = deliveryPrompt('commit push', { goal: 'Owner page', project: 'kai' });
+    expect(without).not.toContain('What worked for this project');
+    const withNotes = deliveryPrompt('commit push', { goal: 'Owner page', project: 'kai', notes: ['Delivery that worked: "push" -> git push'] });
+    expect(withNotes).toContain("What worked for this project's deliveries before (reuse these commands when they fit the request):");
+    expect(withNotes).toContain('- Delivery that worked: "push" -> git push');
+    // The four most recent, newest last.
+    const many = deliveryPrompt('rebuild', { notes: ['old', 'second', 'third', 'fourth', 'fifth'].map((note) => `Delivery that worked: "${note}" -> x`) });
+    expect(many).toContain('- Delivery that worked: "second" -> x');
+    expect(many).toContain('- Delivery that worked: "fifth" -> x');
+    expect(many).not.toContain('- Delivery that worked: "old" -> x');
   });
 });

@@ -24,13 +24,16 @@ const TONE_BORDER: Record<ComposerTone, string> = {
  * an optional single status line on top, the input, and a toolbar underneath holding the pickers on the left and the
  * send, pause and stop controls on the right. What differs between screens is what they put in those slots.
  */
-export function Composer({ tone = 'idle', status, children, className = '', onItsOwn = false, onFiles }: {
+export function Composer({ tone = 'idle', status, children, className = '', onItsOwn = false, onItsOwnBadge = true, onFiles }: {
   tone?: ComposerTone;
   /** The one line about what the run is doing now; shown above the input. */
   status?: ReactNode;
   children: ReactNode;
   className?: string;
   onItsOwn?: boolean;
+  /** Whether the red "On its own" pill is drawn. The red border stays either way. A screen that already shows the
+   *  "On its own" switch in its own control row passes false so the same words are not said twice. */
+  onItsOwnBadge?: boolean;
   /** Files dropped on the composer; when given, the composer accepts drag and drop. */
   onFiles?: (files: File[]) => void;
 }): ReactNode {
@@ -42,7 +45,7 @@ export function Composer({ tone = 'idle', status, children, className = '', onIt
       onDragLeave={onFiles ? () => setDragging(false) : undefined}
       onDrop={onFiles ? (event) => { if (!hasFiles(event)) return; event.preventDefault(); setDragging(false); const files = [...event.dataTransfer.files]; if (files.length > 0) onFiles(files); } : undefined}
       data-tour="composer" className={`${dragging ? 'composer-drop-target ' : ''}kai-composer mx-auto w-full max-w-[var(--composer-max)] rounded-[var(--radius-composer)] border bg-[var(--bg-panel)] px-3.5 pb-2.5 pt-2.5 ${onItsOwn ? 'border-[color:var(--danger)]' : TONE_BORDER[tone]} ${className}`.trim()}>
-      {onItsOwn && <div className="mb-2 flex min-w-0"><span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[color:var(--danger)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)]"><ShieldAlert size={12} aria-hidden="true" /><span>On its own</span></span></div>}
+      {onItsOwn && onItsOwnBadge && <div className="mb-2 flex min-w-0"><span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[color:var(--danger)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)]"><ShieldAlert size={12} aria-hidden="true" /><span>On its own</span></span></div>}
       {status && <div className="flex items-center gap-2 pb-2 text-xs text-[var(--text-muted)]" role="status">{status}</div>}
       {children}
     </div>

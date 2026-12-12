@@ -260,6 +260,24 @@ export const architectStatusSchema = z
     /** While waiting for you: the one action that would clear the blocker, offered as a button beside Continue. */
     offer: z.object({ label: z.string().min(1).max(200) }).nullable().optional(),
     /**
+     * The facts behind the question the run is parking on, as data: which question it is, the rounds so far, the last
+     * review and its words, how many turns in a row changed nothing, why the run is stuck and what KAI would do.
+     * The screen uses it to explain the question in plain words. Null whenever the run moves on.
+     */
+    ask: z
+      .object({
+        kind: z.enum(['rounds', 'stuck', 'stepped-in']),
+        rounds: z.number().int().min(0),
+        lastVerdict: z
+          .object({ verdict: z.string().max(20), summary: z.string().max(400), label: z.string().max(120) })
+          .nullable(),
+        unchangedTurns: z.number().int().min(0),
+        stuckReason: z.string().max(300).nullable(),
+        suggestion: z.enum(['finish', 'continue']).nullable(),
+      })
+      .nullable()
+      .optional(),
+    /**
      * The Architect's own account of the settled run, said once and persisted on the status: what the work amounted
      * to, in the run's own words, beside the machine line the loop closes on. Null until the run settles.
      */

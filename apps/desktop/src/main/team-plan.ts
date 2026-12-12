@@ -13,6 +13,7 @@ import {
   type TeamRoleConfig,
   type TeamWorkerRoleId,
 } from '@kai/contracts';
+import { seeItFor } from './see-it';
 
 /** The orchestrator may return this many parts; KAI adds up to two review parts of its own after them. */
 const MAX_ORCHESTRATOR_PARTS = 10;
@@ -227,6 +228,8 @@ export function buildStepPrompt(goal: string, part: TeamPart, config: TeamRoleCo
     lines.push('This is a read-only role: do not create, edit or delete any files. Report what you find, with file and line where you can.');
   } else {
     lines.push('When you finish, list the files you changed and how to check them.');
+    const seeIt = seeItFor(`${part.title}\n${part.prompt}`, { goal });
+    if (seeIt) lines.push('', seeIt);
   }
   if (part.role === 'securityReviewer') {
     lines.push(

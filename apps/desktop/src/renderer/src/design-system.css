@@ -50,7 +50,7 @@
   --radius-card: 0.875rem;
   --radius-pill: 999px;
   --radius-composer: 1.375rem;
-  --composer-max: 60rem;
+  --composer-max: 72rem;
 }
 
 /* Light themes: the dark-theme green is too pale on white, and Sand's accent is amber, so its "waiting" moves to orange. */

@@ -73,6 +73,8 @@ describe('Build with me', () => {
       createConversation: async () => `plan${++planners}`,
       ask,
       run,
+      // The delivery check reads the project's git facts; here there is no repo, so each test chooses what to say.
+      deliveryFacts: vi.fn(async () => null),
       cancel,
       queue,
     };
@@ -398,6 +400,45 @@ describe('Build with me', () => {
     expect(done.session!.brief).toMatchObject({ title: 'Owner page' });
   });
 
+  it('remembers a delivery that worked and gives the next one what worked before', async () => {
+    const h = await setup([agreed, tasks, 'not a task list', 'I ran `npm run dist` and it passed.', 'Committed and pushed again.']);
+    await finishedBuild(h);
+    readWith(h.ports, [{ intent: 'delivery', guidance: 'commit and push', reply: 'On it.' }, { intent: 'delivery', guidance: 'rebuild the app', reply: 'On it.' }]);
+    // The facts say the claim stands, so the first run counts as a delivery that worked.
+    h.ports.deliveryFacts.mockImplementation(async () => ({ head: 'def456', dirty: 0, ahead: 0, upstream: true }));
+    await h.service.send({ projectId: 'p1', text: 'commit push and rebuild', mode: 'own', cloud: null }, 1);
+    const first = await h.until((item) => item.session!.planning === null);
+    expect(first.session!.messages.some((message) => message.role === 'kai' && message.text === 'I ran `npm run dist` and it passed.')).toBe(true);
+    await h.service.send({ projectId: 'p1', text: 'rebuild the app', mode: 'own', cloud: null }, 1);
+    const second = await h.until((item) => item.session!.planning === null);
+    expect(second.session!.messages.some((message) => message.role === 'kai' && message.text === 'Committed and pushed again.')).toBe(true);
+    // The second delivery prompt carries the note the first run saved.
+    const delivery = h.ports.run.mock.calls.map(([request]) => (request as AgentRunRequest).prompt).filter((prompt) => prompt.includes('rebuild the app'))[0]!;
+    expect(delivery).toContain("What worked for this project's deliveries before (reuse these commands when they fit the request):");
+    expect(delivery).toContain('- Delivery that worked: "commit push and rebuild" -> npm run dist');
+  });
+
+  it('says plainly when a delivery run claimed a commit the git facts do not show', async () => {
+    const h = await setup([agreed, tasks, 'not a task list', 'Committed and pushed.']);
+    await finishedBuild(h);
+    readWith(h.ports, [{ intent: 'delivery', guidance: 'commit and push', reply: 'On it.' }]);
+    // The same head before and after, with files still changed: the run said it committed, but the repo shows no new commit.
+    const facts = { head: 'abc123', dirty: 2, ahead: 0, upstream: true };
+    h.ports.deliveryFacts.mockImplementation(async () => facts);
+    await h.service.send({ projectId: 'p1', text: 'commit push and rebuild', mode: 'own', cloud: null }, 1);
+    const done = await h.until((item) => item.session!.planning === null);
+    expect(h.ports.run).toHaveBeenCalledTimes(1);
+    const closing = done.session!.messages.filter((message) => message.role === 'kai' && message.text.includes('no new commit'));
+    expect(closing).toHaveLength(1);
+    // The closing says what KAI's own check found, and quotes the run's claim instead of repeating it as done.
+    expect(closing[0]!.text).not.toBe('Committed and pushed.');
+    expect(closing[0]!.text).toContain('The run reported it was done');
+    expect(closing[0]!.text).toContain("KAI's own check found no new commit");
+    expect(closing[0]!.text).toContain('2 changed file(s) are still uncommitted');
+    expect(closing[0]!.text).toContain('What the run said: Committed and pushed.');
+    expect(done.session!.step).toBe('report');
+  });
+
   it('still starts a planning round for new work after a settled build', async () => {
     const h = await setup([agreed, tasks, 'not a task list', agreed]);
     await finishedBuild(h);
@@ -423,6 +464,35 @@ describe('Build with me', () => {
     expect(view.session!.step).toBe('report');
     // Two reading attempts, and nothing else: no Planner round, no delivery run.
     expect(h.ports.ask.mock.calls.length).toBe(before + 2);
+  });
+
+  it('reads a settled message on the Worker model when the Planner’s replies could not be used', async () => {
+    const h = await setup([agreed, tasks]);
+    const before = await finishedBuild(h);
+    const titles: string[] = [];
+    const create = h.ports.createConversation;
+    h.ports.createConversation = async (projectId: string, title: string) => { titles.push(title); return create(projectId, title); };
+    // The Planner’s two replies are junk; the Worker’s one reading is a question, answered without starting anything.
+    readWith(h.ports, [{ intent: 'question', reply: 'The Worker read the question.' }]);
+    const original = h.ports.ask.getMockImplementation()!;
+    h.ports.ask.mockImplementation(async (request: AgentRunRequest) => {
+      if (request.prompt.includes('<<KAI_MESSAGE>>') && (request.apiConnection as { provider?: string } | undefined)?.provider === 'deepseek') return { status: 'completed' as const, output: 'I am not sure what to say.' };
+      return original(request);
+    });
+    const view = await h.service.send({ projectId: 'p1', text: 'what did the build do?', mode: 'own-with-cloud', cloud }, 1);
+    expect(view.session!.messages.some((message) => message.role === 'you' && message.text === 'what did the build do?')).toBe(true);
+    expect(view.session!.messages.some((message) => message.role === 'kai' && message.text === 'The Worker read the question.')).toBe(true);
+    expect(view.session!.messages.some((message) => message.text.includes('could not work out'))).toBe(false);
+    expect(view.session!.planning).toBeNull();
+    expect(view.session!.step).toBe('report');
+    // Three reading attempts: two on the Planner (cloud), one on the Worker (own hardware), in its own "Read:" conversation.
+    expect(h.ports.ask.mock.calls.length).toBe(before + 3);
+    const readings = h.ports.ask.mock.calls.slice(before).map(([request]) => request as AgentRunRequest);
+    expect(readings).toHaveLength(3);
+    expect(readings.every((request) => request.autonomy === 'plan' && request.freshSession === true && request.toolRoundLimit === 1)).toBe(true);
+    expect(readings[0]!.apiConnection).toMatchObject({ provider: 'deepseek' });
+    expect(readings[2]!.apiConnection).not.toMatchObject({ provider: 'deepseek' });
+    expect(titles.some((title) => title.startsWith('Read:'))).toBe(true);
   });
 
   it('cancels a delivery run when stopped, and leaves no closing', async () => {

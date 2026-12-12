@@ -150,6 +150,7 @@ import { Composer, ComposerInput, ComposerPause, ComposerSend, ComposerStop, Com
 import { IconButton } from './ui/IconButton';
 import { hasArchitectConversation } from '@kai/contracts';
 import { ARCHITECT_ACTIVE, ArchitectChip, ArchitectParticipation, ArchitectRow, ArchitectStatusLine, ArchitectToggle, useArchitectSplit, useArchitectStatus } from './ArchitectControls';
+import { ArchitectDecisionCard } from './ArchitectDecisionCard';
 import { ActionsMenu } from './ui/ActionsMenu';
 import { PageHeader } from './ui/PageHeader';
 import { NoticeBanner } from './ui/NoticeBanner';
@@ -2294,6 +2295,9 @@ export function WorkspaceView({
             {!activeProject && <UiButton type="button" className="primary-button" onClick={onChooseProject}><FolderOpen size={16} /><span>Open project</span></UiButton>}
           </div>
         )}
+        {/* When the split run is parked on a decision, the question lives here in the conversation, after the last
+            message, so it is read where the work is instead of crowded into the composer line. */}
+        <ArchitectDecisionCard status={architectStatus} />
       </div>
 
       <div className="composer">
@@ -2575,6 +2579,7 @@ export function WorkspaceView({
           onFiles={(files) => void attachComposerFiles(files)}
           tone={composerRun?.line.state ?? 'idle'}
           onItsOwn={runOnItsOwn && selectedAutonomy !== 'plan'}
+          onItsOwnBadge={false}
           status={composerRun ? (
             <ComposerRunLine
               state={composerRun.line.who === 'auto' && (running || paused || awaitingApproval) ? { ...composerRun.line, canStop: false } : composerRun.line}

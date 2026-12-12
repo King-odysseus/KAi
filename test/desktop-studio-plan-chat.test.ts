@@ -5,13 +5,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   boardCardSchema,
   createDefaultSettings,
+  STUDIO_DELIVERY_REPLY,
   type StudioReadiness,
 } from '../packages/contracts/src';
 import { StudioArtifacts } from '../apps/desktop/src/main/artifacts';
 import { StudioBoardStore } from '../apps/desktop/src/main/board';
 import { DESIGN_TOOLS, type DesignPorts } from '../apps/desktop/src/main/design-source';
 import { SpecStore } from '../apps/desktop/src/main/spec-store';
-import { DesktopStudio, parsePlanChatReply, type StudioPorts } from '../apps/desktop/src/main/studio';
+import { DesktopStudio, parsePlanChatReply, studioDeliveryInstruction, type StudioPorts } from '../apps/desktop/src/main/studio';
 import { hashFile } from '../apps/desktop/src/main/verification';
 
 const NOW = '2026-10-18T12:00:00.000Z';
@@ -334,6 +335,40 @@ describe('extracting actions', () => {
 });
 
 describe('applying a plan change set', () => {
+  describe('delivery requests', () => {
+    it.each(['commit and push', 'rebuild and reinstall', 'push it', 'run the app', 'launch it'])('recognises %s as a delivery request', (message) => {
+      expect(studioDeliveryInstruction(message)).toBe(true);
+    });
+
+    it.each(['', 'can you explain how to commit?', 'add a settings page', 'build a settings page', 'what does push do'])('does not treat %s as a delivery request', (message) => {
+      expect(studioDeliveryInstruction(message)).toBe(false);
+    });
+
+    it('answers a delivery request in one plain sentence and returns no actions', async () => {
+      const { studio, calls, prompts } = makeStudio();
+
+      const result = await studio.planChat('p1', 'Commit and push the changes.', 'feature');
+
+      expect(result.reply).toBe(STUDIO_DELIVERY_REPLY);
+      expect(result.reply).toContain('Workspace or Build with me');
+      expect(result.actions).toEqual([]);
+      expect(result.dropped).toBe(0);
+      // It never asks the model to turn delivery into design or plan work.
+      expect(calls).toEqual([]);
+      expect(prompts).toEqual([]);
+    });
+
+    it('tells the planner that delivery belongs in the Workspace or Build with me', async () => {
+      const { studio, calls, prompts } = makeStudio({ kai_studio_plan_chat: JSON.stringify({ reply: 'Adding the page.', actions: [] }) });
+
+      await studio.planChat('p1', 'Add a settings page.', 'ask');
+
+      const asked = prompts[calls.indexOf('kai_studio_plan_chat')];
+      expect(asked?.system).toContain('delivery, not a plan change');
+      expect(asked?.system).toContain('Workspace or Build with me');
+    });
+  });
+
   async function seeded(): Promise<ReturnType<typeof makeStudio>> {
     const made = makeStudio();
     await made.studio.saveArtifact('p1', 'pages', [

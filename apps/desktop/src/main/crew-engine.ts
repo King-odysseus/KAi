@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DEFAULT_AWAY_POLICY, MAX_SUB_AGENTS_TOTAL, buildRoadmap, isOwnNetworkApi, modelHostOf, phaseKey, roleAccess } from '@kai/contracts';
 import type { AppSettings, CrewAsk, CrewAwayPolicy, CrewChatEntry, CrewConfig, CrewFeedEntry, CrewReview, CrewRole, CrewRun, CrewTask } from '@kai/contracts';
 import { readReplyObjects } from './reply-json';
+import { isUiTask, projectKindOf, seeItRule } from './see-it';
 
 /**
  * The rules of a Crew run, kept apart from anything that starts an agent so they can be tested without one. Every
@@ -851,6 +852,8 @@ export function taskBrief(run: CrewRun, taskId: string, conventions = '', settin
   const role = roleOf(run.config, task.role);
   const feedback = [...task.reviews].reverse().find((item) => item.verdict === 'sendBack');
   const writes = role && roleAccess(role) === 'edit';
+  const taskText = `${task.title}\n${task.description}\n${task.files.join('\n')}`;
+  const seeIt = writes && isUiTask(taskText) ? seeItRule(projectKindOf(`${run.goal}\n${taskText}`)) : '';
   return [
     `Project goal: ${run.goal}`,
     ...personContextLines(run),
@@ -872,6 +875,7 @@ export function taskBrief(run: CrewRun, taskId: string, conventions = '', settin
     ...(task.description.match(/^\s*Change only:/i) ? ['The Change only file list is the task scope. Changes inside that list are allowed; ask only for files outside it.'] : []),
     ...(role && isLocalRole(role, settings) ? ['This builder runs on the person\'s own hardware. One card is one small change, preferably one file and at most two files including a test; one behavior; about 100 to 150 new lines at most; and 1 to 3 acceptance checks. Never combine install with configure, schema with logic, logic with UI, or UI with wiring. The card description must start "Change only: ...", name what to read, and state exactly what to produce.'] : []),
     ...(writes ? ['', 'Builder checklist for this task:', '- Check ownership and authorization before changing or exposing data.', '- Check input size limits before reading or parsing user-controlled input.', '- Keep secrets and personal data out of logs and reports.', '- After any wait, recheck that this task and project session are still active.', '- Add or update tests for every new behavior.', '- For every acceptance criterion, report the concrete file, command, or observed result that proves it. If you cannot verify one, say so clearly.', ...(run.config.checkCommand ? [`- Run the project check command: ${run.config.checkCommand}`] : ['- No project check command is available; report the work as unverified.'])] : []),
+    ...(seeIt ? ['', seeIt] : []),
     'For anything that shows on screen, check it yourself in the running app with the browser tools (the playwright tools) rather than asking the person to look.',
     ...(writes && !run.config.commitWork ? ['Do not run git commit or git push, and do not stage files. Leave your changes uncommitted: the person reviews them and commits when the phase is done.'] : []),
   ].join('\n');

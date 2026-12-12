@@ -502,6 +502,7 @@ export interface ModelStreamEvent {
 
 export const ipcChannels = [
   'app:get-bootstrap',
+  'app:launch',
   'projects:choose',
   'projects:open',
   'projects:remove',
@@ -800,6 +801,8 @@ export const ipcChannels = [
   'agents:resume',
   'agents:sign-in',
   'agents:install',
+  'agents:auto-update',
+  'agents:refresh-models',
   'agents:approval-response',
   'agents:api-capability',
   'context:preview',
@@ -884,8 +887,19 @@ export type IpcChannel = (typeof ipcChannels)[number];
 
 const emptyInputSchema = z.object({}).strict();
 
+/** Launch a built or installed desktop app so the person can look at it. */
+export const appLaunchInputSchema = z
+  .object({ exePath: z.string().min(1).max(1_000), args: z.array(z.string().max(1_000)).max(50).optional() })
+  .strict();
+export type AppLaunchInput = z.infer<typeof appLaunchInputSchema>;
+export const appLaunchResultSchema = z
+  .object({ launched: z.boolean(), visible: z.boolean(), pid: z.number().int().optional(), detail: z.string().max(1_000) })
+  .strict();
+export type AppLaunchResult = z.infer<typeof appLaunchResultSchema>;
+
 export const ipcInputSchemas = {
   'app:get-bootstrap': emptyInputSchema,
+  'app:launch': appLaunchInputSchema,
   'projects:choose': emptyInputSchema,
   'projects:open': z.object({ id: z.string().min(1) }).strict(),
   'projects:remove': z.object({ id: z.string().min(1) }).strict(),
@@ -959,6 +973,8 @@ export const ipcInputSchemas = {
       notifications: notificationSettingsSchema.partial().strict().optional(),
       updates: updateSettingsSchema.partial().strict().optional(),
       agentModels: z.record(agentIdSchema, cliModelNameSchema).optional(),
+      autoUpdateAgents: z.boolean().optional(),
+      agentModelOptions: z.record(agentIdSchema, z.array(z.string().min(1).max(100)).max(500)).optional(),
       cliApiKeys: z.record(agentIdSchema, z.boolean()).optional(),
       autoModel: autoModelSettingsSchema.optional(),
       agentTeam: agentTeamSchema.optional(),
@@ -1316,6 +1332,8 @@ export const ipcInputSchemas = {
   'agents:resume': agentCancelInputSchema,
   'agents:sign-in': agentSignInInputSchema,
   'agents:install': agentSignInInputSchema,
+  'agents:auto-update': emptyInputSchema,
+  'agents:refresh-models': emptyInputSchema,
   'agents:approval-response': agentApprovalResponseInputSchema,
   'agents:api-capability': emptyInputSchema,
   'context:preview': contextPreviewInputSchema,
@@ -1462,6 +1480,18 @@ export const proxyClaudeResetResponseSchema = proxyClaudeResetResultSchema;
 export const proxyClaudeSettingsResponseSchema = proxyClaudeSettingsResultSchema;
 export const proxyLiveEventResponseSchema = proxyLiveEventSchema;
 export const agentCapabilitiesResponseSchema = z.array(agentCapabilitySchema);
+/** What updating one CLI reported: whether it changed, the version before and after, and a plain-worded reason. */
+export const agentCliUpdateResultSchema = z
+  .object({
+    updated: z.boolean(),
+    from: z.string().max(200).optional(),
+    to: z.string().max(200).optional(),
+    detail: z.string().max(1_000),
+  })
+  .strict();
+export type AgentCliUpdateResult = z.infer<typeof agentCliUpdateResultSchema>;
+export const agentCliUpdateResultsResponseSchema = z.record(z.string(), agentCliUpdateResultSchema);
+export const agentModelOptionsResponseSchema = z.record(z.string(), z.array(z.string().max(100)).max(500));
 export const modelProbeResponseSchema = modelProbeResultSchema;
 export const memoryImprovementSuggestionsResponseSchema = z.array(memoryImprovementSuggestionSchema);
 export const agentRunResponseSchema = agentRunResultSchema;
@@ -1611,6 +1641,8 @@ export interface SettingsUpdate {
   notifications?: Partial<AppSettings['notifications']>;
   updates?: Partial<AppSettings['updates']>;
   agentModels?: AppSettings['agentModels'];
+  autoUpdateAgents?: AppSettings['autoUpdateAgents'];
+  agentModelOptions?: AppSettings['agentModelOptions'];
   cliApiKeys?: AppSettings['cliApiKeys'];
   autoModel?: AppSettings['autoModel'];
   agentTeam?: AppSettings['agentTeam'];
@@ -2136,6 +2168,10 @@ export interface KaiDesktopBridge {
   signInAgent(agent: AgentRunRequest['agent']): Promise<IpcResponse<AgentSignInResult>>;
   /** Opens a terminal window running the CLI's official install command. */
   installAgent(agent: AgentRunRequest['agent']): Promise<IpcResponse<AgentSignInResult>>;
+  /** Updates the managed CLIs through npm right now. Refused while a run is in progress or when autoUpdateAgents is off. */
+  autoUpdateAgents(): Promise<IpcResponse<Record<string, AgentCliUpdateResult>>>;
+  /** Fetches the current model list for each CLI agent and saves it in settings for the pickers to offer. */
+  refreshAgentModels(): Promise<IpcResponse<Record<string, string[]>>>;
   respondToApproval(request: AgentApprovalResponseInput): Promise<IpcResponse<boolean>>;
   onAgentEvent(listener: (payload: AgentRunEvent) => void): () => void;
   /**
@@ -2149,6 +2185,8 @@ export interface KaiDesktopBridge {
   coordinationOverview(): Promise<IpcResponse<CoordinationOverview>>;
   coordinationPreflight(projectId: string, files: string[]): Promise<IpcResponse<PreflightResult>>;
   globalSearch(query: string): Promise<IpcResponse<GlobalSearchResult>>;
+  /** Launches a built or installed desktop app and reports whether it is really running and on screen. */
+  launchApp(input: AppLaunchInput): Promise<IpcResponse<AppLaunchResult>>;
   updateState(): Promise<IpcResponse<UpdateState>>;
   checkForUpdates(): Promise<IpcResponse<UpdateState>>;
   downloadUpdate(): Promise<IpcResponse<UpdateState>>;

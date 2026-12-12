@@ -52,6 +52,9 @@ import {
   isSmallBuilder,
   planPrompt,
   stepPrompt,
+  stripSelfVerdict,
+  askSuggestion,
+  SelfVerdictLog,
   type ArchitectLoopPorts,
   type ComposerRecord,
 } from '../apps/desktop/src/main/architect-loop';
@@ -876,15 +879,28 @@ describe('a run that cannot get anywhere', () => {
 describe('checking before asking, and trusting the diff', () => {
   const withCheck = (check: string) => brief().replace('"doneChecks"', `"checkCommand":${JSON.stringify(check)},"doneChecks"`);
 
-  it('treats a turn that changed nothing as stuck, without paying for a review', async () => {
-    const s = scripted({ unchanged: true, built: ['I looked at it.'] });
+  it('treats a no-change turn as stuck only when the review does not approve it', async () => {
+    const s = scripted({ unchanged: true, built: ['I looked at it.'], verdicts: [verdict('revise')] });
     const loop = new ArchitectLoop(s.ports);
     await loop.start(input(split()), 1);
     const final = await finish(loop);
-    expect(s.reviews()).toBe(0);
+    // The no-change turn is reviewed like any other, and the review does not approve it.
+    expect(s.reviews()).toBeGreaterThan(0);
     expect(final.log.some((entry) => /changed nothing in the project/.test(entry.text))).toBe(true);
     // The same blocker twice running reaches the person rather than looping.
     expect(final.phase).toBe('waiting-for-you');
+  });
+
+  it('lets a no-change turn that the review approves finish the run', async () => {
+    // The job needed no file edits: the turn rebuilt and installed the app and left the tree alone.
+    const s = scripted({ unchanged: true, built: ['Rebuilt the app and installed it; the build and install both succeeded.'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(s.reviews()).toBe(1);
+    expect(final.phase).toBe('finished');
+    expect(final.log.some((entry) => /stuck on the same thing again/.test(entry.text))).toBe(false);
+    expect(final.log.some((entry) => /changed nothing in the project/.test(entry.text))).toBe(false);
   });
 
   it('does not call a no-change turn stuck when the brief expects no file changes', async () => {
@@ -1404,6 +1420,107 @@ describe('a run that has wandered off its plan', () => {
   });
 });
 
+describe('a builder writing its own review', () => {
+  it('strips the verdict line and the Summary and Closing that follow it, and keeps the prose', () => {
+    const reply = [
+      'I edited src/parser.ts and the tests pass.',
+      '**Review: Approved**',
+      'Summary: the parser works and the tests are green.',
+      'Closing: nothing is left for you to do.',
+    ].join('\n');
+    const result = stripSelfVerdict(reply);
+    expect(result.stripped).toBe(true);
+    expect(result.text).toBe('I edited src/parser.ts and the tests pass.');
+    expect(result.text).not.toContain('Approved');
+  });
+
+  it('keeps ordinary prose, a "Summary of changes:" that is not after a verdict line, and a Review: line without a verdict', () => {
+    const reply = [
+      'I looked at the parser and it already does what the brief asks.',
+      '',
+      'Summary of changes: none were needed.',
+      'Review: it looks fine to me.',
+      'I will report the result to the Architect.',
+    ].join('\n');
+    const result = stripSelfVerdict(reply);
+    expect(result.stripped).toBe(false);
+    expect(result.text).toBe(reply);
+  });
+
+  it('returns stripped false when nothing matches', () => {
+    const plain = 'Built it. The parser splits lines on "=" now.';
+    const result = stripSelfVerdict(plain);
+    expect(result.stripped).toBe(false);
+    expect(result.text).toBe(plain);
+  });
+
+  it('tells the builder not to write a review in the Implementer and Worker prompts', async () => {
+    const { implementPrompt: implement, stepPrompt: step, workerPrompt: worker, correctionPrompt: correction } = await import('../apps/desktop/src/main/architect-loop');
+    expect(implement(BRIEF, 'task', 'Codex')).toContain('Do not write a review, a verdict (Approved / Revise), a Summary: or Closing: section, or say the work is approved');
+    expect(step(BRIEF, 'task', 'Codex', 0)).toContain('Do not write a review, a verdict (Approved / Revise), a Summary: or Closing: section, or say the work is approved');
+    expect(correction({ verdict: 'revise', summary: 'fix it', corrections: ['Fix the off-by-one'] }, BRIEF, 'Codex')).toContain('Do not write a review');
+    expect(worker(BRIEF, 'task', 'Codex', ['1. rename'])).toContain('You are the Worker. Do not write a review');
+  });
+
+  it('says when the Implementer wrote its own review, and the review still sees the full text', async () => {
+    const reply = [
+      'I edited src/parser.ts.',
+      '**Review: Approved**',
+      'Summary: the work is done.',
+      'Closing: nothing is left for you to do.',
+    ].join('\n');
+    const s = scripted({ built: [reply] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(final.log.some((entry) => entry.text === SelfVerdictLog)).toBe(true);
+    // The Architect's review still sees the builder's full words; only what KAI says in its own name is stripped.
+    const review = s.architectPrompts.find((prompt) => prompt.includes('reviewing the Implementer'))!;
+    expect(review).toContain('**Review: Approved**');
+  });
+
+  it('says nothing when the builder wrote no review', async () => {
+    const s = scripted({ built: ['Built it.'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const final = await finish(loop);
+    expect(final.log.some((entry) => entry.text.includes('wrote its own review'))).toBe(false);
+  });
+});
+
+describe('the question that asks the person', () => {
+  it('says why there is no approval: the rounds, the last review and its summary', async () => {
+    const s = scripted({ verdicts: [verdict('revise', { summary: 'The off-by-one is still in parse().' })] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split()), 1);
+    const waiting = await finish(loop);
+    expect(waiting.phase).toBe('waiting-for-you');
+    expect(waiting.message).toContain('without the Architect\'s approval');
+    expect(waiting.message).toContain('Last review (Claude · opus): revise');
+    expect(waiting.message).toContain('The off-by-one is still in parse().');
+    expect(waiting.message).toMatch(/Continue, or finish here\?$/);
+    // The same facts ride as data, so the screen can explain the question.
+    expect(waiting.ask?.kind).toBe('rounds');
+    expect(waiting.ask?.lastVerdict).toMatchObject({ verdict: 'revise', label: 'Claude · opus' });
+    expect(waiting.ask?.rounds).toBe(waiting.round);
+    loop.answer('conv-1', true);
+    await loop.stop('conv-1');
+    // The run moved on: the facts of the parked question do not survive it.
+    expect(loop.status('conv-1')?.ask ?? null).toBeNull();
+  });
+
+  it('suggests finishing when the last turns changed nothing and the work looks done, and continuing on a specific correction', () => {
+    const base = { rounds: 6, lastVerdict: null, unchangedTurns: 0, stuckReason: null, planAllDone: false, builderSaysDone: false, hasCorrections: false };
+    expect(askSuggestion({ ...base, kind: 'rounds', unchangedTurns: 2, planAllDone: true })).toBe('finish');
+    expect(askSuggestion({ ...base, kind: 'rounds', unchangedTurns: 3, builderSaysDone: true })).toBe('finish');
+    // Two unchanged turns alone are not enough: the work has to look done too.
+    expect(askSuggestion({ ...base, kind: 'rounds', unchangedTurns: 2 })).toBeNull();
+    expect(askSuggestion({ ...base, kind: 'rounds', lastVerdict: { verdict: 'revise', summary: 'fix', label: 'Claude' }, hasCorrections: true })).toBe('continue');
+    expect(askSuggestion({ ...base, kind: 'rounds', lastVerdict: { verdict: 'approve', summary: 'fine', label: 'Claude' } })).toBeNull();
+  });
+});
+
 describe('when the Architect cannot write a brief', () => {
   it('runs normally when the first reply is a readable brief', async () => {
     const s = scripted({ planOutputs: [brief()] });
@@ -1734,5 +1851,44 @@ describe('weak-model bench: Workspace split', () => {
     const final = await finish(loop);
     expect(final.phase).toBe('finished');
     expect(s.buildPrompts[0]).toContain(BRIEF.goal);
+  });
+});
+
+describe('a UI turn is reviewed on what it saw', () => {
+  const UI_TASK = 'In the composer, move the plus-sign popup so it appears at the top right';
+
+  const reviewOf = (s: { architectPrompts: string[] }): string =>
+    s.architectPrompts.find((prompt) => prompt.includes('reviewing the Implementer'))!;
+
+  it('tells the builder to see the change, and the review when the report has no SEEN line', async () => {
+    const s = scripted({ built: ['Built it.'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split(), { prompt: UI_TASK }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(s.buildPrompts[0]).toContain('browser_navigate');
+    expect(s.buildPrompts[0]).toContain('"SEEN:"');
+    const review = reviewOf(s);
+    expect(review).toContain('no "SEEN:" line and no "NOT SEEN:" line');
+    expect(review).toContain('Open the change in the browser and look at it');
+  });
+
+  it('states the SEEN line the builder reported, so the review judges it', async () => {
+    const s = scripted({ built: ['Built it.\nSEEN: http://localhost:5173 shows the popup at the top right.'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split(), { prompt: UI_TASK }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    const review = reviewOf(s);
+    expect(review).toContain('carries its "SEEN:" line: http://localhost:5173 shows the popup at the top right');
+  });
+
+  it('states an honest NOT SEEN reason as the line the review must weigh', async () => {
+    const s = scripted({ built: ['Built it.\nNOT SEEN: the change only shows in the native window.'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split(), { prompt: UI_TASK }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(reviewOf(s)).toContain('carries its "NOT SEEN:" line: the change only shows in the native window');
   });
 });

@@ -5,7 +5,7 @@ import { stripLeadEdit, hasLeadEdit } from './lead-edit-prompt';
 import { leadRecoveryPrompt } from './lead-recovery';
 import { LeadTaskCard } from './LeadTaskCard';
 import { LeadHandoffControl } from './LeadHandoffControl';
-import { leadHandoffMode, runnableLeadTask, type LeadHandoffMode } from './lead-handoff';
+import { deliveryHandoffTask, leadHandoffMode, runnableLeadTask, type LeadHandoffMode } from './lead-handoff';
 import { LeadRunLinks } from './LeadRunLinks';
 import { LeadTaskQueue } from './LeadTaskQueue';
 import type { LeadHandoff } from './lead-delivery';
@@ -215,14 +215,39 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
   const { selection, unavailableReason } = picker;
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [autoStartError, setAutoStartError] = useState('');
+  const seenLeadTurn = useRef<{ conversationId: string; turnId: string | null } | null>(null);
+  const autoStartedTurns = useRef(new Set<string>());
 
   useEffect(() => { setHistoryOpen(false); }, [projectId]);
 
   useEffect(() => {
     setMessage('');
+    setAutoStartError('');
     if (!conversation) return;
     try { setMessage(window.localStorage.getItem(`kai.lead.draft.${conversation.id}`) ?? ''); } catch { /* Keep draft in memory. */ }
   }, [conversation?.id]);
+
+  // A direct delivery instruction already carries approval in Ask mode, so start the task when that reply lands.
+  useEffect(() => {
+    const current = conversation;
+    if (!current) { seenLeadTurn.current = null; return; }
+    const newest = current.turns.at(-1) ?? null;
+    const previous = seenLeadTurn.current;
+    if (!previous || previous.conversationId !== current.id) {
+      // Saved history never starts work; only a reply that lands while this chat is open can.
+      seenLeadTurn.current = { conversationId: current.id, turnId: newest?.id ?? null };
+      return;
+    }
+    if (newest?.id === previous.turnId) return;
+    seenLeadTurn.current = { conversationId: current.id, turnId: newest?.id ?? null };
+    if (!newest || newest.role !== 'assistant' || !builderEnabled || !onStartBuilder || current.leadDispatchedTurnIds?.includes(newest.id) || !deliveryHandoffTask(current, newest.id)) return;
+    const key = `${current.id}:${newest.id}`;
+    if (autoStartedTurns.current.has(key)) return;
+    autoStartedTurns.current.add(key);
+    setAutoStartError('');
+    void onStartBuilder(newest.id).catch((caught) => setAutoStartError(caught instanceof Error ? caught.message : String(caught)));
+  }, [conversation, builderEnabled, onStartBuilder]);
 
 
   // Only the newest reply can be waiting on an answer; once something follows it, the question has been dealt with.
@@ -306,6 +331,7 @@ export function LeadConversationPanel({ projectName, projectId, conversation, co
         {conversation?.leadContext && <details className="lead-context-used"><summary>Latest request context supplied</summary><small>{new Date(conversation.leadContext.suppliedAt).toLocaleString()}. Additional tool reads may appear in the reply.</small><strong>Included context</strong><ul>{conversation.leadContext.included.map((path) => <li key={path}>{path}</li>)}</ul>{conversation.leadContext.omitted.length > 0 && <><strong>Omitted sections</strong><ul>{conversation.leadContext.omitted.map((path) => <li key={path}>{path}</li>)}</ul></>}{conversation.leadContext.unavailable.length > 0 && <><strong>Unavailable files</strong><ul>{conversation.leadContext.unavailable.map((path) => <li key={path}>{path}</li>)}</ul></>}</details>}
         {recordedReads.length > 0 && <details className="lead-context-used"><summary>Recorded file reads ({recordedReads.length})</summary><ul>{recordedReads.map((path) => <li key={path}>{path}</li>)}</ul></details>}
         {error && <div className="lead-error" role="alert"><AlertTriangle size={15} /><span>{error}</span><UiButton type="button" className="icon-button compact" aria-label="Dismiss Lead error" onClick={onClearError}><X size={13} /></UiButton></div>}
+        {autoStartError && <div className="lead-error" role="alert"><AlertTriangle size={15} /><span>{autoStartError}</span><UiButton type="button" className="icon-button compact" aria-label="Dismiss delivery error" onClick={() => setAutoStartError('')}><X size={13} /></UiButton></div>}
         {approvals.map((approval) => (
           <section className="lead-approval" key={approval.requestId} aria-label={approval.options ? 'Lead question' : 'Lead approval request'}>
             <div className="lead-approval-title">{approval.options ? <AlertTriangle size={15} /> : <ShieldCheck size={15} />}<strong>{approval.title}</strong><span className={`risk-badge ${approval.risk}`}>{approval.risk} risk</span></div>

@@ -44,10 +44,13 @@ import type { ArchitectNote } from './architect-notes';
 // One source of truth for what counts as a key or a token, so a logged reply is redacted exactly as a supervision prompt is.
 import { forgetSupervisionStop, safeSupervisionExcerpt, SupervisionStoppedError, takeSupervisionStop } from './cloud-supervision';
 import { NOTES_HEADING, stepFilePath } from './step-file';
+import { isUiTask, seeItFor, seenLine, SEEN_REVIEW_RULE } from './see-it';
 import { testGuardNote, weakenedTestFlags } from './test-guard';
 import { mentionsServerBlocker, scopedServerRule, scopeServerRules, type Offer } from './project-servers';
 import { isPublishStep } from './publishing-state';
 import { foreignFolders, type ForeignFolder } from './task-folders';
+// Function-level use only, so this cycle with lead-conversation.ts is safe: readLeadIntent runs long after both modules load.
+import { readLeadIntent, type LeadAsk } from './lead-conversation';
 export { repeatsItself };
 
 /**
@@ -396,6 +399,99 @@ export function briefListsFiles(brief: ArchitectBrief): boolean {
   return (brief.files?.length ?? 0) > 0;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// A builder writing its own review
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** The verdict words a self-written Review: or Verdict: line may carry, in any case. */
+const SELF_VERDICT_WORDS = /\b(?:approved|approve|revise|replan)\b/i;
+/** A line that opens with one of the verdict-format labels, past any markdown bold, italic or heading markers. */
+const VERDICT_LINE = /^\s*(?:[*_#~]+\s*)*(review|verdict|closing|summary)\s*:?\s*(?:[*_~]+\s*)?(.*)$/i;
+
+/**
+ * Removes a builder's own verdict from its reply: a "Review:", "Verdict:", "Closing:" or "Summary:" line that carries
+ * a verdict word (approved / approve / revise / replan), and the "Summary:" and "Closing:" lines that follow it.
+ * Ordinary prose stays, including a "Summary of changes:" that is not after such a verdict line. The Architect's
+ * review still sees the full text; this is for what the person is shown and what the loop says in its own words.
+ */
+export function stripSelfVerdict(output: string): { text: string; stripped: boolean } {
+  const lines = output.split('\n');
+  const kept: string[] = [];
+  let stripped = false;
+  let afterVerdict = false;
+  for (const line of lines) {
+    const match = VERDICT_LINE.exec(line);
+    const label = match?.[1].toLowerCase();
+    const rest = match?.[2] ?? '';
+    const isVerdictLabel = label === 'review' || label === 'verdict';
+    const isSummaryOrClosing = label === 'summary' || label === 'closing';
+    if (isVerdictLabel && SELF_VERDICT_WORDS.test(rest)) {
+      // The builder's own verdict goes, and the Summary: and Closing: lines that follow it go with it.
+      stripped = true;
+      afterVerdict = true;
+      continue;
+    }
+    if (afterVerdict && isSummaryOrClosing) {
+      stripped = true;
+      continue;
+    }
+    afterVerdict = false;
+    kept.push(line);
+  }
+  return { text: stripped ? kept.join('\n') : output, stripped };
+}
+
+/** The log line said when a builder wrote its own review, so the person knows whose verdict it was not. */
+export const SelfVerdictLog = 'The Implementer wrote its own review; only the Architect\'s review counts.';
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The facts behind the question the run asks the person
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** The builder's own words that say there is nothing left to do: the work is already done or committed. */
+const WORK_DONE_CLAIM = /\b(?:already\s+)?(?:done|finished|complete|committed)\b/i;
+
+/** What the loop knows when it parks on a question, for the screen to explain the question from. */
+export interface AskFact {
+  kind: 'rounds' | 'stuck' | 'stepped-in';
+  rounds: number;
+  lastVerdict: { verdict: string; summary: string; label: string } | null;
+  /** Consecutive builder turns whose tree did not change. */
+  unchangedTurns: number;
+  stuckReason: string | null;
+  /** True when every plan item is done, or the builder's own last words say the work is done or committed. */
+  planAllDone: boolean;
+  /** True when the builder's own last words say the work is already done or committed. */
+  builderSaysDone: boolean;
+  /** The last review asked for a specific correction. */
+  hasCorrections: boolean;
+}
+
+/**
+ * What KAI would do with the facts, for the screen to show beside Continue: 'finish' when the last turns changed
+ * nothing and the work looks done, 'continue' when the last review asked for a specific, small correction, and null
+ * when the facts do not lean one way.
+ */
+export function askSuggestion(facts: AskFact): 'finish' | 'continue' | null {
+  if (facts.unchangedTurns >= 2 && (facts.planAllDone || facts.builderSaysDone)) return 'finish';
+  if (facts.lastVerdict && facts.lastVerdict.verdict === 'revise' && facts.hasCorrections) return 'continue';
+  return null;
+}
+
+/** The `ask` field of the status: the facts of the parked question, inside the contract's caps. */
+export function askData(facts: AskFact): NonNullable<ArchitectStatus['ask']> {
+  return {
+    kind: facts.kind,
+    rounds: facts.rounds,
+    lastVerdict: facts.lastVerdict
+      ? { verdict: facts.lastVerdict.verdict.slice(0, 20), summary: facts.lastVerdict.summary.slice(0, 400), label: facts.lastVerdict.label.slice(0, 120) }
+      : null,
+    unchangedTurns: facts.unchangedTurns,
+    stuckReason: facts.stuckReason ? facts.stuckReason.slice(0, 300) : null,
+    suggestion: askSuggestion(facts),
+  };
+}
+
 /**
  * The diagnostics log for what the Architect planned that KAI had to act on — a reply that could not be read as a
  * brief, or a brief step dropped for going against the task — for the runs whose own log has no hook for it: the Auto
@@ -569,8 +665,17 @@ const TEST_LINE = 'Never change a test\'s expected value, delete an assertion or
 
 const REPORT_LINE = `When you finish a turn, end your reply with its own line: ${ARCHITECT_REPORT_SENTINEL} {"filesChanged": ["path"], "checksRun": ["command and how it came out"], "unfinished": ["what you did not get to"]}. Report only what is true.`;
 
+/**
+ * A small builder writes its own "Review: Approved" and "Closing:" in the Architect's format, and the person cannot
+ * tell the model's imitation from KAI's verdict. The verdict format belongs to the Architect alone, so every builder
+ * prompt says so, and KAI strips any self-written verdict it still sees (see `stripSelfVerdict`).
+ */
+const SELF_REVIEW_LINE = 'You are the Implementer. Do not write a review, a verdict (Approved / Revise), a Summary: or Closing: section, or say the work is approved — the Architect reviews your work after you report.';
+
 export function implementPrompt(brief: ArchitectBrief, task: string, label: string, workerLabel?: string): string {
   const routine = workerLabel ? (brief.routine ?? []) : [];
+  // UI work gets the see-it rule: the builder opens the change in the shared browser before it says it is done.
+  const seeIt = seeItFor(task, brief);
   return [
     `[Implementer · ${label}]`,
     'You are the Implementer. The Architect planned this work; build exactly what the brief says, no more and no less. A reviewer will judge your work against the "Done when" list.',
@@ -579,6 +684,8 @@ export function implementPrompt(brief: ArchitectBrief, task: string, label: stri
     ...(routine.length ? [`A second builder, the Worker (${workerLabel}), will do these routine steps after you. Do not do them yourself:\n${routine.map((step) => `- ${step}`).join('\n')}`] : []),
     BUILD_ACCESS_LINE,
     TEST_LINE,
+    SELF_REVIEW_LINE,
+    ...(seeIt ? [seeIt] : []),
     REPORT_LINE,
     `If you cannot make progress, stop and end your reply with its own line: ${ARCHITECT_STUCK_SENTINEL} followed by one sentence on what blocks you. The Architect will step in.`,
   ].join('\n\n');
@@ -590,6 +697,8 @@ export function implementPrompt(brief: ArchitectBrief, task: string, label: stri
  */
 export function stepPrompt(brief: ArchitectBrief, task: string, label: string, index: number, stepFile?: string): string {
   const steps = brief.steps ?? [];
+  // UI work gets the see-it rule: the builder opens the change in the shared browser before it says it is done.
+  const seeIt = seeItFor(task, brief);
   const mark = (position: number): string => (position < index ? 'done' : position === index ? 'NOW' : 'later');
   return [
     `[Implementer · ${label} · step ${index + 1} of ${steps.length}]`,
@@ -604,6 +713,8 @@ export function stepPrompt(brief: ArchitectBrief, task: string, label: string, i
     'Read only what this step needs, make the change with your edit tools, and run a quick check if one proves it. Do not redo earlier steps and do not start later ones.',
     BUILD_ACCESS_LINE,
     TEST_LINE,
+    SELF_REVIEW_LINE,
+    ...(seeIt ? [seeIt] : []),
     REPORT_LINE,
     `If you cannot do this step, stop and end your reply with its own line: ${ARCHITECT_STUCK_SENTINEL} followed by one sentence on what blocks you. The Architect will step in.`,
   ].join('\n\n');
@@ -619,6 +730,7 @@ export function workerPrompt(brief: ArchitectBrief, task: string, label: string,
     `Your steps:\n${steps.map((step, index) => `${index + 1}. ${step}`).join('\n')}`,
     BUILD_ACCESS_LINE,
     TEST_LINE,
+    SELF_REVIEW_LINE.replace('You are the Implementer.', 'You are the Worker.'),
     REPORT_LINE,
     `If a step is not possible as written, stop and end your reply with its own line: ${ARCHITECT_STUCK_SENTINEL} followed by one sentence on why. The Architect will step in.`,
   ].join('\n\n');
@@ -669,6 +781,8 @@ export function reviewPrompt(brief: ArchitectBrief, task: string, material: stri
     ...(check ? [checkSection(check)] : []),
     ...(publishNote ? [noPublishLine(publishNote, 'review')] : []),
     TASK_SCOPE_NOTE,
+    // UI work is judged on what the builder saw in the browser, not only on the diff.
+    ...(isUiTask(task, brief) ? [SEEN_REVIEW_RULE] : []),
     [
       'Decide:',
       '- "approve": every "Done when" item holds. Then write "closing": two to six plain sentences for the person, saying what they asked for, what was done, what was checked and how it came out (only claim a check passed if the evidence above shows it did), and anything left for them. This closing is what they read when the task ends, so it must be truthful and must not read as a cost or round report.',
@@ -691,6 +805,7 @@ export function correctionPrompt(verdict: ArchitectVerdict, brief: ArchitectBrie
     `Still the brief:\n${briefText(brief)}`,
     BUILD_ACCESS_LINE,
     TEST_LINE,
+    SELF_REVIEW_LINE,
     REPORT_LINE,
     `If you cannot make progress, end your reply with its own line: ${ARCHITECT_STUCK_SENTINEL} followed by one sentence on what blocks you.`,
   ].join('\n\n');
@@ -706,6 +821,7 @@ export function workerCorrectionPrompt(verdict: ArchitectVerdict, brief: Archite
     `Goal of the whole job: ${brief.goal}`,
     BUILD_ACCESS_LINE,
     TEST_LINE,
+    SELF_REVIEW_LINE.replace('You are the Implementer.', 'You are the Worker.'),
     REPORT_LINE,
     `If a fix is not possible as written, end your reply with its own line: ${ARCHITECT_STUCK_SENTINEL} followed by one sentence on why.`,
   ].join('\n\n');
@@ -1697,20 +1813,13 @@ export class ArchitectLoop {
       `Recent conversation:\n${this.savedDialogue(saved ?? null)}`,
     ].join('\n');
     const label = split.architect ? this.coach.label(split.architect) : 'the Architect';
-    let reading: ArchitectMessageReading | null = null;
-    let problem: string | null = null;
-    for (let attempt = 0; attempt < 2 && !reading; attempt += 1) {
-      const prompt: string = attempt === 0
-        ? leadMessagePrompt(settledState, message, label, 'settled')
-        : `${leadMessagePrompt(settledState, message, label, 'settled')}\n\nYour last reply could not be used (${problem}). Reply with only the JSON block after the ${ARCHITECT_MESSAGE_SENTINEL} line.`;
-      const answer: Awaited<ReturnType<ArchitectCoach['askMessage']>> | null = await this.coach
-        .askMessage(context, prompt, { splitRole: 'architect' }, { isolated: true })
-        .catch(() => null);
-      if (!answer) { problem = 'the Architect could not be reached'; break; }
-      this.addCost(conversationId, 'architect', answer.costUsd);
-      reading = parseMessageReading(answer.output);
-      problem = messageReadingProblem(answer.output) ?? 'the reading could not be read';
-    }
+    // The shared reader: two attempts on the Architect, then one on the Implementer when it is a different model.
+    const { reading, problem } = await readLeadIntent({
+      state: settledState, message, label, mode: 'settled',
+      ask: (prompt) => this.architectReading(conversationId, context, prompt, { splitRole: 'architect' }),
+      fallback: this.implementerReadingFallback(split, context, conversationId, { splitRole: 'architect' }),
+    // An unreachable lead is said, not thrown: the words are still kept and answered as unreadable.
+    }).catch((): { reading: null; problem: string } => ({ reading: null, problem: 'the Architect could not be reached' }));
     // The words reach the transcript whichever way this goes.
     const wantsWork = reading && (reading.intent === 'new-work' || reading.intent === 'correction' || reading.intent === 'delivery') && (reading.guidance?.trim() || message.trim());
     if (!wantsWork) {
@@ -1817,9 +1926,10 @@ export class ArchitectLoop {
   }
 
   /**
-   * One typed message, read against the current state and acted on. The reading comes from the Architect itself, with
-   * one retry when it cannot be read; a reading that still cannot be read keeps the words as guidance, because a
-   * message is never dropped and a guessed stop is never taken.
+   * One typed message, read against the current state and acted on. The reading comes from the Architect itself through
+   * the shared reader, with one retry and one attempt on the Implementer when the split has a different model; a
+   * reading that still cannot be read keeps the words as guidance, because a message is never dropped and a guessed
+   * stop is never taken.
    */
   private async readTypedMessage(conversationId: string, active: ActiveLoop, message: string): Promise<void> {
     if (active.settled) {
@@ -1836,25 +1946,17 @@ export class ArchitectLoop {
       exhausted: active.context?.exhausted ?? new Set<string>(),
     };
     const label = active.split.architect ? this.coach.label(active.split.architect) : 'the Architect';
-    let reading: ArchitectMessageReading | null = null;
-    let problem: string | null = null;
-    for (let attempt = 0; attempt < 2 && !reading; attempt += 1) {
-      const prompt: string = attempt === 0
-        ? leadMessagePrompt(this.typedState(conversationId, active), message, label)
-        : `${leadMessagePrompt(this.typedState(conversationId, active), message, label)}\n\nYour last reply could not be used (${problem}). Reply with only the JSON block after the ${ARCHITECT_MESSAGE_SENTINEL} line.`;
-      // Isolated: read beside a live builder turn, cancelled if the run stops, never in the worker's transcript.
-      const answer: { output: string } | null = await this.coach
-        .askMessage(context, prompt, { splitRole: 'architect', taskText: active.input.prompt }, { isolated: true, signal: active.controller.signal })
-        .catch(() => null);
-      if (!answer) {
-        if (active.controller.signal.aborted) return;
-        problem = 'the Architect could not be reached';
-        break;
-      }
-      if ('costUsd' in answer) this.addCost(conversationId, 'architect', answer.costUsd as number);
-      reading = parseMessageReading(answer.output);
-      problem = messageReadingProblem(answer.output) ?? 'the reading could not be read';
-    }
+    // The shared reader: two attempts on the Architect, then one on the Implementer when it is a different model.
+    // Isolated: read beside a live builder turn, cancelled if the run stops, never in the worker's transcript.
+    const { reading, problem } = await readLeadIntent({
+      state: this.typedState(conversationId, active), message, label,
+      ask: (prompt) => this.architectReading(conversationId, context, prompt, { splitRole: 'architect', taskText: active.input.prompt }, active.controller.signal),
+      fallback: this.implementerReadingFallback(active.split, context, conversationId, { splitRole: 'architect', taskText: active.input.prompt }, active.controller.signal),
+    }).catch((): { reading: null; problem: string } => {
+      // A stop mid-read ends the method as before; an unreachable lead is said, not thrown.
+      if (active.controller.signal.aborted) return { reading: null, problem: '' };
+      return { reading: null, problem: 'the Architect could not be reached' };
+    });
     if (active.controller.signal.aborted) return;
     if (active.settled) { await this.answerSettledQuestion(conversationId, active, message); return; }
     if (!reading) {
@@ -1866,6 +1968,21 @@ export class ArchitectLoop {
       return;
     }
     await this.actOnReading(conversationId, active, message, reading);
+  }
+
+  /** One Architect read of a typed message: isolated, its cost counted on the Architect; throws when the model could not be reached. */
+  private async architectReading(conversationId: string, context: CoachContext, prompt: string, extra: Partial<AgentRunRequest>, signal?: AbortSignal): Promise<string> {
+    const answer = await this.coach.askMessage(context, prompt, extra, { isolated: true, ...(signal ? { signal } : {}) });
+    this.addCost(conversationId, 'architect', answer.costUsd);
+    return answer.output;
+  }
+
+  /** One more reading attempt on the Implementer, when the split has one that is a different model from the Architect; undefined when it is the same or absent. */
+  private implementerReadingFallback(split: ArchitectSplit, context: CoachContext, conversationId: string, extra: Partial<AgentRunRequest>, signal?: AbortSignal): LeadAsk | undefined {
+    const architect = split.architect;
+    const implementer = split.implementer;
+    if (!architect || !implementer || roleTargetKey(architect) === roleTargetKey(implementer)) return undefined;
+    return (prompt) => this.architectReading(conversationId, context, prompt, { ...extra, splitRole: 'implementer' }, signal);
   }
 
   /** What the run does with the Architect's reading of one typed message. */
@@ -2112,15 +2229,18 @@ export class ArchitectLoop {
     }), ownerWindowId, true);
   }
 
-  /** Parks for Continue / Finish. Resolves true to carry on. */
-  private async ask(conversationId: string, active: ActiveLoop, message: string, offer: Offer | null = null): Promise<boolean> {
+  /** Parks for Continue / Finish. Resolves true to carry on. The facts behind the question ride along as `ask`. */
+  private async ask(conversationId: string, active: ActiveLoop, message: string, offer: Offer | null = null, ask: NonNullable<ArchitectStatus['ask']> | null = null): Promise<boolean> {
     const state = this.state(conversationId);
     state.offer = offer ? { label: offer.label.slice(0, 200) } : null;
+    state.ask = ask;
     this.phase(conversationId, active.ownerWindowId, 'waiting-for-you', null, message);
     this.record(conversationId, active.ownerWindowId, null, message);
     const answer = await new Promise<{ carryOn: boolean; takeOffer: boolean }>((resolve) => { active.waiting = (carryOn, takeOffer) => resolve({ carryOn, takeOffer: takeOffer === true }); });
     active.waiting = null;
     state.offer = null;
+    // The run moves on: the facts of the parked question do not survive it.
+    state.ask = null;
     if (active.controller.signal.aborted) return false;
     if (answer.takeOffer && offer) {
       this.phase(conversationId, active.ownerWindowId, 'correcting', null, offer.label);
@@ -2366,6 +2486,11 @@ export class ArchitectLoop {
       let roundsSinceAsk = 0;
       let steppedInSinceApproval = false;
       let lastStuckReason: string | null = null;
+      // The last review and its words, for the question that asks the person why there is no approval.
+      let lastVerdict: { verdict: string; summary: string; label: string } | null = null;
+      // Rounds in a row whose tree did not change, and the builder's own last words, for the same question.
+      let unchangedTurns = 0;
+      let lastBuilderReply = '';
 
       for (;;) {
         if (stopped()) return this.settle(conversationId, owner, 'stopped', 'Stopped.');
@@ -2388,6 +2513,9 @@ export class ArchitectLoop {
         // What the project looked like before this round, so a round that changed nothing is seen as that.
         const treeBefore = await this.treeSnapshot(input.projectId);
         const outputs: string[] = [];
+        // The builder's own words without any self-written verdict: what the loop says in its own name. The full text
+        // still goes to the Architect's review, which may judge the words the builder wrote.
+        const shownOutputs: string[] = [];
         // Words the person typed and the Architect kept are applied at the round boundary: they reach every builder
         // turn of the round, its review and any step-in, and they stay for the turns after, so a decision carries
         // forward instead of being spliced into one round and forgotten.
@@ -2412,49 +2540,60 @@ export class ArchitectLoop {
           if (built.status === 'failed' || built.error) {
             return this.settle(conversationId, owner, 'failed', `The ${isWorker ? 'Worker' : 'Implementer'} (${this.coach.label(outcome.target)}) failed: ${(built.error ?? built.output ?? '').slice(-300) || 'the run failed'}`);
           }
+          // A builder that wrote its own review in the Architect's format is said, not shown as the verdict: only
+          // the Architect's review counts. The full text still reaches the review; the stripped text is what the
+          // loop records as the builder's words.
+          const shown = stripSelfVerdict(built.output ?? '');
+          if (shown.stripped) this.record(conversationId, owner, null, SelfVerdictLog);
           outputs.push(built.output ?? '');
+          shownOutputs.push(shown.text);
+          lastBuilderReply = shown.text;
           // A turn that asked for help or went round in circles ends the round: the Architect steps in, not the next builder.
           if (implementerIsStuck(built.output ?? '') || repeatsItself(built.output ?? '')) break;
         }
         const builtOutput = outputs.join('\n\n');
+        const shownOutput = shownOutputs.join('\n\n');
         const asked = implementerIsStuck(builtOutput);
         const looping = !asked && repeatsItself(builtOutput);
-        // A turn that left the working tree exactly as it was has built nothing, whatever its closing note says. That
-        // is stuck only when the brief asked for file changes: a check-only brief, which lists no files, is done when
-        // a turn passes its checks without editing anything.
+        // A turn that left the working tree exactly as it was has built nothing, whatever its closing note says.
+        // A check-only brief, which lists no files, is done when a turn passes its checks without editing anything.
+        // A turn that did change nothing is only stuck when the review does not approve it: the job may have needed
+        // no file edits, such as a rebuild, install, launch, check, commit or push.
         const treeAfter = asked || looping ? null : await this.treeSnapshot(input.projectId);
-        const changedNothing = briefListsFiles(brief) && treeBefore !== null && treeAfter !== null && treeBefore === treeAfter;
-        const stuck = asked || looping || changedNothing;
-        const reason = asked ? stuckReason(builtOutput) : looping ? 'its reply repeats the same paragraphs' : changedNothing ? 'its turn changed nothing in the project' : null;
-        if (stuck) {
+        const unchanged = briefListsFiles(brief) && treeBefore !== null && treeAfter !== null && treeBefore === treeAfter;
+        // Rounds in a row that changed nothing in the project: a fact the question and its suggestion are told from.
+        unchangedTurns = unchanged ? unchangedTurns + 1 : 0;
+        const stuckBefore = asked || looping;
+        if (stuckBefore) {
+          // The builder's words, recorded as the builder's words, without any review it wrote itself.
+          const reason = asked ? stuckReason(shownOutput) : looping ? 'its reply repeats the same paragraphs' : null;
           this.record(conversationId, owner, 'implementer', looping
             ? 'The Implementer\'s reply repeats itself, so it is treated as stuck.'
-            : changedNothing
-              ? 'The Implementer\'s turn changed nothing in the project, so it is treated as stuck.'
-              : `The Implementer asked for help${reason ? `: ${reason}` : '.'}`);
+            : `The Implementer asked for help${reason ? `: ${reason}` : '.'}`);
           const cause = namedStuckCause(reason);
           if (cause) this.record(conversationId, owner, null, cause);
         }
-        // The same blocker twice running means another brief will not help: ask the person at once, not after N rounds.
-        const sameBlocker = stuck && sameStuckReason(reason, lastStuckReason);
-        lastStuckReason = stuck ? reason : null;
 
-        // The cheap check comes first. A failing check, or a turn that built nothing, goes straight back to the Implementer
-        // without a paid review; the Architect reads the work once it is at least green.
-        const precheck = changedNothing ? null : await this.coach.runBriefCheck(input.projectId, brief, active.controller.signal);
+        // The cheap check comes first. A failing check goes straight back to the Implementer without a paid review;
+        // the Architect reads the work once it is at least green.
+        const precheck = await this.coach.runBriefCheck(input.projectId, brief, active.controller.signal);
         let reviewed: Awaited<ReturnType<ArchitectCoach['review']>>;
-        if (changedNothing) {
-          reviewed = {
-            verdict: { verdict: 'revise', summary: 'The Implementer\'s turn changed nothing in the project.', corrections: ['Your last turn left the project exactly as it was. Make the changes the brief asks for, then report them.'] },
-            readable: true, label: 'KAI', fallbackUsed: false, costUsd: 0, check: null,
-          };
-        } else if (!stuck && precheck?.ran && precheck.passed === false && !precheck.auto) {
+        if (!stuckBefore && precheck?.ran && precheck.passed === false && !precheck.auto) {
           reviewed = { verdict: checkFailedVerdict(precheck, 'The brief\'s check command failed, so the work went back without a review.'), readable: true, label: 'KAI check', fallbackUsed: false, costUsd: 0, check: precheck };
         } else {
           this.phase(conversationId, owner, 'reviewing', 'architect', 'The Architect is reviewing the work.');
           const stepNotes = context.smallBuilder ? scopedServerRule(await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '') : '';
           // The person's kept words travel with the work into the review too, so a correction is judged against.
-          const reviewedMaterial = kept ? `${builtOutput}\n\nThe person said during this round, and it holds: ${kept}` : builtOutput;
+          // A turn that changed nothing is reviewed like any other, with the fact stated so the approval needs a reason.
+          let reviewedMaterial = kept ? `${builtOutput}\n\nThe person said during this round, and it holds: ${kept}` : builtOutput;
+          if (unchanged) reviewedMaterial += '\n\nKAI\'s own check: this turn left every file in the project exactly as it was. Approve only if the brief\'s work needed no file edits (for example it was a build, install, launch, check, commit or push and the turn shows it was done); otherwise send it back.';
+          // A UI turn must say what it saw in the browser: the fact travels with the work, so the review judges the line itself.
+          if (isUiTask(input.prompt, brief)) {
+            const seen = seenLine(builtOutput);
+            reviewedMaterial += seen
+              ? `\n\nKAI's own check: the builder's report carries its ${seen.seen ? '"SEEN:"' : '"NOT SEEN:"'} line: ${seen.text.slice(0, 300) || '(nothing after the marker)'}.`
+              : '\n\nKAI\'s own check: the builder\'s report has no "SEEN:" line and no "NOT SEEN:" line.';
+          }
           reviewed = await this.coach.review(context, brief, input.prompt, stepNotes ? `${reviewedMaterial}\n\nThe builder's notes from its steps:\n${stepNotes}` : reviewedMaterial, active.controller.signal, precheck);
         }
         this.addCost(conversationId, 'architect', reviewed.costUsd);
@@ -2469,6 +2608,18 @@ export class ArchitectLoop {
         // KAI's own checks are not the Architect's words, and the log must not say they are.
         this.record(conversationId, owner, reviewed.label.startsWith('KAI') ? null : 'architect', `${verdict.verdict.toUpperCase()} (${reviewed.label}): ${verdict.summary}`);
         if (!reviewed.readable) this.record(conversationId, owner, null, 'The review could not be read, so the work was sent back rather than waved through.');
+        // The last review and its words, kept for the question that asks why there is no approval.
+        lastVerdict = { verdict: verdict.verdict, summary: verdict.summary, label: reviewed.label };
+
+        // A turn that changed nothing is only stuck when the review does not approve it: the job may have needed
+        // no file edits, such as a rebuild, install, launch, check, commit or push.
+        const changedNothing = unchanged && verdict.verdict !== 'approve';
+        const stuck = stuckBefore || changedNothing;
+        const reason = asked ? stuckReason(builtOutput) : looping ? 'its reply repeats the same paragraphs' : changedNothing ? 'its turn changed nothing in the project' : null;
+        if (changedNothing) this.record(conversationId, owner, 'implementer', 'The Implementer\'s turn changed nothing in the project, so it is treated as stuck.');
+        // The same blocker twice running means another brief will not help: ask the person at once, not after N rounds.
+        const sameBlocker = stuck && sameStuckReason(reason, lastStuckReason);
+        lastStuckReason = stuck ? reason : null;
 
         if (verdict.verdict === 'approve' && !stuck) {
           // A correction typed while the round was being built or reviewed is read before this approval closes the
@@ -2504,19 +2655,36 @@ export class ArchitectLoop {
         revisionsInARow = verdict.verdict === 'revise' ? revisionsInARow + 1 : 0;
         const needsStepIn = stuck || verdict.verdict === 'replan' || revisionsInARow >= REVISIONS_BEFORE_STEP_IN;
 
+        // The facts behind the question, so the screen can explain it to a beginner beside the buttons.
+        const facts = (kind: AskFact['kind'], why: string | null): AskFact => ({
+          kind,
+          rounds: state.round,
+          lastVerdict,
+          unchangedTurns,
+          stuckReason: why,
+          planAllDone: planDone >= planItems.length,
+          builderSaysDone: WORK_DONE_CLAIM.test(lastBuilderReply),
+          hasCorrections: verdict.corrections.length > 0,
+        });
+
         // Never a cut-off: after a long time without an approval the person is asked.
         let askedThisRound = false;
         if (sameBlocker) {
           const offer = await this.blockerOffer(input.projectId, builtOutput);
           const carryOn = await this.ask(conversationId, active, offer
             ? `The Implementer is stuck on the same thing again${reason ? ` (${reason})` : ''}: it is blocked on this project's dev server. Clear it with the button, or Continue or finish here.`
-            : `The Implementer is stuck on the same thing again${reason ? ` (${reason})` : ''}, and another brief is unlikely to change that. Continue, or finish here?`, offer);
+            : `The Implementer is stuck on the same thing again${reason ? ` (${reason})` : ''}, and another brief is unlikely to change that. Continue, or finish here?`, offer, askData(facts('stuck', reason)));
           if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.', active.controller.signal.aborted ? 'stopped' : 'partial');
           roundsSinceAsk = 0;
           askedThisRound = true;
           lastStuckReason = null;
         } else if (roundsSinceAsk >= ROUNDS_BEFORE_ASKING) {
-          const carryOn = await this.ask(conversationId, active, `${state.round} rounds and the Architect has not approved. Continue, or finish here?`, await this.blockerOffer(input.projectId, builtOutput));
+          // The question says why there is no approval, from the facts the loop already has.
+          const lastReview = lastVerdict
+            ? ` Last review (${lastVerdict.label}): ${lastVerdict.verdict.toLowerCase()} — ${lastVerdict.summary.trim().slice(0, 200)}`
+            : '';
+          const noChangeLine = unchangedTurns >= 2 ? ' The last turns changed no files; if the work was already done, choose Finish here.' : '';
+          const carryOn = await this.ask(conversationId, active, `${state.round} rounds without the Architect's approval.${lastReview}${noChangeLine} Continue, or finish here?`, await this.blockerOffer(input.projectId, builtOutput), askData(facts('rounds', reason)));
           if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.', active.controller.signal.aborted ? 'stopped' : 'partial');
           roundsSinceAsk = 0;
           askedThisRound = true;
@@ -2525,7 +2693,7 @@ export class ArchitectLoop {
         if (needsStepIn) {
           // One question per round: having just been told to carry on, the person is not asked the same thing again.
           if (!askedThisRound && steppedInSinceApproval && revisionsInARow >= REVISIONS_BEFORE_STEP_IN) {
-            const carryOn = await this.ask(conversationId, active, 'The Architect has already stepped in and the work is still not right. Continue, or finish here?');
+            const carryOn = await this.ask(conversationId, active, 'The Architect has already stepped in and the work is still not right. Continue, or finish here?', null, askData(facts('stepped-in', reason)));
             if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.', active.controller.signal.aborted ? 'stopped' : 'partial');
             revisionsInARow = 0;
           }

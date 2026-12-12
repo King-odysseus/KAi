@@ -1,4 +1,4 @@
-import { lenient } from '@kai/contracts';
+import { STUDIO_DELIVERY_REPLY, lenient } from '@kai/contracts';
 import {
   ARTIFACT_KINDS,
   CARD_KINDS,
@@ -902,6 +902,11 @@ export class DesktopStudio {
   ): Promise<StudioPlanChatResult> {
     onStage?.('reading-plan');
     try {
+      // Delivery happens in the Workspace or Build with me, never in the plan chat.
+      if (studioDeliveryInstruction(message)) {
+        onStage?.('done');
+        return { reply: STUDIO_DELIVERY_REPLY, actions: [], dropped: 0 };
+      }
       const readiness = await this.ports.interview.readiness();
       if (!readiness.ready) throw new Error(readiness.reason ?? 'The Project Studio is not ready.');
       const settings = withStudioHelper(await this.ports.settings());
@@ -1566,6 +1571,19 @@ export function parsePlanChatReply(raw: string): StudioPlanChatResult {
   return { reply: reply || 'Here is the change set.', actions: kept, dropped: dropped + (actions.length - kept.length) };
 }
 
+const STUDIO_DELIVERY_ACTION = /\b(?:commit|push|build|rebuild|package|install|reinstall|run|launch|start|deploy)\b/;
+const STUDIO_DELIVERY_QUESTION = /\b(?:explain|how\s+to|how\s+do|how\s+can|what\s+is|what\s+does|why|tutorial|guide|meaning|difference|tell\s+me|show\s+me)\b/;
+const STUDIO_PLAN_CHANGE = /\b(?:add|edit|change|modify|update|create|write|remove|delete|rename|refactor|implement|fix|rewrite|replace|move|wire|hook|scaffold|configure|patch|integrate|migrate|enable|disable|adjust|tweak|make|propose|apply|design)\b/;
+const STUDIO_PLAN_SOURCE = /\b(?:page|pages|screen|screens|component|components|feature|features|route|routes|card|cards|story|stories|board|layout|layouts|form|forms|button|buttons|endpoint|endpoints|flow|flows|artifact|artifacts)\b/;
+
+/** True only for a direct delivery request; a plan or design change stays a plan chat request. */
+export function studioDeliveryInstruction(message: string): boolean {
+  const text = message.trim().toLowerCase();
+  if (!text || text.includes('?')) return false;
+  if (STUDIO_DELIVERY_QUESTION.test(text) || STUDIO_PLAN_CHANGE.test(text) || STUDIO_PLAN_SOURCE.test(text)) return false;
+  return STUDIO_DELIVERY_ACTION.test(text);
+}
+
 /** The chat's prompt: the plan as it stands, the drawn screens, and the rule that it proposes rather than writes. */
 export function planChatPrompt(
   message: string,
@@ -1616,6 +1634,7 @@ export function planChatPrompt(
     'Rules:',
     '- Only propose changes the person asked for. Never invent a screen, route or integration they did not mention.',
     '- If the message is a question or a request to inspect, return an empty actions list.',
+    '- A request to commit, push, build, install or run the app is delivery, not a plan change. Do not turn it into a design or plan action; answer in one plain sentence that it happens in the Workspace or Build with me for this project, with an empty actions list.',
     '- "summary" is one short line the person reads before ticking the action.',
     '- "reply" is two to four plain sentences: what you understood, what the set changes, and the next step. Do not use em dashes or en dashes.',
     '- Match names the way a person would: case, punctuation and a leading route do not matter.',

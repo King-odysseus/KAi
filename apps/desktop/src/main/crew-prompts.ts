@@ -2,6 +2,7 @@ import { DEFAULT_AWAY_POLICY } from '@kai/contracts';
 import { isOwnNetworkApi, modelHostOf, type AppSettings, type CrewAwayPolicy, type CrewConfig, type CrewDesign, type CrewRun, type CrewTask } from '@kai/contracts';
 import { boardSummary, personContextLines, projectConventions, roleAccess } from './crew-engine';
 import { readReplyObjects } from './reply-json';
+import { isUiTask, SEEN_REVIEW_RULE } from './see-it';
 
 /**
  * What the Lead and the reviewers are asked, and how their replies are read. Kept short on purpose: every agent gets
@@ -164,7 +165,8 @@ export function allowedWhileAway(policy: CrewAwayPolicy): string[] {
 }
 
 export function reviewPrompt(run: CrewRun, task: CrewTask, builderReply: string, checkNote?: string, settings?: AppSettings): string {
-  return `${reviewPromptBase(run, task, builderReply, checkNote, settings)}\n\n${REVIEW_SCOPE_RULE}`;
+  const seen = isUiTask(`${task.title}\n${task.description}\n${task.files.join('\n')}`) ? `\n\n${SEEN_REVIEW_RULE}` : '';
+  return `${reviewPromptBase(run, task, builderReply, checkNote, settings)}${seen}\n\n${REVIEW_SCOPE_RULE}`;
 }
 
 function reviewPromptBase(run: CrewRun, task: CrewTask, builderReply: string, checkNote?: string, settings?: AppSettings): string {

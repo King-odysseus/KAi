@@ -10,7 +10,8 @@ import { resolveApiConnection, withGatewayProfile } from './api-connection';
 import { DIRECT_PROVIDER_ORDER, cliApiKeyCredentialId, KAI_TERMINAL_CREDENTIAL_ID, KAI_WINDOW_CREDENTIAL_ID, OPENPENCIL_CREDENTIAL_ID, OPENPENCIL_ENDPOINT, OPENPENCIL_MCP_SERVER_ID, PLAYWRIGHT_MCP_SERVER_ID, directProviderPreset, isLocalProvider, migrateDeepSeekModel, type AgentRunRequest, type ConversationOrigin, type ConversationRecord, type PersistedEvent, type PlaywrightViewportStatus, type RemoteWindowSummary, architectSplitActive, modelHostOf } from '@kai/contracts';
 import { ConversationStore, NodeFileSystem, RedactedLogger, SettingsService } from '@kai/runtime';
 import { Cognitive1Client } from './cognitive1-client';
-import { cliApiKeyEnvironment, cliProxyEnvironment, DesktopAgentRuntime } from './agent-runtime';
+import { AGENT_ORDER, cliApiKeyEnvironment, cliProxyEnvironment, DesktopAgentRuntime } from './agent-runtime';
+import { CliAutoUpdateStore, createSpawnRunner, maybeUpdateAgents, updateAgents } from './cli-autoupdate';
 import { installKaiProjectMcpForAgents, installKaiTerminalMcpForAgents, installKaiWindowMcpForAgents, withKaiWindowMcpSetting, installPlaywrightMcpForAgents, installPlaywrightSharedMcpForAgents, preparePlaywrightMcpSettings, syncCognitive1Mcp, withKaiTerminalMcpSetting, withOpenPencilMcpSetting } from './agent-mcp-config';
 import { PLAYWRIGHT_HOST_PORT, realPlaywrightHostPorts, startPlaywrightHost, type PlaywrightHost } from './playwright-host';
 import { installCrashRecord } from './crash-record';
@@ -51,7 +52,7 @@ import { DesktopBenchmark } from './benchmark';
 import { RunScoreStore } from './run-scores';
 import { AgentExperienceStore } from './experience-store';
 import { DesktopScheduler, ScheduleStore } from './scheduler';
-import { projectBrainAccess, cancelConversationRun, closeCompareRuns, closeMemorySessions, confirmEditorNavigation, ensureStudioDesktopProject, handleRendererWindowClosed, importBrainFromDirectory, cognitive1Ready, mirrorBrainNow, paidRunsFor, registerIpc, runConversationAgent, runInteractiveAgent, runScheduledGoal, type IpcContext } from './ipc';
+import { projectBrainAccess, cancelConversationRun, closeCompareRuns, closeMemorySessions, confirmEditorNavigation, ensureStudioDesktopProject, handleRendererWindowClosed, importBrainFromDirectory, cognitive1Ready, mirrorBrainNow, paidRunsFor, refreshAgentModelOptionsNow, registerIpc, runConversationAgent, runInteractiveAgent, runScheduledGoal, type IpcContext } from './ipc';
 import { createDesktopPaths } from './paths';
 import { setBundledSkillsRoot } from './skills';
 import { configureProjectKnowledge, stopProjectKnowledge } from './project-knowledge';
@@ -2055,6 +2056,40 @@ async function startApplication(): Promise<void> {
   };
   setTimeout(checkForUpdates, 30_000).unref();
   setInterval(checkForUpdates, 6 * 60 * 60_000).unref();
+  // Keep the managed CLIs current and their model lists offered. Both are quiet housekeeping: each gate is checked
+  // (the setting, the 24h interval, no run in progress) and the outcome goes to the log, never into a run's way.
+  const cliAutoUpdates = new CliAutoUpdateStore(path.join(paths.root, 'cli-auto-update.json'));
+  const autoUpdateAgents = (): void => {
+    void (async () => {
+      try {
+        const current = await settings.load();
+        const decision = maybeUpdateAgents({
+          enabled: current.autoUpdateAgents,
+          lastRunAt: cliAutoUpdates.read().lastRunAt,
+          now: Date.now(),
+          busy: (ipcContext?.notifications.activeRunIds().length ?? 0) > 0,
+        });
+        if (!decision.run) return;
+        const results = await updateAgents(AGENT_ORDER, createSpawnRunner());
+        cliAutoUpdates.write({ lastRunAt: Date.now() });
+        for (const [agent, result] of Object.entries(results)) {
+          if (result.updated) logger.info('internal', `Updated the ${agent} CLI`, `${result.from} -> ${result.to}`);
+          else if (result.detail !== 'Not installed; nothing to update.') {
+            logger.info('internal', `The ${agent} CLI was not updated`, result.detail);
+          }
+        }
+      } catch (error) {
+        logger.warn('internal', 'The automatic CLI update could not run', messageOf(error));
+      }
+    })();
+  };
+  setTimeout(autoUpdateAgents, 5 * 60_000).unref();
+  setInterval(autoUpdateAgents, 6 * 60 * 60_000).unref();
+  const refreshAgentModelsAtStartup = (): void => {
+    void refreshAgentModelOptionsNow(ipcContext!)
+      .catch((error: unknown) => logger.warn('internal', 'The agent model lists could not be refreshed', messageOf(error)));
+  };
+  setTimeout(refreshAgentModelsAtStartup, 60_000).unref();
   const approveWithOverwatch = async (): Promise<void> => {
     if (overwatchApprovalBusy || quitting) return;
     overwatchApprovalBusy = true;
@@ -2226,8 +2261,8 @@ async function createMainWindow(initialProjectId?: string | null): Promise<void>
 
   const window = new BrowserWindow({
     ...restored,
-    minWidth: 960,
-    minHeight: 640,
+    minWidth: 720,
+    minHeight: 560,
     show: false,
     backgroundColor: '#08111f',
     title: 'KAI',

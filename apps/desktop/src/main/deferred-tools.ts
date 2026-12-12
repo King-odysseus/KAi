@@ -1,5 +1,6 @@
 import type { AutonomyMode } from '@kai/contracts';
 import type { ExternalToolPort, ProjectToolExecution, ProjectToolPolicy } from './project-tools';
+import { isUiWork } from './ui-intent';
 
 /**
  * Every outside (MCP) tool's full schema is re-sent on every round of a run. With several servers connected that is
@@ -60,7 +61,8 @@ const DESIGN_TOOLS = ['list_documents', 'list_pages', 'switch_page', 'get_page_t
 
 /** Return catalogue names that match browser or design intent in a task. */
 export function preloadToolNames(task: string, names: readonly string[]): string[] {
-  const browserIntent = /\b(?:browser|playwright|web\s+page|webpage|website|screenshot|localhost|on\s+the\s+page|this\s+page|screen|button|form|layout|front\s+end|frontend|ui)\b/i.test(task);
+  // UI work counts as browser intent too: the model should be able to look at the interface it changed.
+  const browserIntent = /\b(?:browser|playwright|web\s+page|webpage|website|screenshot|localhost|on\s+the\s+page|this\s+page|screen|button|form|layout|front\s+end|frontend|ui)\b/i.test(task) || isUiWork(task);
   const designIntent = /\b(?:open\s*-?\s*pencil|openpencil|mock\s*-?\s*up|figma|artboard|wireframe|design\s+file|design\s+board|match\s+the\s+design)\b/i.test(task);
   return names.filter((name) => {
     const browserTool = BROWSER_TOOLS.find((tool) => name.endsWith(`_${tool}`));

@@ -25,7 +25,7 @@ import {
 } from '@kai/contracts';
 import { BRIEF_MARK } from './build-helper';
 import type { ModelChoice, ProjectFeaturesInput } from '@kai/contracts';
-import { deliveryPrompt, leadClosingText, readLeadIntent } from './lead-conversation';
+import { deliveryNote, deliveryPrompt, deliveryShortfall, leadClosingText, readDeliveryGitFacts, readLeadIntent, type DeliveryGitFacts, type LeadAsk } from './lead-conversation';
 import { briefMarkdown, parsePlannerReply, plannerPrompt, reviseTasksPrompt, type PlannerReply, type PlannerStage } from './build-planner';
 import { checkTaskList } from './task-list-check';
 import { explainPrompt, featurePrompt, leadPrompt, leadReplyProblem, parseFeatureReply, parseLeadReply } from './feature-planner';
@@ -44,6 +44,8 @@ export interface BuildWithMePorts {
    * comes back — unlike `ask`, which is a read-only call that refuses approvals. Falls back to `ask` when not given.
    */
   run?(request: AgentRunRequest, ownerWindowId: number): Promise<Pick<AgentRunResult, 'status' | 'output' | 'error'>>;
+  /** Reads the project's git state around a delivery run, so its closing can be checked against the facts. */
+  deliveryFacts?(root: string): Promise<DeliveryGitFacts | null>;
   probeToolCalling?(connection: NonNullable<RoleTarget['api']>): Promise<void>;
   cancel(conversationId: string): void;
   /** Gives or takes back full access for a task that is already running. */
@@ -212,6 +214,7 @@ export class DesktopBuildWithMe {
         if (result.status !== 'completed') throw new Error(result.error || 'The Planner could not be reached.');
         return result.output;
       },
+      fallback: this.readFallback(projectId, text, roles, ownerWindowId),
     }).catch((error: unknown): { reading: null; problem: string } => ({ reading: null, problem: messageOf(error) }));
     const intent = reading?.intent ?? '';
     const heard = (messages: BuildSession['messages']): BuildSession['messages'] => record ? said(messages, 'you', text, this.now()) : messages;
@@ -282,6 +285,7 @@ export class DesktopBuildWithMe {
         if (result.status !== 'completed') throw new Error(result.error || 'The Planner could not be reached.');
         return result.output;
       },
+      fallback: this.readFallback(input.projectId, input.text, roles, ownerWindowId),
     }).catch((error: unknown): { reading: null; problem: string } => ({ reading: null, problem: messageOf(error) }));
     const intent = reading?.intent ?? 'answer';
     if (intent === 'stop') {
@@ -336,6 +340,7 @@ export class DesktopBuildWithMe {
         if (result.status !== 'completed') throw new Error(result.error || 'The Planner could not be reached.');
         return result.output;
       },
+      fallback: this.readFallback(input.projectId, input.text, roles, ownerWindowId),
     }).catch((error: unknown): { reading: null; problem: string } => ({ reading: null, problem: messageOf(error) }));
     const intent = reading?.intent ?? 'answer';
     if (intent === 'stop') {
@@ -629,28 +634,50 @@ export class DesktopBuildWithMe {
   /**
    * Carries out a delivery action the person asked for on a settled build: the commit, push, rebuild, package,
    * install or run they asked for, and nothing else. It closes once, from its own facts: the run's own words when it
-   * completed, and an honest failure line when it did not. A stop cancels it through `session.planning`, so no
-   * closing is written for a run that was stopped.
+   * completed, and an honest failure line when it did not. A claimed commit or push is checked against the project's
+   * own git facts before those words are repeated. A stop cancels it through `session.planning`, so no closing is
+   * written for a run that was stopped.
    */
   private async runDelivery(session: BuildSession, words: string, roles: BuildRoles, ownerWindowId: number): Promise<void> {
     const conversationId = session.planning!;
     const current = (): boolean => this.planning.get(session.projectId) === conversationId;
     let failed = false;
     let facts: { words?: string; detail?: string } = {};
+    // A delivery is never broken by the check that reads the git facts, so a failed read comes back null.
+    const readFacts = async (root: string): Promise<DeliveryGitFacts | null> => {
+      try { return await (this.ports.deliveryFacts ?? readDeliveryGitFacts)(root); }
+      catch { return null; }
+    };
     try {
-      const project = path.basename(await this.ports.projectRoot(session.projectId));
+      const root = await this.ports.projectRoot(session.projectId);
+      const project = path.basename(root);
+      // The git facts before the run, so a claimed commit or push can be checked against what really happened.
+      const before = await readFacts(root);
+      // The deliveries this project has had that worked, so the next one starts from what already did.
+      const notes = (await this.notes(session.projectId)).filter((note) => note.startsWith('Delivery that worked: ')).slice(-4);
       // The delivery run is the one call that may ask the person to approve a command; `ask` is read-only.
       const run = this.ports.run ?? this.ports.ask;
       const result = await run({
         conversationId,
-        prompt: deliveryPrompt(words, { goal: session.brief?.title, project, access: session.access }),
+        prompt: deliveryPrompt(words, { goal: session.brief?.title, project, access: session.access, notes }),
         ...runWith(roles.worker),
         autonomy: session.access === 'full' || session.runOnItsOwn ? 'full' : 'ask',
         freshSession: true,
         focusedContext: false,
       }, ownerWindowId);
-      if (result.status === 'completed') facts = { words: result.output.trim().slice(0, 4_000) };
-      else { failed = true; facts = { detail: result.error || 'The delivery run did not finish.' }; }
+      if (result.status === 'completed') {
+        facts = { words: result.output.trim().slice(0, 4_000) };
+        const shortfall = deliveryShortfall(words, before, await readFacts(root));
+        if (shortfall) {
+          // The run said it was done, but the project's own git says the commit or push is not there: say so plainly.
+          failed = true;
+          const said = result.output.trim().slice(0, 1_500);
+          facts = { detail: `The run reported it was done, but ${shortfall}${said ? ` What the run said: ${said}` : ''}` };
+        } else if (current()) {
+          // A delivery that worked is remembered, so the next one starts from the commands that already did.
+          await this.remember(session.projectId, [deliveryNote(words, result.output)]).catch(() => undefined);
+        }
+      } else { failed = true; facts = { detail: result.error || 'The delivery run did not finish.' }; }
     } catch (error) {
       failed = true;
       facts = { detail: messageOf(error) };
@@ -749,6 +776,21 @@ export class DesktopBuildWithMe {
       const exist = await Promise.all(files.map((file) => fs.access(path.resolve(root, file)).then(() => true, () => false)));
       return files.length && exist.every(Boolean) ? { ...task, weakCheck: true } : task;
     }));
+  }
+
+  /**
+   * One more reading attempt on a different model: the Worker reads when the Planner's two replies could not be
+   * used. Undefined when both roles are the same model, where another attempt would change nothing. Its own
+   * conversation is created only when the fallback is actually used.
+   */
+  private readFallback(projectId: string, text: string, roles: BuildRoles, ownerWindowId: number): LeadAsk | undefined {
+    if (JSON.stringify(runWith(roles.planner)) === JSON.stringify(runWith(roles.worker))) return undefined;
+    return async (prompt: string) => {
+      const conversationId = await this.ports.createConversation(projectId, `Read: ${text}`.slice(0, 64));
+      const result = await this.ports.ask({ conversationId, prompt, ...runWith(roles.worker), autonomy: 'plan', freshSession: true, toolRoundLimit: 1, focusedContext: true }, ownerWindowId);
+      if (result.status !== 'completed') throw new Error(result.error || 'The Worker could not be reached.');
+      return result.output;
+    };
   }
 
   private async roles(mode: BuildSendInput['mode'], cloud: RoleTarget | null): Promise<BuildRoles> {

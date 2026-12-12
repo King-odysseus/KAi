@@ -1,4 +1,5 @@
 import type { ExternalToolPort } from './project-tools';
+import { uiWorkMatch } from './ui-intent';
 
 /**
  * Which outside (MCP) tools a gateway job is sent. A gateway model gets one fixed list for the whole job, so the list
@@ -53,7 +54,11 @@ export function whyRelevant(server: string, prompt: string): string | undefined 
   const name = server.toLowerCase();
   if (text.includes(name)) return name;
   if (text.includes(name.replace(/[-_]/g, ' '))) return name.replace(/[-_]/g, ' ');
-  return TOPICS[server]?.exec(prompt)?.[0];
+  const matched = TOPICS[server]?.exec(prompt)?.[0];
+  if (matched) return matched;
+  // UI work gets the browser even without an explicit browser word: the model should be able to look at its change.
+  if (server === 'playwright-browser') return uiWorkMatch(prompt);
+  return undefined;
 }
 
 export function serverIsRelevant(server: string, prompt: string): boolean {

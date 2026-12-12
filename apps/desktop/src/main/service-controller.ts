@@ -631,6 +631,9 @@ export function mergeSettingsUpdate(settings: AppSettings, update: SettingsUpdat
     updates: { ...settings.updates, ...update.updates },
     // A model map replaces the old one, so clearing a field removes that agent's override.
     agentModels: update.agentModels ?? settings.agentModels,
+    autoUpdateAgents: update.autoUpdateAgents ?? settings.autoUpdateAgents,
+    // The fetched options are written by the refresh, never typed by hand, so a whole-map replace is right.
+    agentModelOptions: update.agentModelOptions ?? settings.agentModelOptions,
     autoModel: update.autoModel ?? settings.autoModel,
     agentTeam: update.agentTeam ?? settings.agentTeam,
   };

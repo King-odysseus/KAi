@@ -1,5 +1,5 @@
 import { readModelTeam } from '../model-team';
-import { Compass, Hammer, LifeBuoy, Loader2, Square, Wrench, X } from 'lucide-react';
+import { ArrowUp, Compass, Hammer, LifeBuoy, Loader2, Square, Wrench, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   directProviderPreset,
@@ -334,9 +334,10 @@ const PHASE_WORDS: Record<ArchitectStatus['phase'], string> = {
 };
 
 /**
- * One line that says who is working and what they are doing, with the Continue or Finish question when the Architect
- * has not approved after a long time. Shown for a live run, and for a settled one until it is dismissed, so a failure
- * is never missed for having arrived while the person looked elsewhere.
+ * One line that says who is working and what they are doing. Shown for a live run, and for a settled one until it is
+ * dismissed, so a failure is never missed for having arrived while the person looked elsewhere. While the run is
+ * parked on the person it says nothing more than "waiting for your decision": the question, its facts and the
+ * buttons now live in the card in the chat stream (ArchitectDecisionCard), so the composer is not crowded.
  */
 export function ArchitectStatusLine({ status }: { status: ArchitectStatus | null }): ReactNode {
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -350,10 +351,19 @@ export function ArchitectStatusLine({ status }: { status: ArchitectStatus | null
   const lastBy = (role: 'architect' | 'implementer'): string | null => [...status.log].reverse().find((entry) => entry.role === role)?.text ?? null;
   const guidance = lastBy('architect');
   const answer = lastBy('implementer');
+  // The decision itself is the card in the conversation. The composer only points at it, with nothing to click here.
+  if (waiting) {
+    return (
+      <div className="flex items-center gap-1.5 pt-1.5 text-xs text-[var(--waiting)]" role="status" aria-live="polite">
+        <ArrowUp size={12} aria-hidden="true" />
+        <span>Waiting for your decision. See the card above.</span>
+      </div>
+    );
+  }
   return (
     <div>
-    <div className={`flex flex-wrap items-center gap-2 pt-1.5 text-xs ${bad ? 'text-[var(--failed)]' : waiting ? 'text-[var(--waiting)]' : 'text-[var(--text-muted)]'}`} role="status" aria-live="polite">
-      {active && !waiting && <Loader2 size={12} className="spin" aria-hidden="true" />}
+    <div className={`flex flex-wrap items-center gap-2 pt-1.5 text-xs ${bad ? 'text-[var(--failed)]' : 'text-[var(--text-muted)]'}`} role="status" aria-live="polite">
+      {active && <Loader2 size={12} className="spin" aria-hidden="true" />}
       <strong>{who}</strong>
       <span>{status.message || PHASE_WORDS[status.phase]}{status.round > 0 && active ? ` · round ${status.round}` : ''}</span>
       {status.fallbackUsed && <span title="The Architect was not available, so its stand-in worked instead">· stand-in working</span>}
@@ -362,17 +372,10 @@ export function ArchitectStatusLine({ status }: { status: ArchitectStatus | null
           · ${(status.architectCostUsd + status.implementerCostUsd).toFixed(2)}
         </span>
       )}
-      {waiting && (
-        <>
-          {status.offer && <UiButton type="button" className="secondary-button" onClick={() => void window.kaiDesktop.answerArchitect({ conversationId: status.conversationId, carryOn: true, takeOffer: true })}>{status.offer.label}</UiButton>}
-          <UiButton type="button" className="secondary-button" onClick={() => void window.kaiDesktop.answerArchitect({ conversationId: status.conversationId, carryOn: true })}>Continue</UiButton>
-          <UiButton type="button" className="secondary-button" onClick={() => void window.kaiDesktop.answerArchitect({ conversationId: status.conversationId, carryOn: false })}>Finish here</UiButton>
-        </>
-      )}
-      {active && !waiting && status.role === 'implementer' && (
+      {active && status.role === 'implementer' && (
         <UiButton type="button" className="secondary-button" title="End the Implementer's turn and have the Architect step in, keeping the work done so far" onClick={() => void window.kaiDesktop.handoffArchitect({ conversationId: status.conversationId })}>Hand to Architect</UiButton>
       )}
-      {active && !waiting && (
+      {active && (
         <UiButton type="button" className="secondary-button" aria-label="Stop the Architect and Implementer" onClick={() => void window.kaiDesktop.stopArchitect({ conversationId: status.conversationId })}><Square size={11} /> Stop</UiButton>
       )}
       {!active && <UiButton type="button" className="secondary-button" aria-label="Dismiss" onClick={() => setDismissed(status.updatedAt)}><X size={11} /></UiButton>}

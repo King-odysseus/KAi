@@ -2,6 +2,7 @@ import type { AgentRunRequest, AgentRunResult, RoleRun, TaskReview } from '@kai/
 import { parseRescue, rescuePrompt } from './build-rescue';
 import { parseReview, reviewPrompt, reviewRoom, sizedReviewer, type TaskEvidence } from './build-review';
 import { excerptSection, type Excerpt } from './crew-excerpts';
+import { isUiTask, projectKindOf, seeItRule } from './see-it';
 import type { TaskQueuePorts, TaskWork } from './task-queue';
 
 /** Stands between a task's own words and the agreed brief that is attached to them. */
@@ -25,12 +26,16 @@ export function workerPrompt(task: { title: string; instructions: string; allowe
     own,
   ];
   const beforeFiles = parts.filter(Boolean).join('\n\n');
+  // A UI task gets the see-it rule, and it is kept out of the cut: the Worker ends on it whatever the task text costs.
+  const taskText = `${task.title}\n${task.instructions}`;
+  const seeIt = isUiTask(taskText) ? seeItRule(projectKindOf(taskText)) : '';
   // A task with no brief and nothing attached is sent as it was written, plus only the advice.
   const tail = brief === undefined && !excerpts.length ? suffix : [task.allowedFiles.length ? `You may change only these files: ${task.allowedFiles.join(', ')}. Every other file belongs to another task, and KAI stops a change to it.` : '', 'A plan, if you keep one, covers this task only. Mark a step done only after you have made that change.', suffix].filter(Boolean).join('\n\n');
   const fixed = [beforeFiles, tail].filter(Boolean).join('\n\n');
-  if (!excerpts.length && !symbols) return fixed.slice(0, limit);
+  const keep = (text: string): string => (seeIt ? `${text.slice(0, Math.max(0, limit - seeIt.length - 2))}\n\n${seeIt}` : text.slice(0, limit));
+  if (!excerpts.length && !symbols) return keep(fixed);
   const available = Math.max(0, limit - fixed.length - 8);
-  if (!excerpts.length) return [beforeFiles, symbols.slice(0, available), tail].filter(Boolean).join('\n\n').slice(0, limit);
+  if (!excerpts.length) return keep([beforeFiles, symbols.slice(0, available), tail].filter(Boolean).join('\n\n'));
   // Each part keeps a share: the symbols shrink first, but the excerpts never take every character.
   const symbolMin = Math.min(symbols.length, Math.floor(available * 0.25));
   const fullSection = excerptSection(excerpts, { numbered: true });
@@ -42,7 +47,7 @@ export function workerPrompt(task: { title: string; instructions: string; allowe
     section = excerptSection(excerpts.map((item) => ({ ...item, text: item.text.slice(0, bodyRoom), cut: true })), { numbered: true });
     if (section.length > room) section = section.slice(0, room);
   }
-  return [beforeFiles, section, symbolSection, tail].filter(Boolean).join('\n\n').slice(0, limit);
+  return keep([beforeFiles, section, symbolSection, tail].filter(Boolean).join('\n\n'));
 }
 
 /** How many rounds of reading an adviser gets before it must answer. A reviewer has the change in front of it. */

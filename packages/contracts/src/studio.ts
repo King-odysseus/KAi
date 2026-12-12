@@ -625,6 +625,9 @@ export const studioPlanChatResultSchema = z
   .strict();
 export type StudioPlanChatResult = z.infer<typeof studioPlanChatResultSchema>;
 
+/** Where a delivery request is handled, so the plan chat can point there instead of proposing design work. */
+export const STUDIO_DELIVERY_REPLY = 'Commit, push, build, install and run happen in the Workspace or Build with me for this project, not in the Studio plan chat.';
+
 /** The parts of a Studio chat turn, reported as they happen so the thread can say what it is doing. */
 export const STUDIO_PLAN_STAGES = ['reading-plan', 'reading-design', 'asking-model', 'extracting-actions', 'done', 'failed'] as const;
 export const studioPlanStageSchema = z.enum(STUDIO_PLAN_STAGES);

@@ -220,7 +220,9 @@ describe('the tool list a gateway job is sent', () => {
     expect(pick('Fix the login bug')).toEqual(new Set(['kai-terminal']));
     expect(pick('Check the page in the browser and take a screenshot of the app')).toEqual(new Set(['kai-terminal', 'playwright-browser', 'kai-window']));
     expect(pick('Make an SVG logo for the header')).toEqual(new Set(['kai-terminal', 'vectorcraft']));
-    expect(pick('Mock up the settings screen in open-pencil')).toEqual(new Set(['kai-terminal', 'open-pencil']));
+    // "screen" is a UI word, so the browser joins the mock-up as well.
+    expect(pick('Mock up the settings screen in open-pencil')).toEqual(new Set(['kai-terminal', 'open-pencil', 'playwright-browser']));
+    expect(pick('In the AI composer, move the plus-sign popup so it appears at the top right')).toEqual(new Set(['kai-terminal', 'playwright-browser']));
   });
 });
 
@@ -228,11 +230,19 @@ describe('what makes a server part of a job', () => {
   const tools = names.map((name) => ({ name }));
   const servers = (prompt: string) => new Set(selectJobTools(tools, prompt).map((tool) => tool.name.split('_')[1]));
 
-  it('is not set off by words that turn up in ordinary coding tasks', () => {
+  it('brings the browser into interface tasks, and leaves the other servers out of them', () => {
     for (const prompt of [
       'Fix the window resize bug, the click handler on the icon button, and the layout of the design tokens page',
       'Take a screenshot of the failing test output and add an effect hook to the settings page',
       'The website login page model should validate the 3D secure field',
+    ]) expect(servers(prompt)).toEqual(new Set(['kai-terminal', 'playwright-browser']));
+  });
+
+  it('is not set off by words that turn up in ordinary coding tasks', () => {
+    for (const prompt of [
+      'Fix the window resize bug in the reducer and the token parser',
+      'Take the failing test output, add an effect hook and a memo to the settings module',
+      'The login model should validate the 3D secure field',
     ]) expect(servers(prompt)).toEqual(new Set(['kai-terminal']));
   });
 

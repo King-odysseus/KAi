@@ -1,5 +1,6 @@
 import { leadDeliverySettingsSchema, parseTestCounts, verificationCaveat, type CheckpointReview, type ConversationRecord, type LeadCompletion, type LeadCycle, type LeadDeliverySettings } from '@kai/contracts';
 import { handoffResult, leadResultReview, type LeadHandoff } from './lead-delivery';
+import { isUiTaskText, SEEN_REVIEW_RULE, taskWithoutSeeItRule } from './see-it-rule';
 
 export const deliverySettings = (lead: ConversationRecord): LeadDeliverySettings => leadDeliverySettingsSchema.parse(lead.leadDeliverySettings ?? {});
 export function leadProgressContext(records: readonly ConversationRecord[], leadId: string): string[] {
@@ -17,7 +18,9 @@ const normalCommand = (value: string) => value.replace(/```\w*|```/g, '').replac
 const segments = (value: string) => value.split(/\s*&&\s*|\r?\n/).map(normalCommand).filter((part) => part && !/^cd\s/i.test(part));
 
 export function taskRequirements(task: string): { commands: string[]; criteria: string[] } {
-  const section = (names: string) => new RegExp(`^#{1,4} (?:${names})[^\\n]*\\n([\\s\\S]*?)(?=^#{1,4} |$(?![\\s\\S]))`, 'im').exec(task)?.[1] ?? '';
+  // The see-it rule is appended after the task for UI work; it is not part of the task's own checks.
+  const text = taskWithoutSeeItRule(task);
+  const section = (names: string) => new RegExp(`^#{1,4} (?:${names})[^\\n]*\\n([\\s\\S]*?)(?=^#{1,4} |$(?![\\s\\S]))`, 'im').exec(text)?.[1] ?? '';
   const commands = segments(section('Check command|Check commands')).filter((line) => !/^[-*]\s*$/.test(line)).map((line) => line.replace(/^[-*]\s+/, '').replace(/^`|`$/g, '')).filter((line) => !/no (?:real )?check|not available|unknown/i.test(line));
   const criteria = section('Done checks|Acceptance checks|Acceptance criteria').split('\n').map((line) => /^\s*[-*]\s+(.+)/.exec(line)?.[1]?.trim()).filter((line): line is string => Boolean(line));
   return { commands, criteria };
@@ -67,7 +70,8 @@ export function applyCompletionVerdict(facts: LeadCompletion, text: string): Lea
 }
 
 export function completionPrompt(builder: ConversationRecord, handoff: LeadHandoff, review: CheckpointReview | null, facts: LeadCompletion): string {
-  return leadResultReview(builder, handoff, review) + `\n\nKAI recorded task state: ${facts.state}. ${facts.reason}\nRequired criteria (copy exactly in your review): ${JSON.stringify(facts.criteria)}\nRequired checks still missing: ${JSON.stringify(facts.missingChecks)}\nKeep failed/pending gates open. Never equate finishing a reply or a task with completing a phase. Review read-only; do not emit a Builder task in this review. Explain the result with headings and bullets, then append:\nLEAD_RESULT_REVIEW\n{"verdict":"pass|changes|needs-you","criteria":[{"criterion":"exact criterion","passed":true,"evidence":"file:path or check:exact command, with specific evidence"}],"summary":"short explanation"}\nEND_LEAD_RESULT_REVIEW`;
+  const rule = isUiTaskText(handoff.task) ? ` ${SEEN_REVIEW_RULE}` : '';
+  return leadResultReview(builder, handoff, review) + `\n\nKAI recorded task state: ${facts.state}. ${facts.reason}\nRequired criteria (copy exactly in your review): ${JSON.stringify(facts.criteria)}\nRequired checks still missing: ${JSON.stringify(facts.missingChecks)}\nKeep failed/pending gates open. Never equate finishing a reply or a task with completing a phase. Review read-only; do not emit a Builder task in this review.${rule} Explain the result with headings and bullets, then append:\nLEAD_RESULT_REVIEW\n{"verdict":"pass|changes|needs-you","criteria":[{"criterion":"exact criterion","passed":true,"evidence":"file:path or check:exact command, with specific evidence"}],"summary":"short explanation"}\nEND_LEAD_RESULT_REVIEW`;
 }
 
 export function nextCycle(handoff: LeadHandoff, facts: LeadCompletion, spentUsd: number): LeadCycle {

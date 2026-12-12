@@ -1,5 +1,6 @@
 import { ARCHITECT_STUCK_SENTINEL, LOCAL_PROVIDERS, directProviderPreset, isLocalProvider, isLoopbackUrl, isOwnNetworkApi, localFirstConnection, type AgentCapability, type AppSettings, type GuidedBuild, type GuidedBuildStep, type RoleTarget } from '@kai/contracts';
 import { guidedBuildText, parseGuidedBuildObject } from './guided-build-format';
+import { SEEN_REVIEW_RULE, seeItRuleFor } from './see-it-rule';
 
 /**
  * The one place Guided Build's rules live: the prompts, how a plan is read and cleaned, and which chat turns belong to
@@ -390,7 +391,8 @@ User message: ${message}`;
 }
 
 export function builderStepPrompt(step: GuidedBuildStep): string {
-  return `Implement only this Guided Build step.\n\nStep: ${step.title}\nWhy it matters: ${step.why}\nFile: ${step.where}\nInstructions: ${step.instructions}${step.code ? `\nSuggested code: ${step.code}` : ''}\nAcceptance checks:\n${step.acceptanceCriteria.map((item) => `- ${item}`).join('\n')}\n\nOpen the changed file(s) in the editor when finished. Do not start later steps.`;
+  const rule = seeItRuleFor(`${step.title}\n${step.where}\n${step.instructions}`);
+  return `Implement only this Guided Build step.\n\nStep: ${step.title}\nWhy it matters: ${step.why}\nFile: ${step.where}\nInstructions: ${step.instructions}${step.code ? `\nSuggested code: ${step.code}` : ''}\nAcceptance checks:\n${step.acceptanceCriteria.map((item) => `- ${item}`).join('\n')}\n\nOpen the changed file(s) in the editor when finished. Do not start later steps.${rule ? `\n\n${rule}` : ''}`;
 }
 
 export function showCodePrompt(step: GuidedBuildStep | undefined, request: string): string {
@@ -403,12 +405,14 @@ export function showCodePrompt(step: GuidedBuildStep | undefined, request: strin
 export function writeCodePrompt(step: GuidedBuildStep | undefined, request: string): string {
   const context = step ? `Current plan step: ${step.title}. Why: ${step.why}. Instructions: ${step.instructions}. Check it by: ${step.acceptanceCriteria.join('; ')}.` : '';
   const file = step?.where ? `Open this file: ${step.where}.` : 'Find the right file and tell me which one you chose.';
-  return `Make this change in the project: ${request}\n${context}\n${file}\nEdit the file for me. Do not ask me questions; make a sensible assumption if needed.`;
+  const rule = seeItRuleFor(`${request}\n${step?.title ?? ''}\n${step?.where ?? ''}\n${step?.instructions ?? ''}`);
+  return `Make this change in the project: ${request}\n${context}\n${file}\nEdit the file for me. Do not ask me questions; make a sensible assumption if needed.${rule ? `\n\n${rule}` : ''}`;
 }
 
 export function reviewPrompt(step: GuidedBuildStep, changedFiles: readonly string[], evidence?: string): string {
   const changed = [...new Set(changedFiles)].join(', ') || 'No saved changes were reported.';
-  return `Review the current Guided Build step using the project's current files. Step: ${step.title}. Why: ${step.why}. Where: ${step.where}. Instructions: ${step.instructions}. Acceptance criteria: ${step.acceptanceCriteria.join('; ')}. Recent changed files: ${changed}.${evidence ? `\n\nEvidence KAI collected:\n${evidence}` : ''}\nReturn JSON only: {"status": "ready" | "changes-needed" | "unverified", "summary": string}, citing file paths and lines where possible. Mark "ready" only when the saved code meets every criterion. Say which checks you ran and which you could not. Do not edit files.`;
+  const rule = seeItRuleFor(`${step.title}\n${step.where}\n${step.instructions}`) ? SEEN_REVIEW_RULE : '';
+  return `Review the current Guided Build step using the project's current files. Step: ${step.title}. Why: ${step.why}. Where: ${step.where}. Instructions: ${step.instructions}. Acceptance criteria: ${step.acceptanceCriteria.join('; ')}. Recent changed files: ${changed}.${evidence ? `\n\nEvidence KAI collected:\n${evidence}` : ''}\nReturn JSON only: {"status": "ready" | "changes-needed" | "unverified", "summary": string}, citing file paths and lines where possible. Mark "ready" only when the saved code meets every criterion. Say which checks you ran and which you could not. Do not edit files.${rule ? `\n\n${rule}` : ''}`;
 }
 
 /** Tool rounds one local Builder turn may take before it must report. A small model that is stuck does not stop on its own. */

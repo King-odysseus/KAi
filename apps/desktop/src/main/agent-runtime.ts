@@ -91,22 +91,29 @@ const AGENTS: Record<
 
 export const AGENT_ORDER: AgentId[] = ['claude', 'codex', 'qwen', 'gemini', 'kimi'];
 
+/**
+ * The npm package each CLI installs from, the single place both the install command and the auto-updater read.
+ * Kimi installs from its own script, not npm, so it is not here.
+ */
+export const AGENT_NPM_PACKAGES: Partial<Record<AgentId, string>> = {
+  claude: '@anthropic-ai/claude-code',
+  codex: '@openai/codex',
+  qwen: '@qwen-code/qwen-code',
+  gemini: '@google/gemini-cli',
+};
+
 /** Each CLI's official install, as its own docs give it. The npm ones need Node.js 18 or newer. */
 export function agentInstallCommand(id: AgentId, platform: NodeJS.Platform = process.platform): string {
-  switch (id) {
-    case 'claude':
-      return 'npm install -g @anthropic-ai/claude-code';
-    case 'codex':
-      return 'npm install -g @openai/codex';
-    case 'qwen':
-      return 'npm install -g @qwen-code/qwen-code@latest';
-    case 'gemini':
-      return 'npm install -g @google/gemini-cli';
-    case 'kimi':
-      return platform === 'win32'
-        ? 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://code.kimi.com/kimi-code/install.ps1 | iex"'
-        : 'curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash';
-  }
+  const pkg = AGENT_NPM_PACKAGES[id];
+  if (pkg) return `npm install -g ${pkg}${id === 'qwen' ? '@latest' : ''}`;
+  return platform === 'win32'
+    ? 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://code.kimi.com/kimi-code/install.ps1 | iex"'
+    : 'curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash';
+}
+
+/** The executable KAI launches for an agent, without any per-launch overrides. */
+export function agentCliCommand(id: AgentId): string {
+  return AGENTS[id].command;
 }
 
 export interface AgentExecutionResult {
@@ -1522,7 +1529,7 @@ export async function* streamProcess(
   }
 }
 
-function supportsProxy(agent: AgentId): boolean {
+export function supportsProxy(agent: AgentId): boolean {
   return agent === 'claude' || agent === 'codex' || agent === 'qwen' || agent === 'kimi';
 }
 

@@ -213,6 +213,28 @@ describe('Architect conversational lifecycle through the controller', () => {
     expect(h.builds()).toBe(1);
   });
 
+  it('has the Implementer read the message when the Architect replies could not be read twice', async () => {
+    const unreadable = ['I am not sure what to say.', 'still not usable'];
+    const side = vi.fn(async (request: AgentRunRequest) => {
+      // The Architect's two reads cannot be used; the Implementer's one read is the one that works.
+      if (request.splitRole === 'implementer') return response(`${ARCHITECT_MESSAGE_SENTINEL} ${JSON.stringify({ intent: 'new-work', guidance: 'add a confirmation', reply: 'Noted.' })}`);
+      return response(unreadable.shift() ?? 'nothing usable');
+    });
+    const h = harness();
+    const loop = new ArchitectLoop({ ...h.ports, runIsolated: side });
+    await loop.start(h.input, 1);
+    await settled(loop);
+    expect(loop.status('chat')?.phase).toBe('finished');
+    await loop.respond('chat', 'now add a confirmation before clearing');
+    // Three reads: the Architect's two, then the Implementer's.
+    expect(side).toHaveBeenCalledTimes(3);
+    expect(side.mock.calls.some(([request]) => request.splitRole === 'implementer')).toBe(true);
+    await vi.waitFor(() => expect(h.builds()).toBe(2));
+    await settled(loop);
+    // The reading the Implementer gave is the one acted on: the new work started.
+    expect(h.requests.filter((request) => !request.freshSession).at(-1)?.prompt).toContain('now add a confirmation before clearing');
+  });
+
   it('keeps a hands-on correction parked until the person explicitly approves the block', async () => {
     const h = harness({ handsOn: true, reading: { intent: 'correction', guidance: 'Keep the clear button visible.', reply: 'The plan now keeps the button visible.' } });
     await h.loop.start(h.input, 1);

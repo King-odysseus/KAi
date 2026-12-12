@@ -4,6 +4,8 @@ import {
   leadCoachPrompt,
   coachPrompt,
   briefFromLaunchPrompt,
+  builderStepPrompt,
+  writeCodePrompt,
   builderStuckReason,
   planFromBriefPrompt,
   describeRole,
@@ -20,6 +22,8 @@ import {
   readGuidedReview,
   reviewPrompt,
 } from '../apps/desktop/src/renderer/src/components/guided-build-engine';
+import { seeItFor, SEEN_REVIEW_RULE } from '../apps/desktop/src/main/see-it';
+import { seeItRuleFor, SEEN_REVIEW_RULE as RENDERER_SEEN_REVIEW_RULE } from '../apps/desktop/src/renderer/src/components/see-it-rule';
 
 describe('planLocation', () => {
   it('keeps one clean path as it is', () => {
@@ -592,5 +596,30 @@ describe('the models a step can be built with', () => {
     expect(describeRole({ execution: 'api', api: { provider: 'ollama', model: 'qwen3-coder' } })).toEqual({ label: 'qwen3-coder (on this computer)', local: true });
     expect(describeRole({ execution: 'api', api: { provider: 'lmstudio', model: 'x', baseUrl: 'http://localhost:1234/v1' } }).label).toBe('x (on this computer)');
     expect(describeRole({ execution: 'api', api: { provider: 'openai-compatible', model: 'x', baseUrl: 'https://gateway.example.com/v1' } }).local).toBe(false);
+  });
+});
+
+describe('see-it rule', () => {
+  const uiStep = { id: 'ui', title: 'Build the settings page', why: 'People need it.', where: 'src/Settings.tsx', instructions: 'Add the page.', acceptanceCriteria: ['Renders'], status: 'active' as const };
+  const codeStep = { id: 'code', title: 'Parse the import log', why: 'Rows fail.', where: 'src/parser.ts', instructions: 'Reject malformed rows.', acceptanceCriteria: ['npm test passes'], status: 'active' as const };
+
+  it('tells the Builder to see a UI step and not a code-only step', () => {
+    expect(builderStepPrompt(uiStep)).toContain('see it before saying it is done');
+    expect(builderStepPrompt(codeStep)).not.toContain('see it before saying it is done');
+  });
+
+  it('adds the rule when writeCodePrompt edits a UI file', () => {
+    expect(writeCodePrompt(undefined, 'Add a settings page in src/Settings.tsx')).toContain('see it before saying it is done');
+    expect(writeCodePrompt(undefined, 'Make the parser reject malformed rows')).not.toContain('see it before saying it is done');
+  });
+
+  it('asks a UI step review for the SEEN line and leaves a code step alone', () => {
+    expect(reviewPrompt(uiStep, ['src/Settings.tsx'])).toContain(SEEN_REVIEW_RULE);
+    expect(reviewPrompt(codeStep, ['src/parser.ts'])).not.toContain(SEEN_REVIEW_RULE);
+  });
+
+  it('matches the shared main-process wording', () => {
+    expect(seeItRuleFor('Add a settings page in src/Settings.tsx')).toBe(seeItFor('Add a settings page in src/Settings.tsx'));
+    expect(RENDERER_SEEN_REVIEW_RULE).toBe(SEEN_REVIEW_RULE);
   });
 });

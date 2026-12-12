@@ -433,6 +433,7 @@ html[data-theme]:root .composer textarea {
   .workflow-layout { grid-template-columns: minmax(0, 1fr); }
   .workflow-layout > .workflow-builder { grid-column: 1; grid-row: auto; }
 }
+@media (max-width: 800px) { .workflow-style-options { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* Terminal commands follow their board: the search sits in the header and every command is its own card. */
 .command-header-search { min-width: 260px; }
@@ -689,6 +690,12 @@ html[data-theme]:root .composer textarea {
 .history-actions button:hover { color: var(--text); background: transparent; text-decoration: underline; }
 .history-actions button[title="Delete"] { color: var(--danger); }
 .history-actions button[title="Delete"]:hover { color: var(--danger); }
+@media (max-width: 1000px) {
+  .history-head,
+  .history-row { grid-template-columns: minmax(0, 1fr) minmax(0, 90px) 72px 170px; }
+  .history-actions { column-gap: 8px; }
+  .history-actions button { white-space: nowrap; }
+}
 
 /* A non-image attachment in the transcript: a quiet file chip, not a thumbnail. */
 .attachment-file {

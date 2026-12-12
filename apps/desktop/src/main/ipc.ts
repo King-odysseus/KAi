@@ -86,7 +86,10 @@ import {
 } from '@kai/contracts';
 import type { ConversationStore, NodeFileSystem, RedactedLogger, SettingsService } from '@kai/runtime';
 import type { CredentialVault } from './credential-vault';
-import { cliProxyEnvironment, type AgentExecutionResult, type DesktopAgentRuntime } from './agent-runtime';
+import { AGENT_ORDER, cliProxyEnvironment, supportsProxy, type AgentExecutionResult, type DesktopAgentRuntime } from './agent-runtime';
+import { launchDesktopApp } from './launch-app';
+import { createSpawnRunner, updateAgents } from './cli-autoupdate';
+import { refreshAgentModelOptions, resolveAgentModelCatalog } from './agent-models';
 import { brainProjectNote, resolveBrainProject, type BrainProjectResolution, type KnownBrainProject } from './brain-project';
 import { describeRunOutcome, outstandingLine } from './run-summary';
 import { planBriefingFor, readPlan } from './plan-store';
@@ -134,7 +137,7 @@ import { BRAIN_TOOLS_GUIDANCE, type BrainAccess } from './brain-tools';
 import { windowedHistory } from './history-tools';
 import { renderConversationHandoff } from './conversation-handoff';
 import { brainMemoryReviewPrompt, type BrainMemoryReviewInput, type BrainMemoryReviewResult } from '@kai/contracts';
-import { compactThresholdFor, modelContextFor, modelHostOf, estimateConversationTokens, isLocalProvider } from '@kai/contracts';
+import { compactThresholdFor, modelContextFor, modelHostOf, estimateConversationTokens, isLocalProvider, providerModelCatalogSchema } from '@kai/contracts';
 import type { UpdateController } from './updater';
 import { buildDiagnosticsReport } from './diagnostics-report';
 import { gitCheckout, gitCloneTeamRepository, gitCommit, gitCreateBranch, gitCreatePullRequest, gitCreateRepository, gitBlameFile, gitChangedHunks, gitDiffAgainstHead, scanTodos, gitDiffFile, githubCliStatus, gitInit, gitOverview, gitPullTeamBranch, gitStage, gitSync } from './git-tools';
@@ -434,6 +437,57 @@ function trackIpcCall<T>(channel: string, work: () => Promise<T>): Promise<T> {
     current.count -= 1;
     if (current.count <= 0) inFlightIpc.delete(channel);
   });
+}
+
+/**
+ * Fetches the current model list for every CLI agent and saves it in settings for the pickers. The gateway and the
+ * Direct API go through the same ModelListCache the provider menus use, so a refresh beside an open menu does not
+ * ask the same server twice, and an agent whose source does not answer keeps the list the last refresh saved.
+ */
+export async function refreshAgentModelOptionsNow(context: IpcContext): Promise<Record<string, string[]>> {
+  const settings = await context.settings.load();
+  const options = await refreshAgentModelOptions({
+    agentIds: AGENT_ORDER,
+    chosenModels: settings.agentModels,
+    previous: settings.agentModelOptions,
+    fetchModels: (agentId) => resolveAgentModelCatalog({
+      agentId,
+      settings,
+      supportsProxy: supportsProxy(agentId),
+      proxyModels: () => modelLists.get('agent-models|proxy', async (observe) => {
+        try {
+          const models = await context.proxy.models();
+          return providerModelCatalogSchema.parse({
+            provider: 'openai-compatible',
+            models: models.map((model) => model.id),
+            source: 'live',
+            fetchedAt: new Date().toISOString(),
+            error: null,
+          });
+        } catch (error) {
+          observe({});
+          return providerModelCatalogSchema.parse({
+            provider: 'openai-compatible',
+            models: [],
+            source: 'preset',
+            fetchedAt: new Date().toISOString(),
+            error: messageOf(error),
+          });
+        }
+      }),
+      directModels: (provider) => modelLists.get(
+        `agent-models|direct|${provider}|${settings.directApi.baseUrl}|${settings.directApi.credentialId}`,
+        (observe) => listProviderModels(
+          { provider, baseUrl: settings.directApi.baseUrl, credentialId: settings.directApi.credentialId },
+          context.credentials,
+          undefined,
+          observe,
+        ),
+      ),
+    }),
+  });
+  await context.settings.update((current) => ({ ...current, agentModelOptions: options }));
+  return options;
 }
 
 /**
@@ -1431,6 +1485,18 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'agents:resume', async ({ conversationId }) => context.runControl.resume(conversationId));
   handle(context, 'agents:sign-in', async ({ agent }) => context.agents.signIn(agent));
   handle(context, 'agents:install', async ({ agent }) => context.agents.install(agent));
+  handle(context, 'agents:auto-update', async () => {
+    const settings = await context.settings.load();
+    if (!settings.autoUpdateAgents) throw new Error('Automatic CLI updates are turned off in Settings, so nothing was updated.');
+    // npm replaces files a running CLI may have open, so the sweep waits for active work instead of racing it.
+    if (context.notifications.activeRunIds().length > 0) throw new Error('A run is in progress; CLI updates wait for it to finish.');
+    const results = await updateAgents(AGENT_ORDER, createSpawnRunner());
+    const updated = Object.entries(results).filter(([, result]) => result.updated).map(([agent]) => agent);
+    context.logger.info('internal', 'CLI update sweep ran', updated.length ? `updated: ${updated.join(', ')}` : 'nothing changed');
+    return results;
+  });
+  handle(context, 'agents:refresh-models', async () => refreshAgentModelOptionsNow(context));
+  handle(context, 'app:launch', async ({ exePath, args }) => launchDesktopApp(exePath, args ? { args } : {}));
   handle(context, 'agents:approval-response', async ({ conversationId, requestId, approved, answer, fullAccess }, request) => {
     const pending = context.pendingApprovals.get(requestId);
     if (!pending || pending.conversationId !== conversationId) return false;

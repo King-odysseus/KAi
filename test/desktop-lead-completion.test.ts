@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { conversationRecordV1Schema, type CheckpointReview, type ConversationRecord, type LeadCompletion, type PersistedEvent, type RoleTarget } from '@kai/contracts';
-import { applyCompletionVerdict, completionFacts, continuationBlock, deliverySettings, nextCycle, parseCompletionVerdict, taskRequirements } from '../apps/desktop/src/renderer/src/components/lead-completion';
+import { applyCompletionVerdict, completionFacts, completionPrompt, continuationBlock, deliverySettings, nextCycle, parseCompletionVerdict, taskRequirements } from '../apps/desktop/src/renderer/src/components/lead-completion';
+import { SEEN_REVIEW_RULE } from '../apps/desktop/src/main/see-it';
+import { taskWithSeeItRule } from '../apps/desktop/src/renderer/src/components/see-it-rule';
 import { processLeadCompletion, type CompletionPort } from '../apps/desktop/src/renderer/src/components/lead-completion-workflow';
 import type { LeadHandoff } from '../apps/desktop/src/renderer/src/components/lead-delivery';
 import { LEAD_RECOVERY_PREFIX } from '../apps/desktop/src/renderer/src/components/lead-recovery';
@@ -235,5 +237,26 @@ describe('Builder to Lead completion workflow', () => {
     await processLeadCompletion('builder-a', handoff.id, f.port);
     expect(f.port.dispatch).not.toHaveBeenCalled();
     expect(f.facts.continuationNote).toMatch(/could not be measured/);
+  });
+});
+describe('completion prompt see-it rule', () => {
+  const uiTask = '### Goal\nAdd a settings page.\n### Files\n- src/Settings.tsx\n### Done checks\n- Settings page renders.\n### Check command\nnpm test';
+
+  it('adds the SEEN review rule for a UI task and not for a code-only task', () => {
+    const uiHandoff: LeadHandoff = { ...handoff, task: taskWithSeeItRule(uiTask) };
+    const uiBuilder: ConversationRecord = { ...record('builder-a'), leadHandoffs: [uiHandoff], turns: [
+      { id: 'ui-request', role: 'user', text: uiHandoff.task, createdAt: time },
+      { id: 'ui-reply', role: 'assistant', text: 'Done.\nSEEN: /settings shows the page.', createdAt: time },
+    ], events: [] };
+    const uiPrompt = completionPrompt(uiBuilder, uiHandoff, null, completionFacts(uiBuilder, uiHandoff, null, []));
+    expect(uiPrompt).toContain(SEEN_REVIEW_RULE);
+    expect(uiPrompt).toContain('SEEN:');
+    const codePrompt = completionPrompt(builder(), handoff, checkpoint, completionFacts(builder(), handoff, checkpoint, []));
+    expect(codePrompt).not.toContain(SEEN_REVIEW_RULE);
+  });
+
+  it('does not read the appended rule as a check command', () => {
+    const sent = taskWithSeeItRule(uiTask);
+    expect(taskRequirements(sent)).toEqual({ commands: ['npm test'], criteria: ['Settings page renders.'] });
   });
 });

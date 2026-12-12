@@ -3,6 +3,8 @@ import { conversationRecordV1Schema, type ConversationRecord } from '@kai/contra
 import { dispatchLeadTask, leadHandoffInstructions, leadHandoffMode, runnableLeadTask, type LeadDeliveryPort } from '../apps/desktop/src/renderer/src/components/lead-handoff';
 
 const task = '### Goal\nAdd a form.\n### Files\n- src/form.ts\n### Done checks\n- Validate input.\n### Check command\nnpm test';
+const deliveryTask = '### Goal\nCommit and push the current changes.\n### Files\n- none\n### Steps\nRun git commit and git push. Do not edit files.\n### Check command\ngit status';
+const deliveryReply = `Done.\nBUILDER TASK:\n${deliveryTask}\nEND BUILDER TASK`;
 function record(id = 'lead-a'): ConversationRecord {
   return { schemaVersion: 1, id, projectId: 'project-a', title: 'Lead', createdAt: '2026-11-27T00:00:00.000Z', updatedAt: '2026-11-27T00:00:00.000Z', archived: false, unread: false, activeAgent: null, route: null, autonomy: null, origin: { kind: 'lead', projectId: 'project-a' }, turns: [{ id: 'reply-a', role: 'assistant', text: `Recommendation.\nBUILDER TASK:\n${task}\nEND BUILDER TASK`, createdAt: '2026-11-27T00:00:00.000Z' }], events: [] };
 }
@@ -18,6 +20,15 @@ function fixture(mode: 'discuss' | 'ask' | 'auto' = 'ask') {
   });
   const port: LeadDeliveryPort = { loadLead: async () => lead, assertCurrent: vi.fn(), getBuilder: async () => builder, save, start, id: () => 'handoff-a', now: () => lead.updatedAt };
   return { port, start, save, get lead() { return lead; }, set lead(value) { lead = value; }, get builder() { return builder; }, set builder(value) { builder = value; } };
+}
+
+function deliveryFixture(mode: 'discuss' | 'ask' | 'auto' = 'ask', user = 'commit and push', reply = deliveryReply) {
+  const f = fixture(mode);
+  f.lead = { ...f.lead, turns: [
+    { id: 'user-a', role: 'user', text: user, createdAt: '2026-11-26T23:59:00.000Z' },
+    { id: 'reply-a', role: 'assistant', text: reply, createdAt: '2026-11-27T00:00:00.000Z' },
+  ] };
+  return f;
 }
 
 describe('Lead handoff permissions', () => {
@@ -108,5 +119,54 @@ describe('Lead handoff permissions', () => {
     await expect(dispatchLeadTask('reply-a', true, f.port)).rejects.toThrow('Provider unavailable');
     await expect(dispatchLeadTask('reply-a', true, f.port)).rejects.toThrow('already sent');
     expect(f.start).toHaveBeenCalledTimes(1);
+  });
+  it('starts a delivery-only task in Ask mode after the person asked for it, and says so once', async () => {
+    const f = deliveryFixture('ask');
+    await dispatchLeadTask('reply-a', true, f.port);
+    expect(f.start).toHaveBeenCalledWith(expect.objectContaining({ id: 'builder-a', autonomy: 'ask' }), deliveryTask);
+    expect(f.lead.leadDispatchedTurnIds).toEqual(['reply-a']);
+    const notes = f.lead.turns.filter((turn) => turn.text.includes('you asked for delivery'));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.role).toBe('assistant');
+    expect(f.lead.turns.at(-1)?.text).toContain('you asked for delivery');
+  });
+  it('keeps Discuss mode from starting a delivery task', async () => {
+    const f = deliveryFixture('discuss');
+    await expect(dispatchLeadTask('reply-a', true, f.port)).rejects.toThrow('off');
+    expect(f.start).not.toHaveBeenCalled();
+  });
+  it('starts delivery in Auto mode without the Ask note', async () => {
+    const f = deliveryFixture('auto');
+    await dispatchLeadTask('reply-a', true, f.port);
+    expect(f.start).toHaveBeenCalledTimes(1);
+    expect(f.lead.turns.some((turn) => turn.text.includes('you asked for delivery'))).toBe(false);
+  });
+  it('still waits in Ask mode when the instruction asks for a source change', async () => {
+    const f = deliveryFixture('ask', 'fix the bug and push');
+    await expect(dispatchLeadTask('reply-a', true, f.port)).rejects.toThrow('off');
+    expect(f.start).not.toHaveBeenCalled();
+  });
+  it('still waits in Ask mode when the task itself changes source', async () => {
+    const f = deliveryFixture('ask', 'commit and push', `Done.\nBUILDER TASK:\n${task}\nEND BUILDER TASK`);
+    await expect(dispatchLeadTask('reply-a', true, f.port)).rejects.toThrow('off');
+    expect(f.start).not.toHaveBeenCalled();
+  });
+});
+describe('Lead handoff see-it rule', () => {
+  const uiTask = '### Goal\nAdd a settings page.\n### Files\n- src/Settings.tsx\n### Done checks\n- Settings page renders.\n### Check command\nnpm test';
+
+  it('adds the see-it rule to a UI task in the start call and the saved handoff', async () => {
+    const f = fixture();
+    f.lead = { ...f.lead, turns: [{ id: 'reply-a', role: 'assistant', text: `Recommendation.\nBUILDER TASK:\n${uiTask}\nEND BUILDER TASK`, createdAt: '2026-11-27T00:00:00.000Z' }] };
+    await dispatchLeadTask('reply-a', false, f.port);
+    expect(f.start).toHaveBeenCalledWith(expect.objectContaining({ id: 'builder-a' }), expect.stringContaining('see it before saying it is done'));
+    expect(f.builder.leadHandoffs?.[0]?.task).toContain('see it before saying it is done');
+  });
+
+  it('sends a non-UI task unchanged', async () => {
+    const f = fixture();
+    await dispatchLeadTask('reply-a', false, f.port);
+    expect(f.start).toHaveBeenCalledWith(expect.objectContaining({ id: 'builder-a' }), task);
+    expect(f.builder.leadHandoffs?.[0]?.task).toBe(task);
   });
 });

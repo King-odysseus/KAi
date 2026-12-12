@@ -415,6 +415,8 @@ const bridge: KaiDesktopBridge = {
   resumeAgent: (conversationId) => ipcRenderer.invoke('agents:resume', { conversationId }),
   signInAgent: (agent) => ipcRenderer.invoke('agents:sign-in', { agent }),
   installAgent: (agent) => ipcRenderer.invoke('agents:install', { agent }),
+  autoUpdateAgents: () => ipcRenderer.invoke('agents:auto-update', {}),
+  refreshAgentModels: () => ipcRenderer.invoke('agents:refresh-models', {}),
   respondToApproval: (request) => ipcRenderer.invoke('agents:approval-response', request),
   onAgentEvent: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: AgentRunEvent): void => listener(payload);
@@ -431,6 +433,7 @@ const bridge: KaiDesktopBridge = {
   coordinationOverview: () => ipcRenderer.invoke('coordination:overview', {}),
   coordinationPreflight: (projectId, files) => ipcRenderer.invoke('coordination:preflight', { projectId, files }),
   globalSearch: (query) => ipcRenderer.invoke('search:global', { query }),
+  launchApp: (input) => ipcRenderer.invoke('app:launch', input),
   updateState: () => ipcRenderer.invoke('updates:state', {}),
   checkForUpdates: () => ipcRenderer.invoke('updates:check', {}),
   downloadUpdate: () => ipcRenderer.invoke('updates:download', {}),

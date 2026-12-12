@@ -31,6 +31,7 @@ import {
   interviewOpenQuestions,
   projectTitleFrom,
   readyCards,
+  STUDIO_DELIVERY_REPLY,
   STUDIO_EXTRA_QUESTIONS,
   STUDIO_MAX_EXTENSIONS,
   STUDIO_MAX_QUESTIONS,
@@ -3907,7 +3908,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                 </div>
               </section>
             )}
-            {planActions && planActions.length === 0 && (
+            {planActions && planActions.length === 0 && planChatMessages.at(-1)?.text !== STUDIO_DELIVERY_REPLY && (
               <p className="studio-note" role="status">
                 <span>
                   {planDropped > 0
