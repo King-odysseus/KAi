@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDefaultCrewConfig, crewConfigSchema, crewRunSchema } from '@kai/contracts';
+import { createDefaultCrewConfig, crewConfigSchema, crewRunSchema, parseIpcInput } from '@kai/contracts';
 import type { CrewRun } from '@kai/contracts';
 import { addChat, addTasks, continueToNextPhase, isBareContinue, isUsageLimit, mergeChat, settle } from '../apps/desktop/src/main/crew-engine';
 import { askPrompt, coveragePrompt, parseCoverage, parsePlanFull, planPrompt } from '../apps/desktop/src/main/crew-prompts';
@@ -125,5 +125,17 @@ describe('the Lead coverage check', () => {
     expect(prompt).toContain('What is blocking Phase 1?');
     expect(prompt).toContain('Phase 0 spike [accepted]');
     expect(prompt).toContain('Do not change any files');
+  });
+});
+
+describe('the wider message kind on the way to the Lead', () => {
+  it('lets the chat send auto, and still forces a kind when one is picked', () => {
+    for (const kind of ['ask', 'steer', 'work', 'auto'] as const) {
+      expect(parseIpcInput('crew:message', { runId: 'run_1', kind, text: 'What is done?' }).kind).toBe(kind);
+    }
+  });
+
+  it('refuses a kind outside the four, so a message that was not meant for the Lead cannot slip through', () => {
+    expect(() => parseIpcInput('crew:message', { runId: 'run_1', kind: 'guess', text: 'go' })).toThrow();
   });
 });

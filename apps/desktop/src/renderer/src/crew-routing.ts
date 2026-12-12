@@ -11,8 +11,10 @@ const QUESTION_START = /^(what|what's|whats|why|how|when|where|who|which|is|are|
 const REQUEST_VERB = /^(start|begin|build|implement|add|create|fix|change|update|continue|go|run|install|remove|delete|refactor|finish|make|write|set up|setup|deploy|test|use|switch|replace|rename|move|proceed|carry on|keep|skip|ignore|don't|do not|never|always|only|also|now|stop)\b/i;
 
 /**
- * Works out what a message to the Lead means, so the person does not have to choose. A question is answered and changes
- * nothing; anything else is a request, which steers a crew that is working and plans more onto one that has finished.
+ * Predicts what a message to the Lead means, so the person does not have to choose. A prediction only: it picks the
+ * status line and the kind a message waits behind the Lead as, while the message itself is sent as `auto` unless a
+ * kind was forced, and the Lead's own reading decides what it means. A question is answered and changes nothing;
+ * anything else is a request, which steers a crew that is working and plans more onto one that has finished.
  * A polite wrapper ("can you start Phase 1?", "please add X") does not make a request a question.
  */
 export function routeMessage(text: string, finished: boolean): CrewRoute {

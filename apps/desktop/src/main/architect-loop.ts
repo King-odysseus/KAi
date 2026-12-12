@@ -258,7 +258,7 @@ export function messageReadingProblem(output: string): string | null {
   return 'the reading could not be read';
 }
 
-const MESSAGE_SHAPE = `{"intent": "answer" | "question" | "correction" | "new-work" | "stop", "carryOn": true only for "answer" on a parked run (true to carry on, false to finish), "guidance": "the person's words worth keeping, for answer and correction", "reply": "your conversational answer to a question, or one line about a correction or new work"}`;
+const MESSAGE_SHAPE = `{"intent": "answer" | "question" | "correction" | "new-work" | "delivery" | "stop", "carryOn": true only for "answer" on a parked run (true to carry on, false to finish), "guidance": "the person's words worth keeping, for answer, correction, new-work and delivery", "reply": "your conversational answer to a question, or one line about a correction or new work"}`;
 
 /**
  * What the Architect is told to read one typed message against. The state is the loop's own view: the phase, the task,
@@ -279,8 +279,9 @@ export function leadMessagePrompt(state: string, message: string, label: string,
           'Read the message against the state above, then classify it:',
           '- "question": they are asking about the finished work — what it did, how it went, what changed, or an explanation. Answer it now, in "reply", from the state and the project. Never answer a question by starting or redoing work; the work is finished and must not be built again.',
           '- "new-work": they are asking for something new, or a change that needs working on. Put the ask in "guidance" and confirm in one line in "reply" that it is noted. KAI will start it as its own run.',
+          '- "delivery": they want an action done to the finished work itself — commit, push, rebuild, package, install, run the project — not a change to its code. Put the exact actions in "guidance" and confirm in one line in "reply". KAI will carry them out as their own run.',
           '- "correction": they are pointing out something wrong with the finished work that needs fixing. Put it in "guidance"; like new work, it is done as its own run, not here.',
-          '- "answer" and "stop" do not apply to a settled task; use "new-work" if they clearly want something done, otherwise "question".',
+          '- "answer" and "stop" do not apply to a settled task; use "new-work" or "delivery" if they clearly want something done, otherwise "question".',
           'When unsure whether they want an answer or work, choose "question": never start work on a guess.',
           `Finish your reply with its own line:\n${ARCHITECT_MESSAGE_SENTINEL} ${MESSAGE_SHAPE}`,
         ].join('\n'),
@@ -296,6 +297,7 @@ export function leadMessagePrompt(state: string, message: string, label: string,
           '- "correction": they are steering the work under way — changing what it should do. Put the correction in "guidance" and acknowledge it in one line in "reply". It reaches the builders at the next turn.',
           'In hands-on participation, a correction is not permission to build: set carryOn true only when the person also explicitly says to proceed.',
           '- "new-work": they are asking for something beyond this run. Confirm in one line in "reply" that it is noted; it starts only after this run settles. Never fold it into the current work.',
+          '- "delivery": a commit, push, build, package, install or run of the project. Confirm in one line in "reply"; it starts only after this run settles.',
           '- "stop": they want the run to stop. Nothing else to write.',
           'When unsure between two, choose the milder one: a question over an answer, an answer over a correction. An answer already given above is not asked again.',
           `Finish your reply with its own line:\n${ARCHITECT_MESSAGE_SENTINEL} ${MESSAGE_SHAPE}`,
@@ -1710,7 +1712,7 @@ export class ArchitectLoop {
       problem = messageReadingProblem(answer.output) ?? 'the reading could not be read';
     }
     // The words reach the transcript whichever way this goes.
-    const wantsWork = reading && (reading.intent === 'new-work' || reading.intent === 'correction') && (reading.guidance?.trim() || message.trim());
+    const wantsWork = reading && (reading.intent === 'new-work' || reading.intent === 'correction' || reading.intent === 'delivery') && (reading.guidance?.trim() || message.trim());
     if (!wantsWork) {
       const reply = reading?.reply?.trim() || (reading ? null : `Your message could not be read (${problem}), so I have kept it but not acted on it. Tell me what you would like about this finished task.`);
       if (reply) {
@@ -1915,6 +1917,7 @@ export class ArchitectLoop {
         this.acknowledge(conversationId, active, reading.reply);
         return;
       case 'new-work':
+      case 'delivery':
         { const request = `${message}${reading.guidance?.trim() ? `\n\nArchitect interpretation: ${reading.guidance.trim()}` : ''}`;
         active.followUp = active.followUp ? `${active.followUp}\n\n${request}` : request; }
         this.record(conversationId, owner, 'architect', reading.reply?.trim() || 'Noted as new work: it starts when this run settles, not beside it.');

@@ -601,6 +601,12 @@ export const studioPlanChatInputSchema = z
     projectId: z.string().min(1),
     message: z.string().trim().min(1).max(20_000),
     intent: studioPlanIntentSchema.default('feature'),
+    // The last few turns of the chat, oldest first, so a follow-up ("do that for the other page too") is read as
+    // continuing the conversation instead of a fresh request.
+    history: z.array(z.object({
+      role: z.enum(['user', 'assistant']),
+      text: z.string().trim().min(1).max(4_000),
+    }).strict()).max(12).default([]),
   })
   .strict();
 export type StudioPlanChatInput = z.infer<typeof studioPlanChatInputSchema>;

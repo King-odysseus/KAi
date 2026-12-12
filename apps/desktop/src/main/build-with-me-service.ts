@@ -25,6 +25,7 @@ import {
 } from '@kai/contracts';
 import { BRIEF_MARK } from './build-helper';
 import type { ModelChoice, ProjectFeaturesInput } from '@kai/contracts';
+import { deliveryPrompt, leadClosingText, readLeadIntent } from './lead-conversation';
 import { briefMarkdown, parsePlannerReply, plannerPrompt, reviseTasksPrompt, type PlannerReply, type PlannerStage } from './build-planner';
 import { checkTaskList } from './task-list-check';
 import { explainPrompt, featurePrompt, leadPrompt, leadReplyProblem, parseFeatureReply, parseLeadReply } from './feature-planner';
@@ -38,6 +39,11 @@ export interface BuildWithMePorts {
   createConversation(projectId: string, title: string): Promise<string>;
   /** Runs the Planner: read-only, and never waiting for an approval. */
   ask(request: AgentRunRequest, ownerWindowId: number): Promise<Pick<AgentRunResult, 'status' | 'output' | 'error'>>;
+  /**
+   * Runs a delivery action on the person's behalf, where a command may be put to them for approval and their answer
+   * comes back — unlike `ask`, which is a read-only call that refuses approvals. Falls back to `ask` when not given.
+   */
+  run?(request: AgentRunRequest, ownerWindowId: number): Promise<Pick<AgentRunResult, 'status' | 'output' | 'error'>>;
   probeToolCalling?(connection: NonNullable<RoleTarget['api']>): Promise<void>;
   cancel(conversationId: string): void;
   /** Gives or takes back full access for a task that is already running. */
@@ -57,7 +63,6 @@ const DEFAULT_HELP_USD = 1;
 const SECOND_OWN_MODEL = 'gateway/general';
 const CLOSED = 'KAI closed while the Planner was working. Send your message again.';
 const BUSY = 'The Planner is still working. Wait for it, or stop it.';
-const BUILDING = 'The build is running. Stop it before changing the plan.';
 
 /** How one role's choice is asked for in an agent run. */
 function runWith(target: RoleTarget): Pick<AgentRunRequest, 'agent' | 'apiConnection' | 'model'> & { execution: 'api' | 'cli'; route: 'direct' } {
@@ -74,6 +79,10 @@ function runWith(target: RoleTarget): Pick<AgentRunRequest, 'agent' | 'apiConnec
 export class DesktopBuildWithMe {
   /** The Planner call that may still change a project's session. Stopping or replacing it removes the entry. */
   private readonly planning = new Map<string, string>();
+  /** The window a project's last message came from, so a message kept while work ran can be handed off where it will be seen. */
+  private readonly owners = new Map<string, number>();
+  /** Set while a message kept during a build is being handed off, so a poll and a hand-off cannot both start runs. */
+  private readonly handingOff = new Set<string>();
   private writing: Promise<void> = Promise.resolve();
 
   constructor(private readonly directory: string, private readonly ports: BuildWithMePorts) {}
@@ -87,27 +96,267 @@ export class DesktopBuildWithMe {
       if (session.planning && this.planning.get(projectId) !== session.planning) session = await this.write({ ...session, planning: null, error: CLOSED });
     }
     const queue = session.queueId ? await this.ports.queue.read(projectId, session.id) : null;
+    // Every build ends with the person's own closing in the conversation, written once from the queue's own facts.
+    if (session.step === 'build' && queue?.state === 'finished') {
+      await this.closeBuildOnce(projectId, queue);
+      session = (await this.load(projectId)) ?? session;
+    }
+    // Words kept while the build ran are acted on once it has finished, through the same reading as a typed message:
+    // a question is answered, a delivery action is carried out, new work starts planning. A paused build keeps them:
+    // the person can still carry on with it. The hand-off runs beside this read, so a poll is never held open by it.
+    if (!session.planning && session.queuedMessages.length && queue?.state === 'finished') {
+      void this.handOffKept(projectId, session, queue).catch(() => undefined);
+    }
     // The step shown follows the build: it is a report as soon as nothing more will happen by itself.
     const step = session.step === 'build' && queue && (queue.state === 'finished' || queue.state === 'parked') ? 'report' : session.step;
     return { session: { ...session, step }, queue };
   }
 
+  /**
+   * Acts on the words kept while a build ran, one at a time, in the order they were typed. Each is read exactly as a
+   * typed message is read on a settled build, but its words are not written to the conversation again: they were kept
+   * there when it was said. A run that starts holds the rest until it settles; a question is answered and the next is
+   * taken. Nothing starts after a stop, and words whose hand-off fails go back to the queue rather than being lost.
+   */
+  private async handOffKept(projectId: string, session: BuildSession, queue: TaskQueue): Promise<void> {
+    if (this.handingOff.has(projectId) || this.planning.has(projectId)) return;
+    this.handingOff.add(projectId);
+    try {
+      for (const first of [...session.queuedMessages]) {
+        const latest = await this.load(projectId);
+        const kept = latest?.queuedMessages.find((item) => item.id === first.id);
+        if (!latest || !kept || this.planning.has(projectId) || latest.error === 'Stopped by you.') return;
+        await this.merge(projectId, (current) => ({ ...current, queuedMessages: current.queuedMessages.filter((item) => item.id !== kept.id) }));
+        try {
+          const result = await this.settledMessage(projectId, kept.text, { mode: latest.mode, cloud: latest.cloud }, this.owners.get(projectId) ?? 0, false);
+          if (result.session?.planning) return;
+        } catch {
+          // The words go back where they were: nothing is dropped because a hand-off could not start.
+          await this.merge(projectId, (current) => ({ ...current, queuedMessages: [kept, ...current.queuedMessages.filter((item) => item.id !== kept.id)].slice(-20) })).catch(() => undefined);
+          return;
+        }
+      }
+    } finally {
+      this.handingOff.delete(projectId);
+    }
+  }
+
+  /**
+   * The build's closing, said once: what was asked, how many tasks passed, and what is left for the person, from the
+   * queue's own task states. A passed task is only called passed because it passed; nothing is dressed up.
+   */
+  private async closeBuildOnce(projectId: string, queue: TaskQueue): Promise<void> {
+    const closingId = `build_closing_${queue.id}`;
+    const passed = queue.tasks.filter((task) => task.state === 'passed').length;
+    const left = queue.tasks.filter((task) => task.state !== 'passed');
+    try {
+      await this.merge(projectId, (latest) => {
+        if (latest.messages.some((message) => message.id === closingId)) return latest;
+        const text = leadClosingText(left.length === 0 ? 'completed' : 'partial', {
+          goal: latest.brief?.title,
+          detail: `${passed} of ${queue.tasks.length} tasks passed.${left.length ? ` Left for you: ${left.map((task) => `"${task.title}" (${task.state})`).join(', ')}.` : ''}`,
+        });
+        return { ...latest, messages: [...latest.messages, { id: closingId, role: 'kai' as const, text, createdAt: this.now() }].slice(-200) };
+      });
+    } catch {
+      // A closing that cannot be written never breaks the report the screen is already showing.
+    }
+  }
+
   /** A message from the person: a new request, an answer, or a correction to the brief or the tasks. */
   async send(input: BuildSendInput, ownerWindowId: number): Promise<BuildView> {
+    this.owners.set(input.projectId, ownerWindowId);
     const view = await this.read(input.projectId);
-    let session = view.session ?? this.fresh(input.projectId);
-    if (session.planning) throw new Error(BUSY);
-    if (view.queue?.state === 'running') throw new Error(BUILDING);
+    const session = view.session ?? this.fresh(input.projectId);
+    // Working: the message is read against the run instead of refused, the way the Architect reads a typed message.
+    // An answer is kept for the work, a question is answered, a correction steers, new work waits its turn, and a
+    // stop stops. Nothing restarts the run by accident, and nothing is dropped.
+    if (session.planning) return this.duringPlanner(session, input, ownerWindowId);
+    if (view.queue?.state === 'running') return this.duringBuild(session, view.queue, input, ownerWindowId);
+    // After a build has settled the message is read before anything starts: a question is answered, a delivery
+    // action is carried out as its own run, and only real new work or a correction goes back to the Planner.
+    if (session.step === 'build' || session.step === 'report') return this.settledMessage(input.projectId, input.text, { mode: input.mode, cloud: input.cloud }, ownerWindowId, true);
     const roles = await this.roles(input.mode, input.cloud);
-    // After a build, the next message starts the next piece of work. The brief stays: it is the project's memory.
-    if (session.step === 'build' || session.step === 'report') {
-      // The Planner is told which of the last build's checks could not show anything, so it does not write them again.
-      const weak = view.queue?.tasks.filter((task) => task.checkNote?.startsWith('This check already passed')).map((task) => `“${task.title}” (${task.checkCommand})`) ?? [];
-      const messages = weak.length ? said(session.messages, 'kai', `These checks passed before any work was done, so they showed nothing: ${weak.join(', ')}.`, this.now()) : session.messages;
-      session = { ...session, messages, step: 'describe', tasks: [], questions: [], queueId: null };
+    const next = { ...session, mode: input.mode, cloud: input.cloud, error: null, messages: said(session.messages, 'you', input.text, this.now()) };
+    return this.plan(next, next.step === 'tasks' ? 'tasks' : 'brief', roles, ownerWindowId);
+  }
+
+  /**
+   * One message read against a settled build, and acted on. A question is answered and starts nothing; a delivery
+   * action is carried out as its own run; new work or a correction gives the finished build back to the Planner.
+   * When the message was kept while work ran, `record` is false: its words are already in the conversation.
+   */
+  private async settledMessage(
+    projectId: string,
+    text: string,
+    models: Pick<BuildSendInput, 'mode' | 'cloud'>,
+    ownerWindowId: number,
+    record: boolean,
+  ): Promise<BuildView> {
+    const view = await this.read(projectId);
+    const session = view.session;
+    if (!session) return view;
+    const roles = await this.roles(models.mode, models.cloud);
+    const passed = view.queue?.tasks.filter((task) => task.state === 'passed').length ?? 0;
+    const state = [
+      'Build with me: the build has finished.',
+      session.brief ? `The brief was: ${session.brief.title}. ${session.brief.building}` : 'No brief was kept.',
+      view.queue ? `Tasks: ${view.queue.tasks.map((task) => `${task.title} (${task.state})`).join('; ') || '(none)'} ${passed} of ${view.queue.tasks.length} passed.` : 'No tasks were run.',
+      session.messages.slice(-8).map((message) => `${message.role}: ${message.text.slice(0, 400)}`).join('\n'),
+    ].join('\n');
+    const conversationId = await this.ports.createConversation(projectId, `Answer: ${text}`.slice(0, 64));
+    const { reading, problem } = await readLeadIntent({
+      state, message: text, label: 'the Planner', mode: 'settled',
+      ask: async (prompt) => {
+        const result = await this.ports.ask({ conversationId, prompt, ...runWith(roles.planner), autonomy: 'plan', freshSession: true, toolRoundLimit: 1, focusedContext: true }, ownerWindowId);
+        if (result.status !== 'completed') throw new Error(result.error || 'The Planner could not be reached.');
+        return result.output;
+      },
+    }).catch((error: unknown): { reading: null; problem: string } => ({ reading: null, problem: messageOf(error) }));
+    const intent = reading?.intent ?? '';
+    const heard = (messages: BuildSession['messages']): BuildSession['messages'] => record ? said(messages, 'you', text, this.now()) : messages;
+    if (intent === 'stop') {
+      // Nothing is running here, so a stop has nothing to stop: the words are kept and said to be kept.
+      await this.merge(projectId, (latest) => ({ ...latest, messages: said(heard(latest.messages), 'kai', 'Nothing is running, so there is nothing to stop. I have kept your words with the build.', this.now()) }));
+      return this.read(projectId);
     }
-    session = { ...session, mode: input.mode, cloud: input.cloud, error: null, messages: said(session.messages, 'you', input.text, this.now()) };
-    return this.plan(session, session.step === 'tasks' ? 'tasks' : 'brief', roles, ownerWindowId);
+    if (intent === 'question') {
+      await this.merge(projectId, (latest) => ({ ...latest, messages: said(heard(latest.messages), 'kai', reading?.reply?.trim() || `I could not work out what to do with "${text.slice(0, 200)}" (${problem}), so I have kept it. Tell me what you would like about the finished build.`, this.now()) }));
+      return this.read(projectId);
+    }
+    if (intent === 'delivery') {
+      // Claimed before anything is awaited, so a second message cannot start a delivery run beside this one.
+      if (this.planning.has(projectId)) throw new Error(BUSY);
+      this.planning.set(projectId, `claim_${randomUUID()}`);
+      let claimed: string;
+      try {
+        claimed = await this.ports.createConversation(projectId, `Delivery: ${text}`.slice(0, 64));
+        this.planning.set(projectId, claimed);
+        const started = await this.merge(projectId, (latest) => ({ ...latest, planning: claimed, error: null, messages: heard(latest.messages) }));
+        void this.runDelivery(started, text, roles, ownerWindowId).catch(() => undefined);
+      } catch (error) {
+        this.planning.delete(projectId);
+        throw error;
+      }
+      return this.read(projectId);
+    }
+    if (intent !== 'new-work' && intent !== 'correction') {
+      // Both readings failed or said nothing usable: the words are kept and said to be kept, and nothing starts.
+      await this.merge(projectId, (latest) => ({ ...latest, messages: said(heard(latest.messages), 'kai', `I could not work out what to do with "${text.slice(0, 200)}" (${problem}), so I have kept it. Nothing was started. Send it again or tell me what you would like.`, this.now()) }));
+      return this.read(projectId);
+    }
+    // New work or a correction: the settled build gives way to the next piece of work. The brief stays: it is the
+    // project's memory. The Planner is told which of the last build's checks could not show anything.
+    const weak = view.queue?.tasks.filter((task) => task.checkNote?.startsWith('This check already passed')).map((task) => `“${task.title}” (${task.checkCommand})`) ?? [];
+    const cleared = await this.merge(projectId, (latest) => {
+      const messages = weak.length ? said(latest.messages, 'kai', `These checks passed before any work was done, so they showed nothing: ${weak.join(', ')}.`, this.now()) : latest.messages;
+      return { ...latest, messages: heard(messages), step: 'describe' as const, tasks: [], questions: [], queueId: null, mode: models.mode, cloud: models.cloud, error: null };
+    });
+    return this.plan(cleared, 'brief', roles, ownerWindowId);
+  }
+
+  /**
+   * A message typed while the Planner is working. It is read by the Planner model beside the live call — its own
+   * read-only conversation, never the Planner's session — and acted on without restarting anything: a question is
+   * answered, an answer or correction is kept for the work, new work is queued for the next planning round, and a
+   * stop stops the Planner. A message that cannot be read is kept, and said to be kept, never dropped.
+   */
+  private async duringPlanner(session: BuildSession, input: BuildSendInput, ownerWindowId: number): Promise<BuildView> {
+    const roles = await this.roles(input.mode, input.cloud);
+    // While a delivery run carries out what the person asked for on the finished build, the run is KAI's, not the
+    // Planner's; the reading machinery beside it stays the same.
+    const delivering = session.step === 'build' || session.step === 'report';
+    const state = [
+      delivering
+        ? 'Build with me: KAI is carrying out the delivery action you asked for on the finished build.'
+        : `Build with me: the Planner is working, ${session.step === 'tasks' ? 'splitting the approved brief into tasks' : 'writing the brief from your description'}.`,
+      session.brief ? `The brief so far: ${session.brief.title}. ${session.brief.building}` : 'No brief has been written yet.',
+      session.questions.length ? `The Planner asked: ${session.questions.map((question) => question.text).join(' ')}` : null,
+      session.messages.slice(-6).map((message) => `${message.role}: ${message.text.slice(0, 400)}`).join('\n'),
+    ].filter((line): line is string => line !== null).join('\n');
+    const conversationId = await this.ports.createConversation(input.projectId, `Answer: ${input.text}`.slice(0, 64));
+    const { reading, problem } = await readLeadIntent({
+      state, message: input.text, label: 'the Planner',
+      ask: async (prompt) => {
+        const result = await this.ports.ask({ conversationId, prompt, ...runWith(roles.planner), autonomy: 'plan', freshSession: true, toolRoundLimit: 1, focusedContext: true }, ownerWindowId);
+        if (result.status !== 'completed') throw new Error(result.error || 'The Planner could not be reached.');
+        return result.output;
+      },
+    }).catch((error: unknown): { reading: null; problem: string } => ({ reading: null, problem: messageOf(error) }));
+    const intent = reading?.intent ?? 'answer';
+    if (intent === 'stop') {
+      this.planning.delete(input.projectId);
+      const stopped = await this.load(input.projectId);
+      this.ports.cancel(stopped?.planning ?? '');
+      await this.write({ ...(stopped ?? session), planning: null, error: 'Stopped by you.' });
+      return this.read(input.projectId);
+    }
+    const acknowledged = reading?.reply?.trim();
+    if (intent === 'question' || intent === 'answer' || intent === 'correction') {
+      // The words are kept with the work: the next planning round reads the session's messages, so an answer given
+      // here reaches the Planner without restarting the call that is already running.
+      const guidance = reading?.guidance?.trim() || (intent === 'answer' || intent === 'correction' ? input.text.trim() : '');
+      await this.merge(input.projectId, (latest) => {
+        let next = { ...latest, messages: said(latest.messages, 'you', input.text, this.now()) };
+        if (guidance) next = { ...next, messages: said(next.messages, 'kai', `Kept with the work: ${guidance.slice(0, 2_000)}`, this.now()) };
+        if (acknowledged) next = { ...next, messages: said(next.messages, 'kai', acknowledged, this.now()) };
+        else if (!reading) next = { ...next, messages: said(next.messages, 'kai', `I could not work out what to do with "${input.text.slice(0, 200)}" (${problem}), so I have kept it with the work. Tell me if you want me to stop, change course, or just keep going.`, this.now()) };
+        return next;
+      });
+      return this.read(input.projectId);
+    }
+    // New work: noted, and it starts as its own planning round once the Planner here settles.
+    await this.merge(input.projectId, (latest) => {
+      let next = { ...latest, messages: said(latest.messages, 'you', input.text, this.now()) };
+      next = { ...next, messages: said(next.messages, 'kai', acknowledged || 'Noted as new work: it starts when the Planner here settles.', this.now()) };
+      return { ...next, queuedMessages: [...next.queuedMessages, { id: `queued_${randomUUID()}`, text: input.text.trim().slice(0, 4_000), createdAt: this.now() }].slice(-20) };
+    });
+    return this.read(input.projectId);
+  }
+
+  /**
+   * A message typed while the build itself is running. The build is not restarted and its tasks are not changed
+   * mid-flight: a question is answered from the queue's own state, a correction is kept for the tasks that come
+   * after the one running now, new work is queued for after the build, and a stop stops the build.
+   */
+  private async duringBuild(session: BuildSession, queue: TaskQueue, input: BuildSendInput, ownerWindowId: number): Promise<BuildView> {
+    const roles = await this.roles(input.mode, input.cloud);
+    const running = queue.tasks.find((task) => task.state === 'running');
+    const state = [
+      'Build with me: the task queue is building the approved brief.',
+      `Brief: ${session.brief ? `${session.brief.title}. ${session.brief.building}` : '(none)'}`,
+      `Tasks: ${queue.tasks.map((task) => `${task.title} (${task.state})`).join('; ') || '(none)'}`,
+      running ? `Running now: ${running.title}. Check: ${running.checkCommand}` : 'No task is running this moment.',
+    ].join('\n');
+    const conversationId = await this.ports.createConversation(input.projectId, `Answer: ${input.text}`.slice(0, 64));
+    const { reading, problem } = await readLeadIntent({
+      state, message: input.text, label: 'the build',
+      ask: async (prompt) => {
+        const result = await this.ports.ask({ conversationId, prompt, ...runWith(roles.planner), autonomy: 'plan', freshSession: true, toolRoundLimit: 1, focusedContext: true }, ownerWindowId);
+        if (result.status !== 'completed') throw new Error(result.error || 'The Planner could not be reached.');
+        return result.output;
+      },
+    }).catch((error: unknown): { reading: null; problem: string } => ({ reading: null, problem: messageOf(error) }));
+    const intent = reading?.intent ?? 'answer';
+    if (intent === 'stop') {
+      await this.stop(input.projectId);
+      return this.read(input.projectId);
+    }
+    const acknowledged = reading?.reply?.trim();
+    await this.merge(input.projectId, (latest) => {
+      let next = { ...latest, messages: said(latest.messages, 'you', input.text, this.now()) };
+      if (acknowledged) next = { ...next, messages: said(next.messages, 'kai', acknowledged, this.now()) };
+      else if (!reading) next = { ...next, messages: said(next.messages, 'kai', `I could not work out what to do with "${input.text.slice(0, 200)}" (${problem}), so I have kept it. Tell me if you want me to stop, change course, or just keep going.`, this.now()) };
+      if (intent === 'correction') {
+        const guidance = reading?.guidance?.trim() || input.text.trim();
+        next = { ...next, messages: said(next.messages, 'kai', `Kept as a correction for the tasks after this one: ${guidance.slice(0, 2_000)}`, this.now()) };
+        next = { ...next, queuedMessages: [...next.queuedMessages, { id: `queued_${randomUUID()}`, text: `Correction for the next tasks: ${guidance.slice(0, 3_500)}`, createdAt: this.now() }].slice(-20) };
+      } else if (intent === 'new-work') {
+        next = { ...next, queuedMessages: [...next.queuedMessages, { id: `queued_${randomUUID()}`, text: input.text.trim().slice(0, 4_000), createdAt: this.now() }].slice(-20) };
+      }
+      return next;
+    });
+    return this.read(input.projectId);
   }
 
   async approveBrief(input: BuildApproveBriefInput, ownerWindowId: number): Promise<BuildView> {
@@ -127,6 +376,7 @@ export class DesktopBuildWithMe {
   }
 
   async approveTasks(input: BuildApproveTasksInput, ownerWindowId: number): Promise<BuildView> {
+    this.owners.set(input.projectId, ownerWindowId);
     const { session } = await this.read(input.projectId);
     if (!session || session.step !== 'tasks' || !session.brief) throw new Error('There is no task list waiting for approval.');
     if (session.planning) throw new Error(BUSY);
@@ -171,6 +421,7 @@ export class DesktopBuildWithMe {
 
   /** Goes on after a pause, or tries again from the first task that has not passed. */
   async continue(projectId: string, ownerWindowId: number, pace?: BuildPace, help?: BuildHelpChoice): Promise<BuildView> {
+    this.owners.set(projectId, ownerWindowId);
     const { session, queue } = await this.read(projectId);
     if (!session?.queueId || !queue) throw new Error('There is no build to continue.');
     if (pace) await this.ports.queue.setPace(session.queueId, paceSettings(pace, session.access, session.commit));
@@ -182,6 +433,7 @@ export class DesktopBuildWithMe {
 
   /** Tries a task again, leaves it out, takes it, puts its files back or brings them back. */
   async taskAction(projectId: string, taskId: string, action: BuildTaskAction, ownerWindowId: number, change?: BuildTaskChange, help?: BuildHelpChoice): Promise<BuildView> {
+    this.owners.set(projectId, ownerWindowId);
     let { session } = await this.read(projectId);
     if (!session?.queueId) throw new Error('There is no build here.');
     // Asked while the build runs, and changes nothing about the session.
@@ -241,7 +493,18 @@ export class DesktopBuildWithMe {
       this.ports.cancel(session.planning);
       await this.write({ ...session, planning: null, error: 'Stopped by you.' });
     } else if (session.queueId) {
-      await this.ports.queue.stop(session.queueId);
+      const stopped = await this.ports.queue.stop(session.queueId);
+      // A stopped build says so in the conversation, once, from what had actually passed by then.
+      const latest = await this.load(projectId);
+      const closingId = `build_closing_${session.queueId}`;
+      if (latest && !latest.messages.some((message) => message.id === closingId)) {
+        const passed = stopped?.tasks.filter((task) => task.state === 'passed').length ?? 0;
+        const text = leadClosingText('stopped', {
+          goal: latest.brief?.title,
+          detail: stopped ? `${passed} of ${stopped.tasks.length} tasks had passed.` : '',
+        });
+        await this.write({ ...latest, messages: [...latest.messages, { id: closingId, role: 'kai' as const, text, createdAt: this.now() }].slice(-200) });
+      }
     }
     return this.read(projectId);
   }
@@ -333,9 +596,75 @@ export class DesktopBuildWithMe {
       patch = { error: messageOf(error).slice(0, 2_000) };
     }
     if (!current()) return;
-    const latest = await this.load(session.projectId);
-    if (latest && current()) await this.write({ ...latest, ...patch, planning: null });
+    // The session is re-read inside the write queue, so words kept while this round ran (an answer, a correction,
+    // a question answered beside it) are never written over by the round's own patch.
+    await this.merge(session.projectId, (latest) => ({
+      ...latest,
+      ...patch,
+      ...(patch.messages
+        ? { messages: [...latest.messages, ...patch.messages.filter((message) => !latest.messages.some((kept) => kept.id === message.id))].slice(-200) }
+        : {}),
+      planning: null,
+    }));
     if (current()) this.planning.delete(session.projectId);
+    // New work typed while the Planner was working starts as its own planning round from here, on the same session.
+    const settled = await this.load(session.projectId);
+    const queued = settled?.queuedMessages ?? [];
+    if (settled && queued.length && this.planning.get(session.projectId) === undefined && !this.handingOff.has(session.projectId)) {
+      // A stop ends the queued hand-off too: nothing new starts after "Stopped by you." on its own.
+      const roles = settled.error === 'Stopped by you.' ? null : await this.roles(settled.mode, settled.cloud).catch(() => null);
+      if (roles && this.planning.get(session.projectId) === undefined) {
+        const request = queued.map((item) => item.text).join('\n\n').slice(0, 8_000);
+        const next = { ...settled, messages: said(settled.messages, 'you', request, this.now()), queuedMessages: [], step: 'describe' as const, tasks: [], questions: [], queueId: null };
+        try {
+          await this.plan(next, 'brief', roles, ownerWindowId);
+        } catch {
+          // The words are already kept in the session; a failed hand-off says so rather than failing silently.
+          await this.merge(session.projectId, (latest) => ({ ...latest, queuedMessages: queued, error: 'The new work you typed could not be started. Send it again.' })).catch(() => undefined);
+        }
+      }
+    }
+  }
+
+  /**
+   * Carries out a delivery action the person asked for on a settled build: the commit, push, rebuild, package,
+   * install or run they asked for, and nothing else. It closes once, from its own facts: the run's own words when it
+   * completed, and an honest failure line when it did not. A stop cancels it through `session.planning`, so no
+   * closing is written for a run that was stopped.
+   */
+  private async runDelivery(session: BuildSession, words: string, roles: BuildRoles, ownerWindowId: number): Promise<void> {
+    const conversationId = session.planning!;
+    const current = (): boolean => this.planning.get(session.projectId) === conversationId;
+    let failed = false;
+    let facts: { words?: string; detail?: string } = {};
+    try {
+      const project = path.basename(await this.ports.projectRoot(session.projectId));
+      // The delivery run is the one call that may ask the person to approve a command; `ask` is read-only.
+      const run = this.ports.run ?? this.ports.ask;
+      const result = await run({
+        conversationId,
+        prompt: deliveryPrompt(words, { goal: session.brief?.title, project, access: session.access }),
+        ...runWith(roles.worker),
+        autonomy: session.access === 'full' || session.runOnItsOwn ? 'full' : 'ask',
+        freshSession: true,
+        focusedContext: false,
+      }, ownerWindowId);
+      if (result.status === 'completed') facts = { words: result.output.trim().slice(0, 4_000) };
+      else { failed = true; facts = { detail: result.error || 'The delivery run did not finish.' }; }
+    } catch (error) {
+      failed = true;
+      facts = { detail: messageOf(error) };
+    } finally {
+      // Only while this claim still stands: a stop has already cleared it, and a stopped run gets no closing.
+      if (current()) {
+        await this.merge(session.projectId, (latest) => ({
+          ...latest,
+          planning: null,
+          messages: said(latest.messages, 'kai', leadClosingText(failed ? 'failed' : 'completed', facts), this.now()),
+        })).catch(() => undefined);
+        this.planning.delete(session.projectId);
+      }
+    }
   }
 
   /** What the Planner noted about the project, which outlives any one piece of work. */
@@ -439,7 +768,7 @@ export class DesktopBuildWithMe {
   }
 
   private fresh(projectId: string): BuildSession {
-    return { schemaVersion: 1, id: `buildsession_${randomUUID()}`, projectId, step: 'describe', mode: 'own', cloud: null, pace: 'between', access: 'ask', runOnItsOwn: false, commit: 'ask', messages: [], questions: [], brief: null, tasks: [], queueId: null, planning: null, error: null, updatedAt: this.now() };
+    return { schemaVersion: 1, id: `buildsession_${randomUUID()}`, projectId, step: 'describe', mode: 'own', cloud: null, pace: 'between', access: 'ask', runOnItsOwn: false, commit: 'ask', messages: [], questions: [], brief: null, tasks: [], queueId: null, planning: null, queuedMessages: [], error: null, updatedAt: this.now() };
   }
 
   private now(): string { return this.ports.now?.() ?? new Date().toISOString(); }
@@ -459,15 +788,41 @@ export class DesktopBuildWithMe {
 
   private async write(session: BuildSession): Promise<BuildSession> {
     const saved = buildSessionSchema.parse({ ...session, updatedAt: this.now() });
-    const next = this.writing.then(async () => {
-      await fs.mkdir(this.directory, { recursive: true });
-      const temporary = `${this.file(saved.projectId)}.${randomUUID()}.tmp`;
-      await fs.writeFile(temporary, JSON.stringify(saved, null, 2), 'utf8');
-      await replaceFile(temporary, this.file(saved.projectId));
-    });
+    const next = this.writing.then(async () => { await this.storeSession(saved); });
     this.writing = next.catch(() => undefined);
     await next;
     return saved;
+  }
+
+  private async storeSession(saved: BuildSession): Promise<void> {
+    await fs.mkdir(this.directory, { recursive: true });
+    const temporary = `${this.file(saved.projectId)}.${randomUUID()}.tmp`;
+    await fs.writeFile(temporary, JSON.stringify(saved, null, 2), 'utf8');
+    await replaceFile(temporary, this.file(saved.projectId));
+  }
+
+  private async readStored(projectId: string): Promise<BuildSession | null> {
+    try {
+      return buildSessionSchema.parse(JSON.parse(await fs.readFile(this.file(projectId), 'utf8')));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Applies a change to the session as it is on disk right now, inside the write queue: words kept while a round
+   * runs — an answer, a correction, a question answered beside it — are never written over by that round's patch.
+   */
+  private async merge(projectId: string, change: (latest: BuildSession) => BuildSession): Promise<BuildSession> {
+    const next = this.writing.then(async () => {
+      const latest = await this.readStored(projectId);
+      if (!latest) throw new Error('This build session no longer exists.');
+      const saved = buildSessionSchema.parse({ ...change(latest), updatedAt: this.now() });
+      await this.storeSession(saved);
+      return saved;
+    });
+    this.writing = next.then(() => undefined, () => undefined);
+    return next;
   }
 }
 

@@ -2492,7 +2492,16 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
     setPlanStage('reading-plan');
     setError(null);
     try {
-      const result = unwrap(await window.kaiDesktop.chatWithStudioPlan({ projectId, message, intent: planIntent }));
+      // State updates are asynchronous, so the message being sent is added here rather than read back from state.
+      // A stored reply can be longer than the history's 4,000-character turn limit, so each turn is clipped to it
+      // rather than let one long message fail validation for the whole call.
+      const history = [...planChatMessages.map(({ role, text }) => ({ role, text: text.slice(0, 4_000) })), { role: 'user' as const, text: message }].slice(-12);
+      const result = unwrap(await window.kaiDesktop.chatWithStudioPlan({
+        projectId,
+        message,
+        intent: planIntent,
+        history,
+      }));
       if (planRequestSeq.current !== requestId) return;
       const thought = planStream.latest().thinking;
       setPlanChatMessages((items) => [...items, { role: 'assistant', text: result.reply, ...(thought ? { thinking: thought } : {}) }]);

@@ -60,6 +60,7 @@ function fakeDesign(initialName: string): { ports: DesignPorts; renamed: string[
 
 function makeStudio(replies: Record<string, string> = {}, over: Partial<StudioPorts> = {}) {
   const calls: string[] = [];
+  const prompts: Array<{ system: string; user: string }> = [];
   const settings = createDefaultSettings();
   const artifacts = new StudioArtifacts({ spec: new SpecStore(), projectRoot: async () => root, now: () => NOW });
   const board = new StudioBoardStore({
@@ -74,8 +75,9 @@ function makeStudio(replies: Record<string, string> = {}, over: Partial<StudioPo
     settings: async () => ({ ...settings, promptGuide: { ...settings.promptGuide, enabled: true } }),
     projectRoot: async () => root,
     requester: {
-      structuredRequest: (_c, _n, _p, schemaName, _s, parse) => {
+      structuredRequest: (_c, _n, prompt, schemaName, _s, parse) => {
         calls.push(schemaName);
+        prompts.push(prompt);
         if (!(schemaName in replies)) return Promise.reject(new Error(`no canned reply for ${schemaName}`));
         return Promise.resolve(parse(replies[schemaName]!));
       },
@@ -89,7 +91,7 @@ function makeStudio(replies: Record<string, string> = {}, over: Partial<StudioPo
     now: () => NOW,
     ...over,
   };
-  return { studio: new DesktopStudio(ports), calls, artifacts, board, ports };
+  return { studio: new DesktopStudio(ports), calls, prompts, artifacts, board, ports };
 }
 
 const content = (markdown: string): string => JSON.stringify({ content: markdown });
@@ -295,6 +297,39 @@ describe('extracting actions', () => {
     const result = await studio.planChat('p1', 'What is missing?', 'ask');
 
     expect(result.reply).toContain('open-pencil could not be read just now');
+  });
+
+  it('carries the recent turns into the prompt so a follow-up continues the conversation', async () => {
+    const canned = { kai_studio_plan_chat: JSON.stringify({ reply: 'Continuing where we left off.', actions: [] }) };
+
+    const withHistory = makeStudio(canned);
+    await withHistory.studio.planChat('p1', 'Do that for the other page too.', 'feature', undefined, [
+      { role: 'user', text: 'Add a settings page' },
+      { role: 'assistant', text: 'I proposed a settings page.' },
+    ]);
+    const asked = withHistory.prompts[withHistory.calls.indexOf('kai_studio_plan_chat')];
+    expect(asked).toBeDefined();
+    const prompt = `${asked?.system}\n${asked?.user}`;
+    expect(prompt).toContain('RECENT CONVERSATION');
+    expect(prompt).toContain('Add a settings page');
+    expect(prompt).toContain('I proposed a settings page.');
+    // The rule that keeps the model from re-asking what the conversation already settled.
+    expect(prompt).toContain('do not re-ask');
+
+    const withoutHistory = makeStudio(canned);
+    await withoutHistory.studio.planChat('p1', 'Add a settings page.', 'feature');
+    const firstAsk = withoutHistory.prompts[withoutHistory.calls.indexOf('kai_studio_plan_chat')];
+    expect(firstAsk).toBeDefined();
+    expect(`${firstAsk?.system}\n${firstAsk?.user}`).not.toContain('RECENT CONVERSATION');
+  });
+
+  it('does not repeat the message being answered as its own history turn', async () => {
+    const { studio, prompts, calls } = makeStudio({ kai_studio_plan_chat: JSON.stringify({ reply: 'Noted.', actions: [] }) });
+    // The screen sends the new message as the last history turn; USER MESSAGE already carries it.
+    await studio.planChat('p1', 'Add a settings page', 'feature', undefined, [{ role: 'user', text: 'Add a settings page' }]);
+    const asked = prompts[calls.indexOf('kai_studio_plan_chat')];
+    expect(`${asked?.system}\n${asked?.user}`).not.toContain('RECENT CONVERSATION');
+    expect(asked?.user.split('Add a settings page')).toHaveLength(2);
   });
 });
 

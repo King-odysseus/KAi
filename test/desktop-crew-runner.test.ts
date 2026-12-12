@@ -865,7 +865,7 @@ describe('crew runner', () => {
     const steered = await f.runner.message(started.id, 'steer', 'Use middleware for the limit.', 1);
     expect(steered.guidanceNotes.join(' ')).toContain('Use middleware for the limit.');
     expect(steered.chat.map((entry) => entry.kind)).toEqual(['steer', 'note']);
-    await expect(f.runner.message(started.id, 'work', 'Build more.', 1)).rejects.toThrow(/finished or been stopped/);
+    await expect(f.runner.message(started.id, 'work', 'Build more.', 1)).rejects.toThrow(/still working/);
   });
 
   it('turns a steer on a finished crew into what it plans next', async () => {

@@ -125,6 +125,18 @@ describe('Architect conversational lifecycle through the controller', () => {
     await settled(h.loop);
   });
 
+  it('starts a settled delivery request as its own follow-up run, the way new work does', async () => {
+    const h = harness();
+    await h.loop.start(h.input, 1);
+    await settled(h.loop);
+    expect(h.loop.status('chat')?.phase).toBe('finished');
+    h.setReading({ intent: 'delivery', guidance: 'commit, push and rebuild', reply: 'On it.' });
+    await h.loop.respond('chat', 'commit, push and rebuild what you just did');
+    await vi.waitFor(() => expect(h.builds()).toBe(2));
+    await settled(h.loop);
+    expect(h.sideRequests.some((request) => request.prompt.includes('commit, push and rebuild what you just did'))).toBe(true);
+  });
+
   it('persists one closing without a separate summarisation call', async () => {
     const h = harness();
     await h.loop.start(h.input, 1);

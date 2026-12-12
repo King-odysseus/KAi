@@ -2013,8 +2013,8 @@ export interface KaiDesktopBridge {
   answerCrew(runId: string, answer: CrewAnswerInput['answer'], guidance?: string): Promise<IpcResponse<CrewRun>>;
   /** Gives a finished crew more work: the Lead plans it onto the same board with the same roles. */
   followUpCrew(runId: string, prompt: string): Promise<IpcResponse<CrewRun>>;
-  /** A message to the Lead: ask a question, steer the work, or add more to build. */
-  messageCrew(runId: string, kind: 'ask' | 'steer' | 'work', text: string): Promise<IpcResponse<CrewRun>>;
+  /** A message to the Lead: `auto` lets the Lead read it against the run and act on it; the other kinds force it. */
+  messageCrew(runId: string, kind: 'ask' | 'steer' | 'work' | 'auto', text: string): Promise<IpcResponse<CrewRun>>;
   /** Tells the crew to carry on through every phase of the plan, or to stop and wait after each. */
   setCrewKeepGoing(runId: string, keepGoing: boolean): Promise<IpcResponse<CrewRun>>;
   setCrewRunOnItsOwn(runId: string, enabled: boolean): Promise<IpcResponse<CrewRun>>;

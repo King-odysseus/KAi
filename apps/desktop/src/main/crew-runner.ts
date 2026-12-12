@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ARCHITECT_STUCK_SENTINEL, DEFAULT_AWAY_POLICY, classifyWork, crewConfigSchema, crewRunSchema, isOwnNetworkApi, modelHostOf, phaseReportMarkdown, taskScopeSchema } from '@kai/contracts';
-import type { AgentRunRequest, AgentRunResult, ApiConnection, AppSettings, ConversationOrigin, CrewAwayPolicy, CrewRevertPreview, CrewConfig, CrewDesign, CrewRole, CrewRun, CrewTask, CrewTaskDiff, TaskScope } from '@kai/contracts';
+import type { AgentRunRequest, AgentRunResult, ApiConnection, AppSettings, ArchitectMessageReading, ConversationOrigin, CrewAwayPolicy, CrewRevertPreview, CrewConfig, CrewDesign, CrewRole, CrewRun, CrewTask, CrewTaskDiff, TaskScope } from '@kai/contracts';
 import type { DirectApiApprovalRequest } from './direct-provider-runtime';
 import {
   acceptPhase, addNotes, clearNotes, phaseToPauseAfter, setPauseAfter, openTasks, reopenOpenTasks, addChat, addCheckFix, addSpend, addReplyCutoffs, addTasks, continueToNextPhase, decideApproval, isBareContinue, mergeChat, phaseFromFollowUp, requestApprovals, resetForRevert, ruleBlock, isUsageLimit, setTaskCheckpoint, tasksToRebuild, teachBlockers, answerAsk, enforceLimits, failBuild, failBuildSmart, helperChoiceFor, isFinished, parseReview, pickTasks, reviewTask,
@@ -9,7 +9,8 @@ import {
 import { askPrompt, awayPrompt, parseAwayChoice, coveragePrompt, parseCoverage, parsePlanFull, parseStuckDecision, planPrompt, repairLocalTaskSplitPrompt, retryPrompt, reviewPrompt, reviewRolePrompt, splitLocalTasksPrompt, stuckPrompt, type PlannedTask } from './crew-prompts';
 import { excerptSection, pathsMentioned, type Excerpt } from './crew-excerpts';
 import type { ParallelSession } from './parallel-session';
-import { implementerIsStuck, repeatsItself, stuckReason } from './architect-loop';
+import { implementerIsStuck, leadMessagePrompt, messageReadingProblem, parseMessageReading, repeatsItself, stuckReason } from './architect-loop';
+import { readLeadIntent } from './lead-conversation';
 import { readReplyObjects } from './reply-json';
 import { decideItsOwnApproval, decideRunHealthQuestion, parseApprovalArguments } from './run-on-its-own-policy';
 import { takeSupervisionStop } from './cloud-supervision';
@@ -220,6 +221,22 @@ interface ActiveRun {
 }
 
 /**
+ * What a Lead's reading of one typed crew message means for the run. A question is answered and changes nothing; a
+ * stop stops a crew that is working and has nothing to do to one that has finished; an answer, a correction, new work
+ * or a delivery moves the work: a steer while it is working, new work once it has settled. Null means the reading
+ * could not be made, and the caller answers safely without changing the run.
+ */
+export function crewKindFromReading(
+  reading: ArchitectMessageReading | null,
+  finished: boolean,
+): 'ask' | 'steer' | 'work' | 'stop' | 'none' {
+  if (!reading) return 'none';
+  if (reading.intent === 'question') return 'ask';
+  if (reading.intent === 'stop') return 'stop';
+  return finished ? 'work' : 'steer';
+}
+
+/**
  * Drives a Crew run: the Lead writes the tasks, workers build independent tasks in isolated copies, the security role and the Lead check
  * each result, and a send-back goes to the builder that wrote it. The rules live in `crew-engine.ts`; this class only
  * starts agents and records what they said. Projects without Git worktree support fall back to one task at a time.
@@ -359,15 +376,17 @@ export class DesktopCrewRunner {
    */
   async followUp(runId: string, prompt: string, ownerWindowId: number): Promise<CrewRun> {
     const run = await this.require(runId);
-    if (this.active.has(runId)) throw new Error('This crew is still working. Use Tell the Lead to steer it.');
+    if (this.active.has(runId)) throw new Error('This crew is still working, so it cannot take on new work yet. Tell the Lead what to change from the next task on, or stop the crew first.');
     return this.resumeWith(run, ownerWindowId, startFollowUp(run, prompt, this.now().toISOString()));
   }
 
   /**
    * A message to the Lead from the Chat tab. Ask is answered from the board and the project and changes nothing; steer
-   * changes what the crew does from the next task on; work plans more onto a finished board.
+   * changes what the crew does from the next task on; work plans more onto a finished board. Auto lets the Lead read
+   * the message against the run's own state and act on it the way the Architect and Build with me do: a question is
+   * answered, a steer and a request move the work, a stop stops, and a reading that cannot be made changes nothing.
    */
-  async message(runId: string, kind: 'ask' | 'steer' | 'work', text: string, ownerWindowId: number): Promise<CrewRun> {
+  async message(runId: string, kind: 'ask' | 'steer' | 'work' | 'auto', text: string, ownerWindowId: number): Promise<CrewRun> {
     const run = await this.require(runId);
     const body = text.trim();
     if (!body) throw new Error('Write a message first.');
@@ -375,13 +394,81 @@ export class DesktopCrewRunner {
     const finished = run.status === 'completed' || run.status === 'stopped';
     if (kind === 'ask') return this.askLead(run, body, ownerWindowId);
     if (kind === 'work') {
-      if (!finished) throw new Error('More work can be added once the crew has finished or been stopped. Use Steer to change what it is doing now.');
+      if (!finished) throw new Error('The crew is still working, so more work cannot be added yet. Steer it to change what it is doing from the next task on, or wait for it to finish.');
       return this.followUpFrom(run, 'work', body, ownerWindowId, at);
     }
+    if (kind === 'auto') return this.autoMessage(run, body, ownerWindowId, at);
+    return this.steer(run, body, ownerWindowId, at);
+  }
+
+  /**
+   * The Lead reads one auto message against the run's own state, the way the Architect and Build with me read a typed
+   * message, and acts on what it read. A reading that cannot be made changes nothing: the Lead is asked the message
+   * as a question, and its answer can clarify what the person meant.
+   */
+  private async autoMessage(run: CrewRun, body: string, ownerWindowId: number, at: string): Promise<CrewRun> {
+    const finished = run.status === 'completed' || run.status === 'stopped';
+    const lead = run.config.roles.find((role) => role.kind === 'lead');
+    // Without a Lead there is nothing to read the message with, so it is answered the way a forced question is.
+    if (!lead) return this.askLead(run, body, ownerWindowId);
+    const live = this.active.has(run.id);
+    const active = await this.localActive(run, ownerWindowId);
+    // A crew that is working keeps its agents in its own conversation, so the reading gets one of its own; an idle
+    // crew is read in the run's conversation. The same rule askLead follows.
+    const conversationId = live
+      ? (active.run.askConversationId ?? (await this.ports.createConversation(run.projectId, `Crew: ${run.goal.slice(0, 50)}`, { kind: 'crew', runId: run.id })).id)
+      : active.conversationId;
+    const state = [
+      `Crew run: ${run.goal}`,
+      `Status: ${run.status}`,
+      run.tasks.length > 0 ? `Tasks:\n${run.tasks.map((task) => `${task.title} (${task.status})`).join('\n')}` : 'Tasks: none yet.',
+      run.remaining.length > 0 ? `Still to do: ${run.remaining.join('; ')}` : 'Nothing is listed as still to do.',
+      run.chat.length > 0 ? `Recent conversation:\n${run.chat.slice(-6).map((entry) => `${entry.from}: ${entry.text.slice(0, 300)}`).join('\n')}` : 'Recent conversation: nothing yet.',
+    ].join('\n');
+    // Every attempt at the reading is paid for; the total goes on the run once, however the message is routed.
+    let readingCost = 0;
+    const { reading } = await readLeadIntent({
+      state, message: body, label: 'the Lead', mode: finished ? 'settled' : 'running',
+      ask: async (prompt) => {
+        const result = await this.call(active, lead, prompt, { fresh: true, conversationId, label: 'Reading your message' });
+        readingCost += result.costUsd ?? 0;
+        if (result.status !== 'completed') throw new Error(result.error || 'The Lead could not be reached.');
+        return result.output;
+      },
+    }).catch((): { reading: ArchitectMessageReading | null } => ({ reading: null }));
+    // The reading's cost is counted once, on whatever run is at hand, through the same save path as everywhere else.
+    const recordCost = async (target: CrewRun): Promise<CrewRun> => {
+      if (readingCost <= 0) return target;
+      const paid = { ...target, spentUsd: target.spentUsd + readingCost };
+      const running = this.active.get(run.id);
+      if (running) { await this.commit(running, paid); return running.run; }
+      await this.ports.save(paid);
+      return paid;
+    };
+    const route = crewKindFromReading(reading, finished);
+    if (route === 'ask' || route === 'none') return this.askLead(await recordCost(active.run), body, ownerWindowId);
+    if (route === 'stop') {
+      if (this.active.has(run.id)) {
+        await recordCost(active.run);
+        return this.pause(run.id);
+      }
+      // A crew that has already finished has nothing to stop. The person's words stay on the thread, and the Lead
+      // says in one line there is nothing to stop.
+      const noted = addChat(active.run, { from: 'you', kind: 'ask', text: body }, at);
+      const paid = await recordCost(noted);
+      return this.change(paid, addChat(paid, { from: 'lead', kind: 'note', text: 'This crew has already finished, so there is nothing to stop.' }, at));
+    }
+    if (finished) return this.followUpFrom(await recordCost(active.run), 'work', body, ownerWindowId, at);
+    return this.steer(await recordCost(active.run), body, ownerWindowId, at);
+  }
+
+  /** A steer on a working crew is kept as guidance for the next task; on a finished one it becomes what it plans next. */
+  private async steer(run: CrewRun, body: string, ownerWindowId: number, at: string): Promise<CrewRun> {
+    const finished = run.status === 'completed' || run.status === 'stopped';
     // A finished crew has no next task to steer, so the note becomes what it plans next.
     if (finished) return this.followUpFrom(run, 'steer', body, ownerWindowId, at);
     const steered = addChat(addChat(guideCrewRun(run, body, at), { from: 'you', kind: 'steer', text: body }, at), { from: 'lead', kind: 'note', text: 'Noted. The Lead will follow this from the next task on.' }, at);
-    const active = this.active.get(runId);
+    const active = this.active.get(run.id);
     if (active) { await this.commit(active, steered); return active.run; }
     await this.ports.save(steered);
     return steered;

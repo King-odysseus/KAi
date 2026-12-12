@@ -1981,6 +1981,8 @@ async function startApplication(): Promise<void> {
     projectRoot: projectFolder,
     createConversation: createHiddenConversation,
     ask: askReadOnly,
+    // A delivery action is not read-only: a command it runs may be put to the person for approval.
+    run: (request, ownerWindowId) => runConversationAgent(ipcContext!, request, ownerWindowId),
     cancel: (conversationId) => { cancelConversationRun(ipcContext!, conversationId, 'Build with me'); },
     setFullAccess: (conversationId, full) => fullAccessGrants.set(conversationId, full),
     queue: taskQueue,

@@ -82,6 +82,11 @@ export const buildSessionSchema = z.object({
   maxHelpUsd: z.number().min(0).nullable().optional(),
   /** The conversation the Planner is working in right now, while it is. */
   planning: z.string().min(1).nullable(),
+  /**
+   * What the person asked for while the build was running and KAI could not act on it yet: the words are kept and
+   * carried into the next task, never dropped and never used to restart the build.
+   */
+  queuedMessages: z.array(z.object({ id: z.string().min(1), text: z.string().max(4_000), createdAt: z.string().min(1) }).strict()).max(20).default([]),
   error: z.string().max(2_000).nullable(),
   updatedAt: z.string().min(1),
 }).strict();

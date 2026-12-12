@@ -36,7 +36,8 @@ const TAG: Record<CrewChatEntry['kind'], string> = { ask: 'Question', steer: 'St
 /**
  * The crew's own conversation: what the person said, what the Lead answered, and a running log of what the crew did.
  * Underneath is the same message box as the Workspace. The person never has to say whether a message is a question, a
- * change of direction or more work: the box works it out and says which it chose, and a small picker overrides it.
+ * change of direction or more work: by default it goes to the Lead, which reads it against the run and acts on it,
+ * and a small picker forces one kind instead. The status line predicts what the Lead will make of it.
  */
 export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoing, onAway, onRunOnItsOwn, onExplainSimply, onFindPhases, onDecide, onPause, onResume, onStop, onOpenConversation }: {
   run: CrewRun;
@@ -44,7 +45,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
   activity: ReactNode;
   /** Whether a run control is already being applied, so it is not pressed twice. */
   working: boolean;
-  onSend: (kind: CrewRoute, text: string) => Promise<void>;
+  onSend: (kind: CrewRoute | 'auto', text: string) => Promise<void>;
   /** Stops the Lead answering, without touching the crew's own agents. */
   onStopAsk: () => Promise<void>;
   onKeepGoing: (on: boolean) => Promise<void>;
@@ -86,8 +87,10 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
 
   // "Add work" only means something once the board has finished; a forced choice that does not fit falls back to Auto.
   const forced: CrewRoute | null = mode === 'auto' || (mode === 'work' && !finished) ? null : mode;
-  // While the Lead is answering, a message that is not forced to something else is the next thing for it to take up.
+  // The heuristic is a prediction only: it picks the status line, and the kind for a message queued behind the Lead.
   const route: CrewRoute = forced ?? (sending ? 'ask' : routeMessage(text, finished));
+  // What actually goes out: a forced kind, or auto, which lets the Lead read the message against the run itself.
+  const sentKind: CrewRoute | 'auto' = forced ?? (sending ? 'ask' : 'auto');
 
   function setQueued(next: QueuedMessage[]): void {
     queueRef.current = next;
@@ -121,17 +124,21 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
   }
   const policy = run.away.policy ?? DEFAULT_AWAY_POLICY;
 
-  async function send(kind: CrewRoute, body: string): Promise<void> {
+  /**
+   * Sends one message. `kind` is what goes out: the forced or auto kind from the composer, or the explicit kind a
+   * button calls with. `predicted` is the heuristic route, kept for the queue: a message typed while the Lead is
+   * still answering one waits its turn, the way a question typed during a run in the Workspace does.
+   */
+  async function send(kind: CrewRoute | 'auto', body: string, predicted: CrewRoute = kind === 'auto' ? 'ask' : kind): Promise<void> {
     const value = body.trim();
     if (!value) return;
     setText('');
-    // A question asked while the Lead is still answering waits its turn and goes when that answer lands, the way a
-    // message typed during a run in the Workspace does. Steers and added work do not need the Lead, so they go at once.
-    if (kind === 'ask' && askBusy.current) {
+    // Steers and added work do not need the Lead, so they go at once; a question asked mid-answer waits its turn.
+    if (predicted === 'ask' && askBusy.current) {
       setQueued([...queueRef.current, { id: `queued-${Date.now()}-${queueRef.current.length}`, text: value }]);
       return;
     }
-    if (kind === 'ask') {
+    if (predicted === 'ask') {
       askBusy.current = true;
       setSending(true);
     }
@@ -146,9 +153,10 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
     });
     // A message that did not go is put back in the box, not lost.
     if (failed) setText((current) => current || value);
-    if (kind === 'ask') {
+    if (predicted === 'ask') {
       askBusy.current = false;
       setSending(false);
+      // The queued message waited as a question, so it goes as the question it was.
       const [next, ...rest] = queueRef.current;
       setQueued(rest);
       if (next) void send('ask', next.text);
@@ -294,7 +302,11 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
 
       <Composer
         onItsOwn={run.away.enabled && run.keepGoing && run.away.minutes === 0}
-        status={text.trim() ? <span>{sending && route === 'ask' ? 'Queued: the Lead takes this up after its current answer.' : `Sent as ${ROUTE_LABEL[route]}${forced ? '' : '. Change it with the picker if that is not what you meant.'}`}</span> : undefined}
+        status={text.trim() ? <span>{sending && route === 'ask'
+          ? 'Queued: the Lead takes this up after its current answer.'
+          : forced
+            ? `Sent as ${ROUTE_LABEL[route]}`
+            : 'Sent. The Lead works it out from what you said.'}</span> : undefined}
       >
         <ComposerInput
           value={text}
@@ -307,7 +319,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
             // Enter sends and Shift+Enter adds a line, as in the Workspace; a key that confirms an input method does neither.
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
-              void send(route, text);
+              void send(sentKind, text, route);
             }
           }}
         />
@@ -328,7 +340,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
               {/* While the Lead is answering, the one control that matters is the one that stops it. */}
               {sending && <ComposerStop onClick={() => { setQueued([]); void guarded(onStopAsk); }} label="Stop answering" />}
               {!finished && <ComposerStop onClick={onStop} label="Stop the crew" />}
-              <ComposerSend label="Send to the Lead" onClick={() => void send(route, text)} disabled={working || !text.trim()} sending={false} />
+              <ComposerSend label="Send to the Lead" onClick={() => void send(sentKind, text, route)} disabled={working || !text.trim()} sending={false} />
             </>
           )}
         />

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { ArchitectMessageReading } from '@kai/contracts';
+import { crewKindFromReading } from '../apps/desktop/src/main/crew-runner';
 import { routeMessage } from '../apps/desktop/src/renderer/src/crew-routing';
 
 describe('working out what a message to the Lead means', () => {
@@ -37,5 +39,32 @@ describe('working out what a message to the Lead means', () => {
   it('treats a statement as a request, and an empty box as a question', () => {
     expect(routeMessage('The login must use the existing session', false)).toBe('steer');
     expect(routeMessage('   ', true)).toBe('ask');
+  });
+});
+
+describe('what a Lead reading means', () => {
+  const reading = (intent: ArchitectMessageReading['intent']): ArchitectMessageReading =>
+    intent === 'question' ? { intent, reply: 'Two tasks are left.' } : intent === 'answer' ? { intent, carryOn: true } : { intent };
+
+  it('answers a question and changes nothing, working or finished', () => {
+    expect(crewKindFromReading(reading('question'), false)).toBe('ask');
+    expect(crewKindFromReading(reading('question'), true)).toBe('ask');
+  });
+
+  it('stops the run, whether it is working or has already finished', () => {
+    expect(crewKindFromReading(reading('stop'), false)).toBe('stop');
+    expect(crewKindFromReading(reading('stop'), true)).toBe('stop');
+  });
+
+  it('steers an answer, a correction, new work or a delivery while it is working, and takes them as work once it has settled', () => {
+    for (const intent of ['answer', 'correction', 'new-work', 'delivery'] as const) {
+      expect(crewKindFromReading(reading(intent), false), intent).toBe('steer');
+      expect(crewKindFromReading(reading(intent), true), intent).toBe('work');
+    }
+  });
+
+  it('says none for a reading that could not be made, so the caller changes nothing', () => {
+    expect(crewKindFromReading(null, false)).toBe('none');
+    expect(crewKindFromReading(null, true)).toBe('none');
   });
 });

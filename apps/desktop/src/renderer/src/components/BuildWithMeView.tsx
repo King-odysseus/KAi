@@ -180,7 +180,9 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
     PACE_NAMES[pace].name,
   ].filter(Boolean).join(' · ');
   const send = async (text: string): Promise<void> => {
-    if (!text.trim() || busy || planning || building || blocked || wand.enhancing) return;
+    // Sent while the Planner or the build is running too: KAI reads the message against the run, answers questions
+    // and keeps answers, corrections and new work, instead of refusing it.
+    if (!text.trim() || busy || blocked || wand.enhancing) return;
     setMessage('');
     if (!await act(() => window.kaiDesktop.sendBuild({ projectId: project.id, text, mode: chosenMode, cloud: chosenCloud }))) setMessage(text);
   };
@@ -280,7 +282,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
 
     <form className="bwm-compose" onSubmit={(event) => { event.preventDefault(); void send(message); }}>
       <Composer onItsOwn={runOnItsOwn} tone={paused ? 'waiting' : 'idle'} status={doing ? <>{!paused && <LoaderCircle size={13} className="spin" />}<span className="bwm-doing">{doing}</span><span className="bwm-time">{activity.steps ? `${activity.steps} ${activity.steps === 1 ? 'step' : 'steps'} · ` : ''}{activity.time}</span></> : undefined}>
-        <ComposerInput rows={1} aria-label="Message the Planner" placeholder={building ? 'Stop the build to change the plan' : planning ? 'The Planner is working…' : step === 'report' ? 'Ask for the next change…' : step === 'describe' && !session ? 'What do you want to build?' : 'Answer, or say what to change…'} value={message} disabled={planning || building || wand.enhancing} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(message); } }} />
+        <ComposerInput rows={1} aria-label="Message the Planner" placeholder={building ? 'Ask about the build, or say what to change for the next tasks…' : planning ? 'The Planner is working — ask, answer, or steer…' : step === 'report' ? 'Ask for the next change…' : step === 'describe' && !session ? 'What do you want to build?' : 'Answer, or say what to change…'} value={message} disabled={wand.enhancing} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(message); } }} />
         <ComposerToolbar
           leading={<>
             <OptionMenu ariaLabel="Who does the work" icon={<Cloud size={14} />} disabled={planning || building} value={chosenMode} onChange={setMode} options={(Object.keys(MODE_NAMES) as BuildMode[]).map((value) => ({ value, label: MODE_NAMES[value].name, description: MODE_NAMES[value].note }))} />

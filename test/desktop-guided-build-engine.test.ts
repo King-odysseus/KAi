@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   defaultLocalBuilder,
   leadCoachPrompt,
+  coachPrompt,
   briefFromLaunchPrompt,
   builderStuckReason,
   planFromBriefPrompt,
@@ -61,6 +62,28 @@ describe('leadCoachPrompt', () => {
     expect(prompt).toContain('without asking them to choose again');
     expect(prompt).toContain('never mark a failed verification as accepted');
     expect(prompt).toContain('do not retry');
+  });
+
+  it('takes a direct instruction as agreement and writes the task instead of asking again', () => {
+    const prompt = leadCoachPrompt('Commit and push the changes.', 'tutor', 'step-by-step', 'blocked');
+    expect(prompt).toContain('A direct instruction from the person is agreement');
+    expect(prompt).toContain('agreement you already have');
+    expect(prompt).toContain('missing decision would change the task');
+    expect(prompt).toContain('BUILDER TASK: None');
+    expect(prompt).toContain('never answer a clear task request with only a request to confirm');
+    expect(prompt).not.toContain('Questions come before tasks');
+    expect(prompt).not.toContain('wait for their agreement');
+  });
+});
+
+describe('coachPrompt', () => {
+  it('names the Builder action for a clear request instead of waiting for input', () => {
+    const prompt = coachPrompt('Add a dark mode toggle', 'tutor', 'step-by-step', 'blocked', { title: 'Save a theme' });
+    expect(prompt).toContain('the Builder action will do it');
+    expect(prompt).toContain('Save a theme');
+    expect(prompt).toContain('Never reply with only a request to press a button');
+    expect(prompt).toContain('waiting for input the person already gave');
+    expect(prompt).toContain('Do not run Builder or edit files');
   });
 });
 

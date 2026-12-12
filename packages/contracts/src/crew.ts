@@ -476,9 +476,12 @@ export const crewControlInputSchema = z.object({ runId: z.string().min(1) }).str
 export const crewRemoveTaskInputSchema = z.object({ runId: z.string().min(1), taskId: z.string().min(1).max(60) }).strict();
 export type CrewRemoveTaskInput = z.infer<typeof crewRemoveTaskInputSchema>;
 
-/** A message to the Lead from the Chat tab. */
+/**
+ * A message to the Lead from the Chat tab. `auto` means the person let the Lead work out what the message means from
+ * the run's own state; `ask`, `steer` and `work` force that kind of message.
+ */
 export const crewMessageInputSchema = z
-  .object({ runId: z.string().min(1), kind: z.enum(['ask', 'steer', 'work']), text: z.string().trim().min(1).max(2_000) })
+  .object({ runId: z.string().min(1), kind: z.enum(['ask', 'steer', 'work', 'auto']), text: z.string().trim().min(1).max(2_000) })
   .strict();
 export type CrewMessageInput = z.infer<typeof crewMessageInputSchema>;
 

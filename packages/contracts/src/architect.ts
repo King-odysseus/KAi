@@ -311,9 +311,12 @@ export type ArchitectAnswerInput = z.infer<typeof architectAnswerInputSchema>;
 /**
  * What the Architect read the person's typed message as. A parked run takes an `answer` (carry on or finish, with the
  * words kept); an active run takes a `correction` at the next boundary; a `question` is answered conversationally and
- * never builds anything; `new-work` starts a run only once the current one has settled; `stop` ends the run.
+ * never builds anything; `new-work` starts a run only once the current one has settled; `delivery` means the person
+ * wants something done to the finished work itself — commit, push, rebuild, package, install, run the project —
+ * rather than a change to its code, so in a settled conversation it starts a run that carries the action out and
+ * mid-run it waits like new work; `stop` ends the run.
  */
-export const ARCHITECT_MESSAGE_INTENTS = ['answer', 'question', 'correction', 'new-work', 'stop'] as const;
+export const ARCHITECT_MESSAGE_INTENTS = ['answer', 'question', 'correction', 'new-work', 'delivery', 'stop'] as const;
 export type ArchitectMessageIntent = (typeof ARCHITECT_MESSAGE_INTENTS)[number];
 
 /** The marker the Architect's classification of one typed message ends with, on its own line followed by JSON. */

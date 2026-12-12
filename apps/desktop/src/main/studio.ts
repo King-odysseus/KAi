@@ -898,6 +898,7 @@ export class DesktopStudio {
     message: string,
     intent: StudioPlanIntent = 'feature',
     onStage?: (stage: StudioPlanStage) => void,
+    history: Array<{ role: 'user' | 'assistant'; text: string }> = [],
   ): Promise<StudioPlanChatResult> {
     onStage?.('reading-plan');
     try {
@@ -934,7 +935,7 @@ export class DesktopStudio {
       const first = await this.ports.requester.structuredRequest(
         settings.promptGuide,
         NAMES,
-        planChatPrompt(message, pages ?? '', board, design, context, intent, documents),
+        planChatPrompt(message, pages ?? '', board, design, context, intent, documents, history),
         'kai_studio_plan_chat',
         PLAN_CHAT_SCHEMA,
         parsePlanChatReply,
@@ -1574,12 +1575,20 @@ export function planChatPrompt(
   context: string | null,
   intent: StudioPlanIntent = 'feature',
   documents = '',
+  history: Array<{ role: 'user' | 'assistant'; text: string }> = [],
 ): { system: string; user: string } {
   const intentRules: Record<StudioPlanIntent, string> = {
     ask: 'The person chose Ask. A conversational answer is allowed; return actions only when they clearly asked for a change.',
     screen: 'The person chose Change a screen. Return the smallest set that corrects that screen, and an empty list with a reason when nothing needs changing.',
     feature: 'The person chose Add a feature. You must return at least one action. Build the complete feature set described below.',
   };
+  // The screen sends the message being answered as the last history turn; it is not repeated in the section, because
+  // USER MESSAGE already carries it.
+  const recent = history.slice(-10);
+  const earlier = recent.at(-1)?.role === 'user' && recent.at(-1)!.text.trim() === message.trim() ? recent.slice(0, -1) : recent;
+  // The recent turns keep a follow-up in context, so "do that for the other page too" is answered, not re-asked.
+  // Truncated and capped so a long chat cannot swell the prompt.
+  const turns = earlier.map((turn) => `${turn.role === 'user' ? 'You' : 'Studio'}: ${turn.text.slice(0, 1_500)}`);
   const system = [
     'You are the Studio assistant inside KAI. The person is telling you what a page drawn in open-pencil is, what is missing from the plan, or what new feature the project needs. You answer with a complete change set for them to approve. You have written nothing yet.',
     intentRules[intent],
@@ -1611,10 +1620,15 @@ export function planChatPrompt(
     '- "reply" is two to four plain sentences: what you understood, what the set changes, and the next step. Do not use em dashes or en dashes.',
     '- Match names the way a person would: case, punctuation and a leading route do not matter.',
     '- Respect the brief and the technical documents supplied. If the feature changes a documented decision, say so in the reply.',
+    // Only when there is a conversation to continue, so a first message is prompted exactly as before.
+    ...(turns.length > 0
+      ? ['- The RECENT CONVERSATION section is one continuing conversation: do not re-ask a question that was already answered there, keep the decisions made there, and do not re-propose a change that was already applied or rejected there.']
+      : []),
   ].join('\n');
   const drawn = design.components.filter((component) => component.screen);
   const user = [
     `INTENT: ${intent}`,
+    turns.length > 0 ? `RECENT CONVERSATION (oldest first):\n${turns.join('\n')}` : '',
     `USER MESSAGE:\n${message}`,
     `PAGES INVENTORY:\n${pages.trim() || '(none written)'}`,
     `BOARD CARDS:\n${board.cards.map((card) => `${card.id} | ${card.kind} | ${card.title} | status=${card.status} | route=${card.route || '(missing)'} | dependsOn=${card.dependsOn.length > 0 ? card.dependsOn.join(', ') : '(none)'}`).join('\n') || '(none)'}`,

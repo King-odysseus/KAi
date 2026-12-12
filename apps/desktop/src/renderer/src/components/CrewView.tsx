@@ -170,8 +170,8 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
     setRuns((current) => [run, ...current.filter((item) => item.id !== run.id)].sort((a, b) => b.startedAt.localeCompare(a.startedAt)));
   }
 
-  /** A message to the Lead from the Chat tab: a question, a change of direction, or more to build. */
-  async function sendMessage(kind: 'ask' | 'steer' | 'work', text: string): Promise<void> {
+  /** A message to the Lead from the Chat tab: `auto` lets the Lead read it against the run; the other kinds force it. */
+  async function sendMessage(kind: 'ask' | 'steer' | 'work' | 'auto', text: string): Promise<void> {
     if (!activeRun) return;
     reconcile(unwrap(await window.kaiDesktop.messageCrew(activeRun.id, kind, text)));
   }
