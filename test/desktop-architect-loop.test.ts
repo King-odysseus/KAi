@@ -52,6 +52,7 @@ import {
   isSmallBuilder,
   planPrompt,
   stepPrompt,
+  stepReviewNote,
   stripSelfVerdict,
   askSuggestion,
   SelfVerdictLog,
@@ -1214,6 +1215,14 @@ ${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ ...BRIEF, steps: STEPS })}`;
     expect(prompt).toContain('[NOW] 2.');
     expect(prompt).toContain('[later] 3.');
     expect(prompt).toContain('Do step 2 now: In src/parser.ts, make parse() split lines on "=".');
+  });
+
+  it('judges a step turn as that step, not as the whole brief', () => {
+    const note = stepReviewNote({ ...BRIEF, steps: STEPS }, { index: 1, of: 3 });
+    expect(note).toContain('step 2 of 3');
+    expect(note).toContain('Later steps have not run yet');
+    expect(note).toContain('do not send the work back for one');
+    expect(stepReviewNote({ ...BRIEF, steps: STEPS }, undefined)).toBe('');
   });
 
   it('plans a delivery without closing a program, and the builder is told the same', async () => {

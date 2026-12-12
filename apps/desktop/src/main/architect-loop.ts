@@ -587,6 +587,16 @@ export function testCommandLines(brief: ArchitectBrief): string[] {
   ];
 }
 
+/**
+ * A step-plan turn is one step, not the whole brief. Without this the Architect reads the full "Done when" list after
+ * step 1 and sends the work back for the install that has not run yet, which turns a clean plan into a revise loop.
+ */
+export function stepReviewNote(brief: ArchitectBrief, step: { index: number; of: number } | undefined): string {
+  if (!step) return '';
+  const text = brief.steps?.[step.index]?.trim().replace(/\s+/g, ' ').slice(0, 200);
+  return `KAI's own check: this turn was step ${step.index + 1} of ${step.of} only${text ? ` ("${text}")` : ''}. Judge whether that step is done. Later steps have not run yet, so their absence is not a fault; do not send the work back for one.`;
+}
+
 export function briefText(brief: ArchitectBrief): string {
   const lines = [`Goal: ${brief.goal}`];
   if (brief.files.length) lines.push(`Files to touch:\n${brief.files.map((file) => `- ${file}`).join('\n')}`);
@@ -2598,6 +2608,8 @@ export class ArchitectLoop {
         } else {
           this.phase(conversationId, owner, 'reviewing', 'architect', 'The Architect is reviewing the work.');
           const stepNotes = context.smallBuilder ? scopedServerRule(await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '') : '';
+          // A step turn is judged as that step, not as the whole brief: the later steps have not run yet.
+          const stepNote = context.smallBuilder ? stepReviewNote(brief, turns.find((turn) => turn.step)?.step) : '';
           // The person's kept words travel with the work into the review too, so a correction is judged against.
           // A turn that changed nothing is reviewed like any other, with the fact stated so the approval needs a reason.
           let reviewedMaterial = kept ? `${builtOutput}\n\nThe person said during this round, and it holds: ${kept}` : builtOutput;
@@ -2609,7 +2621,8 @@ export class ArchitectLoop {
               ? `\n\nKAI's own check: the builder's report carries its ${seen.seen ? '"SEEN:"' : '"NOT SEEN:"'} line: ${seen.text.slice(0, 300) || '(nothing after the marker)'}.`
               : '\n\nKAI\'s own check: the builder\'s report has no "SEEN:" line and no "NOT SEEN:" line.';
           }
-          reviewed = await this.coach.review(context, brief, input.prompt, stepNotes ? `${reviewedMaterial}\n\nThe builder's notes from its steps:\n${stepNotes}` : reviewedMaterial, active.controller.signal, precheck);
+          const reviewWords = [reviewedMaterial, stepNote, stepNotes ? `The builder's notes from its steps:\n${stepNotes}` : ''].filter(Boolean).join('\n\n');
+          reviewed = await this.coach.review(context, brief, input.prompt, reviewWords, active.controller.signal, precheck);
         }
         this.addCost(conversationId, 'architect', reviewed.costUsd);
         if (reviewed.check) {
