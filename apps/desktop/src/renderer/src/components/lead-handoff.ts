@@ -1,13 +1,15 @@
-import type { ConversationRecord, LeadCycle, RoleTarget } from '@kai/contracts';
+import { DELIVERY_ACTION, deliveryOnlyTask, type ConversationRecord, type LeadCycle, type RoleTarget } from '@kai/contracts';
 import { leadOpenQuestion, leadTaskFromReply } from './lead-model-selection';
 import { parseLeadIdeaProposal } from './lead-idea-proposal';
 import { taskGoal } from './lead-completion';
 import { taskWithSeeItRule } from './see-it-rule';
 
+/** Kept here for the renderer's own callers; the rule itself lives in the shared contracts. */
+export { deliveryOnlyTask };
+
 export type LeadHandoffMode = 'discuss' | 'ask' | 'auto';
 export const leadHandoffMode = (record: ConversationRecord | null): LeadHandoffMode => record?.leadHandoffMode ?? 'ask';
 
-const DELIVERY_ACTION = /\b(?:commit|push|build|rebuild|package|install|reinstall|run|launch|start|deploy)\b/;
 const DELIVERY_DISCUSSION = /\b(?:explain|how\s+to|how\s+do|how\s+can|what\s+is|what\s+does|why|tutorial|guide|meaning|difference|tell\s+me|show\s+me)\b/;
 const DELIVERY_CHANGE = /\b(?:fix|edit|change|add|implement|refactor|create|write|update|modify|remove|delete|rename|rewrite|replace|move|insert|wire|hook|scaffold|configure|patch|integrate|migrate|enable|disable|adjust|tweak|make)\b/;
 const DELIVERY_SOURCE = /\b(?:page|pages|screen|screens|component|components|feature|features|form|forms|button|buttons|view|views|module|modules|endpoint|endpoints|api|apis|function|functions|class|classes|style|styles|layout|layouts|route|routes|database|schema|migration|migrations|validation|tests?)\b/;
@@ -21,25 +23,6 @@ export function directDeliveryInstruction(userText: string): boolean {
   if (!text || text.includes('?')) return false;
   if (DELIVERY_DISCUSSION.test(text) || DELIVERY_CHANGE.test(text) || DELIVERY_SOURCE.test(text)) return false;
   return DELIVERY_ACTION.test(text);
-}
-
-const TASK_CHANGE = /\b(?:add|edit|change|modify|alter|update|create|write|remove|delete|rename|refactor|implement|fix|rewrite|replace|move|insert|wire|hook|scaffold|configure|patch|integrate|migrate|enable|disable|adjust|tweak|make|rework|tighten|increase|decrease|reduce)\b/;
-const TASK_PATH = /\b[\w.-]+(?:\/[\w.-]+)*\.(?:tsx?|jsx?|mjs|cjs|css|scss|sass|less|html|json|md|mdx|ya?ml|toml|py|rb|go|rs|java|kt|swift|php|sql|sh|ps1|vue|svelte)\b/i;
-// "Build the app" delivers; "build the login page" is source work.
-const TASK_BUILD_SOURCE = /\b(?:build|rebuild|design|scaffold|generate|style|render)\b[^.\n]*\b(?:page|pages|screen|screens|component|components|feature|features|form|forms|button|buttons|view|views|module|modules|endpoint|endpoints|api|apis|route|routes|layout|layouts|style|styles|test|tests)\b/;
-const TASK_NO_CHANGE = [
-  /\b(?:do\s+not|don't|never)\s+(?:edit|change|modify|touch|alter|write|create|add|remove|delete|rename|refactor|update|implement|fix|replace|move)[^.\n]*/gi,
-  /\bwithout\s+(?:editing|changing|modifying|touching|altering|writing|creating|adding|removing|deleting|renaming|refactoring|updating|implementing|fixing|replacing|moving)[^.\n]*/gi,
-  /\bno\s+(?:source\s+|code\s+)?changes?\b[^.\n]*/gi,
-];
-
-/** True when the task only delivers: it runs a delivery action and changes no source. */
-export function deliveryOnlyTask(taskText: string): boolean {
-  let text = taskText.toLowerCase();
-  if (!text.trim()) return false;
-  for (const clause of TASK_NO_CHANGE) text = text.replace(clause, ' ');
-  if (!DELIVERY_ACTION.test(text)) return false;
-  return !TASK_PATH.test(text) && !TASK_CHANGE.test(text) && !TASK_BUILD_SOURCE.test(text);
 }
 
 /** The task KAI may start without a second approval: a direct delivery instruction whose only task delivers. */

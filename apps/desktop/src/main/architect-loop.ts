@@ -18,6 +18,7 @@ import {
   roleTargetKey,
   splitWorker,
   directProviderPreset,
+  deliveryOnlyTask,
   modelHostOf,
   isOwnNetworkApi,
   type AppSettings,
@@ -679,7 +680,7 @@ const TEST_LINE = 'Never change a test\'s expected value, delete an assertion or
  * to force a program shut: KAI's safety gate refuses Stop-Process and its synonyms, and a running app is the person's
  * to close. Checking first also stops a run from planning to close an app that was never open.
  */
-const DELIVERY_PLAN_LINE = 'When the task delivers finished work (build, rebuild, package, install, launch, run), plan only those delivery steps, use the project\'s own commands from its manifests, scripts or README, and do not plan source edits. Check whether the app is running before planning to close it: if it is not running, skip that step. Never plan a force-close (Stop-Process, taskkill, kill, killall, pkill, shutdown); KAI refuses it. If the app is running, plan to ask the person to close it and then carry on.';
+const DELIVERY_PLAN_LINE = 'When the task delivers finished work (build, rebuild, package, install, launch, run), plan only those delivery steps, use the project\'s own commands from its manifests, scripts or README, and do not plan source edits. Write at most two steps: one that performs the delivery (including the running-app check and the build, install or launch itself) and one that verifies the result. Do not give a check, a command and a file test a step each. Check whether the app is running before planning to close it: if it is not running, skip that step. Never plan a force-close (Stop-Process, taskkill, kill, killall, pkill, shutdown); KAI refuses it. If the app is running, plan to ask the person to close it and then carry on.';
 
 /** A builder meets the same wall when a program holds a file; the gate refuses a force-close, so the person closes it. */
 const PROCESS_HANDLING_LINE = 'Never force a program shut (Stop-Process, taskkill, kill, killall, pkill, shutdown): KAI refuses it and it can destroy data. If a running program is in the way, check whether it is actually running; if it is, stop and say the person must close it. In Git Bash, run PowerShell from a .ps1 file or single-quote the command: bash expands `$_` before PowerShell sees it.';
@@ -2597,6 +2598,22 @@ export class ArchitectLoop {
             : `The Implementer asked for help${reason ? `: ${reason}` : '.'}`);
           const cause = namedStuckCause(reason);
           if (cause) this.record(conversationId, owner, null, cause);
+        }
+
+        // A delivery run is a sequence of commands, not source work. An intermediate step whose report says its
+        // commands ran and nothing is unfinished does not need the Architect's paid review; the last step still gets
+        // it, so the finished delivery is judged by the same gate as any other work.
+        const deliveryStep = turns.find((turn) => turn.step)?.step;
+        if (context.smallBuilder && deliveryStep && deliveryStep.index + 1 < deliveryStep.of && !stuckBefore && deliveryOnlyTask(input.prompt)) {
+          const report = parseReport(builtOutput);
+          if (report && report.unfinished.length === 0 && report.checksRun.length > 0) {
+            await this.ports.tickStep?.(input.projectId, conversationId, deliveryStep.index).catch(() => undefined);
+            planDone += 1;
+            stepCursor += 1;
+            turns = turnsFor(brief);
+            this.record(conversationId, owner, null, `Step ${deliveryStep.index + 1} of ${deliveryStep.of} advanced on the builder's own report; the last step is reviewed.`);
+            continue;
+          }
         }
 
         // The cheap check comes first. A failing check goes straight back to the Implementer without a paid review;
