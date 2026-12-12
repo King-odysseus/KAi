@@ -443,6 +443,13 @@ export const PERSONAS: readonly Persona[] = [
         starter: 'Prepare this release. Read the changes, write the release notes, and list the exact steps. Do not push or deploy without asking:\n\n',
       },
       {
+        id: 'install',
+        label: 'Rebuild and install',
+        description: 'Build from source, install over the existing app, then launch it',
+        skills: [],
+        starter: 'Rebuild this app from the current source and install it over the existing installation. Use the project\'s own build and installer commands (read package.json, tauri.conf.json or the README). First check whether the app is running; if it is, ask me to close it — never force-end a program. Then verify the installed executable and launch it. Report the exact commands and their exit codes:\n\n',
+      },
+      {
         id: 'changelog',
         label: 'Changelog',
         description: 'Release notes from the history since the last release',

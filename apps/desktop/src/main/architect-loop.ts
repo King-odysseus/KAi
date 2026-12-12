@@ -646,6 +646,7 @@ export function planPrompt(task: string, label: string, workerLabel?: string, sm
     `Work that needs commands, a browser or edits is for the Implementer, not you: put it in the brief as steps. Write the brief once, with the ${ARCHITECT_BRIEF_SENTINEL} line last, and write nothing after it.`,
     'Fill "oneTestCommand" with the exact command that runs a single test file here (read package.json scripts and the test setup), and "buildCommand" if the tests read built output. A builder that has to work these out spends most of its turn on it.',
     SERVER_PLAN_NOTE,
+    DELIVERY_PLAN_LINE,
     ...(smallBuilder ? [STEPS_NOTE] : []),
     ...(workerLabel ? [WORKER_PLAN_NOTE(workerLabel)] : []),
     ...(publishNote ? [noPublishLine(publishNote, 'plan')] : []),
@@ -662,6 +663,16 @@ const BUILD_ACCESS_LINE = 'This is a build run, not a planning run. You may edit
  * such change for the reviewer (see test-guard.ts).
  */
 const TEST_LINE = 'Never change a test\'s expected value, delete an assertion or skip a test to make it pass, unless the brief says that behaviour changed. If you think a test is wrong, leave it as it is and say why in your report.';
+
+/**
+ * A rebuild or install is delivery, not source work. Its plan must use the project's own commands and must never plan
+ * to force a program shut: KAI's safety gate refuses Stop-Process and its synonyms, and a running app is the person's
+ * to close. Checking first also stops a run from planning to close an app that was never open.
+ */
+const DELIVERY_PLAN_LINE = 'When the task delivers finished work (build, rebuild, package, install, launch, run), plan only those delivery steps, use the project\'s own commands from its manifests, scripts or README, and do not plan source edits. Check whether the app is running before planning to close it: if it is not running, skip that step. Never plan a force-close (Stop-Process, taskkill, kill, killall, pkill, shutdown); KAI refuses it. If the app is running, plan to ask the person to close it and then carry on.';
+
+/** A builder meets the same wall when a program holds a file; the gate refuses a force-close, so the person closes it. */
+const PROCESS_HANDLING_LINE = 'Never force a program shut (Stop-Process, taskkill, kill, killall, pkill, shutdown): KAI refuses it and it can destroy data. If a running program is in the way, check whether it is actually running; if it is, stop and say the person must close it. In Git Bash, run PowerShell from a .ps1 file or single-quote the command: bash expands `$_` before PowerShell sees it.';
 
 const REPORT_LINE = `When you finish a turn, end your reply with its own line: ${ARCHITECT_REPORT_SENTINEL} {"filesChanged": ["path"], "checksRun": ["command and how it came out"], "unfinished": ["what you did not get to"]}. Report only what is true.`;
 
@@ -684,6 +695,7 @@ export function implementPrompt(brief: ArchitectBrief, task: string, label: stri
     ...(routine.length ? [`A second builder, the Worker (${workerLabel}), will do these routine steps after you. Do not do them yourself:\n${routine.map((step) => `- ${step}`).join('\n')}`] : []),
     BUILD_ACCESS_LINE,
     TEST_LINE,
+    PROCESS_HANDLING_LINE,
     SELF_REVIEW_LINE,
     ...(seeIt ? [seeIt] : []),
     REPORT_LINE,
@@ -713,6 +725,7 @@ export function stepPrompt(brief: ArchitectBrief, task: string, label: string, i
     'Read only what this step needs, make the change with your edit tools, and run a quick check if one proves it. Do not redo earlier steps and do not start later ones.',
     BUILD_ACCESS_LINE,
     TEST_LINE,
+    PROCESS_HANDLING_LINE,
     SELF_REVIEW_LINE,
     ...(seeIt ? [seeIt] : []),
     REPORT_LINE,
@@ -730,6 +743,7 @@ export function workerPrompt(brief: ArchitectBrief, task: string, label: string,
     `Your steps:\n${steps.map((step, index) => `${index + 1}. ${step}`).join('\n')}`,
     BUILD_ACCESS_LINE,
     TEST_LINE,
+    PROCESS_HANDLING_LINE,
     SELF_REVIEW_LINE.replace('You are the Implementer.', 'You are the Worker.'),
     REPORT_LINE,
     `If a step is not possible as written, stop and end your reply with its own line: ${ARCHITECT_STUCK_SENTINEL} followed by one sentence on why. The Architect will step in.`,
@@ -821,6 +835,7 @@ export function workerCorrectionPrompt(verdict: ArchitectVerdict, brief: Archite
     `Goal of the whole job: ${brief.goal}`,
     BUILD_ACCESS_LINE,
     TEST_LINE,
+    PROCESS_HANDLING_LINE,
     SELF_REVIEW_LINE.replace('You are the Implementer.', 'You are the Worker.'),
     REPORT_LINE,
     `If a fix is not possible as written, end your reply with its own line: ${ARCHITECT_STUCK_SENTINEL} followed by one sentence on why.`,

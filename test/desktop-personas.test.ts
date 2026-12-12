@@ -36,6 +36,13 @@ describe('composer personas', () => {
     }
   });
 
+  it('offers a rebuild-and-install delivery recipe that never force-ends the app', () => {
+    const recipe = (personaFor('operate').recipes ?? []).find((item) => item.id === 'install');
+    expect(recipe?.label).toBe('Rebuild and install');
+    expect(recipe?.starter).toContain('never force-end');
+    expect(recipe?.starter).toContain('ask me to close it');
+  });
+
   it('names only skills that exist on disk', () => {
     const root = path.resolve('.agents/skills');
     const named = new Set(PERSONAS.flatMap((persona) => persona.recipes?.flatMap((recipe) => recipe.skills) ?? []));

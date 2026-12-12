@@ -1216,6 +1216,17 @@ ${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ ...BRIEF, steps: STEPS })}`;
     expect(prompt).toContain('Do step 2 now: In src/parser.ts, make parse() split lines on "=".');
   });
 
+  it('plans a delivery without closing a program, and the builder is told the same', async () => {
+    const plan = planPrompt('rebuild and install app', 'Codex');
+    expect(plan).toContain('Check whether the app is running');
+    expect(plan).toContain('Never plan a force-close');
+    const step = stepPrompt({ ...BRIEF, steps: STEPS }, 'rebuild and install app', 'Codex', 0);
+    expect(step).toContain('Never force a program shut');
+    expect(step).toContain('bash expands');
+    const { implementPrompt: implement } = await import('../apps/desktop/src/main/architect-loop');
+    expect(implement(BRIEF, 'rebuild and install app', 'Codex')).toContain('Never force a program shut');
+  });
+
   it('runs and reviews each local builder step before starting the next', async () => {
     const s = scripted({ planOutput: stepped });
     const loop = new ArchitectLoop(s.ports);
