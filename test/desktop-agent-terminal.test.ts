@@ -219,6 +219,9 @@ describe('terminal briefing', () => {
     expect(text).toMatch(/pick whichever fits/);
     expect(text).toMatch(/Never open a separate terminal window/);
     expect(text).toContain('kai-terminal');
+    // A build outlasts an ordinary tool call, and PowerShell's script policy can block the npm/bun shims.
+    expect(text).toContain('build or install can take minutes');
+    expect(text).toContain('bun.cmd');
     expect(terminalBriefing('api', ['cmd'])).not.toContain('MCP server');
   });
 });

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createDefaultSettings, type AppSettings } from '../packages/contracts/src';
 import { RedactedLogger } from '../packages/runtime/src';
-import { DesktopMcpRuntime } from '../apps/desktop/src/main/mcp-runtime';
+import { DesktopMcpRuntime, terminalCallTimeout } from '../apps/desktop/src/main/mcp-runtime';
 
 const runtimes: DesktopMcpRuntime[] = [];
 
@@ -303,3 +303,14 @@ async function readJsonBody(request: http.IncomingMessage): Promise<unknown> {
   const text = Buffer.concat(chunks).toString('utf8');
   return text ? JSON.parse(text) : undefined;
 }
+
+describe('terminal call waits', () => {
+  it('lets a terminal run or watch wait as long as it advertised, not the client 60 s default', () => {
+    expect(terminalCallTimeout('terminal_run', {})).toBe(45_000);
+    expect(terminalCallTimeout('terminal_run', { timeout_ms: 300_000 })).toBe(315_000);
+    expect(terminalCallTimeout('terminal_watch', {})).toBe(75_000);
+    expect(terminalCallTimeout('terminal_watch', { timeout_ms: 600_000 })).toBe(615_000);
+    expect(terminalCallTimeout('terminal_read', {})).toBeUndefined();
+    expect(terminalCallTimeout('run_command', { timeout_ms: 300_000 })).toBeUndefined();
+  });
+});

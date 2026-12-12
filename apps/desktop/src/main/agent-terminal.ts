@@ -387,5 +387,7 @@ export function terminalBriefing(executionMode: 'cli' | 'api', available: readon
     `You may use it whenever it suits the work, and you may use any shell installed here (${shells}) — pick whichever fits the command rather than defaulting to one. Your own shell tool is fine too. Never open a separate terminal window, and never start a terminal application on the person's desktop.`,
     'A command that does not exit, such as a dev server, comes back with `timed_out: true` and keeps running; read it later with `terminal_read`, and stop it with `terminal_stop` when the work is done.',
     'To know when a long-running session becomes ready, or a build in it finishes, use `terminal_watch` with a pattern to wait for instead of calling `terminal_read` over and over — it returns the moment the pattern appears, or once it times out.',
+    'A build or install can take minutes: pass `timeout_ms` to `terminal_run` (up to 300000), or start it and `terminal_watch` with a pattern (up to 600000). A run that times out keeps going, so read it later instead of starting it a second time.',
+    'On Windows, PowerShell may refuse npm, bun or pnpm `.ps1` shims ("running scripts is disabled"); run the `.cmd` shim (`bun.cmd`, `npm.cmd`) or use Git Bash.',
   ].join('\n');
 }

@@ -18,6 +18,21 @@ export function isExpectedSseDisconnect(error: { message?: string }): boolean {
   return error.message === 'SSE stream disconnected: TypeError: terminated';
 }
 
+/**
+ * A terminal run or watch advertises a wait of up to five or ten minutes, but the MCP client stops waiting after 60
+ * seconds unless the call names its own limit. Without this the client gives up as "Request timed out" while the
+ * session is still building, and the agent reads that as a failed build. Other tools keep the SDK's default.
+ */
+export function terminalCallTimeout(toolName: string, input: unknown): number | undefined {
+  if (!/^terminal_(?:run|watch)$/.test(toolName)) return undefined;
+  const asked = input && typeof input === 'object' && !Array.isArray(input)
+    ? Number((input as { timeout_ms?: unknown }).timeout_ms)
+    : Number.NaN;
+  const waitMs = Number.isFinite(asked) && asked > 0 ? asked : toolName === 'terminal_watch' ? 60_000 : 30_000;
+  // The tool's own wait plus the trip back, capped just above the longest wait the terminal offers.
+  return Math.min(waitMs + 15_000, 630_000);
+}
+
 interface McpSettingsPort {
   load(): Promise<AppSettings>;
 }
@@ -154,10 +169,11 @@ export class DesktopMcpRuntime implements ExternalToolPort {
       return { ok: false, output: { error: 'MCP tool arguments must be a JSON object.' } };
     }
     try {
+      const timeout = terminalCallTimeout(tool.toolName, input);
       const result = await this.callWithReconnect(tool.serverId, (client) => client.callTool({
         name: tool.toolName,
         arguments: input as Record<string, unknown>,
-      }, undefined, { signal }));
+      }, undefined, { signal, ...(timeout === undefined ? {} : { timeout }) }));
       if (result === undefined) return { ok: false, output: { error: `MCP server ${tool.serverName} is not connected.` } };
       return {
         ok: result.isError !== true,
