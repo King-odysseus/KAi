@@ -108,7 +108,7 @@ export function deliveryPrompt(words: string, facts: { goal?: string; project?: 
     'Do exactly the delivery steps asked for and nothing else: do not change source code, do not start new development, do not redesign anything.',
     "Use the project's own commands and scripts (read package.json or the project manifests) rather than inventing new ones.",
     'Run the commands yourself. If a step fails, stop and report the failure honestly; never claim a step worked unless its command succeeded.',
-    'Never force a program shut to make an install work (Stop-Process, taskkill, kill, killall, pkill, shutdown): KAI refuses it. Check whether the app is actually running; if it is, ask the person to close it first.',
+    'Do not quietly force a program shut to make an install work (Stop-Process, taskkill, kill, killall, pkill, shutdown): KAI gates these commands, asking the person to approve when someone is watching and refusing when the run is unattended. Check whether the app is actually running; if it is, ask the person to close it, or propose the force-close for them to approve.',
     'End with 3-6 plain sentences: what you ran, what happened, and whether it worked.',
     facts.access === 'ask' ? 'The person is present and may be asked to approve a command.' : null,
   ].filter((line): line is string => line !== null).join('\n\n');

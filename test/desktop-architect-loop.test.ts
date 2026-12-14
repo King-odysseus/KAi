@@ -269,6 +269,27 @@ describe('the Architect / Implementer loop', () => {
     expect(s.buildPrompts[0]).toContain('parser.test.ts passes');
   });
 
+  it('runs a delivery itself, with no Architect plan or review', async () => {
+    const s = scripted({ built: ['Ran it.\n<<KAI_REPORT>> {"filesChanged":[],"checksRun":["bun run tauri build: exit 0"],"unfinished":[]}'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split(), { prompt: 'rebuild and install the app' }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(s.builds()).toBe(1);
+    expect(s.reviews()).toBe(0);
+    expect(s.architectPrompts).toHaveLength(0);
+  });
+
+  it('still reviews a delivery whose report admits it did not launch', async () => {
+    const s = scripted({ built: ['Installed.\nNOT LAUNCHED: no display on this headless box\n<<KAI_REPORT>> {"filesChanged":[],"checksRun":["install: exit 0"],"unfinished":[]}'] });
+    const loop = new ArchitectLoop(s.ports);
+    await loop.start(input(split(), { prompt: 'rebuild and install the app' }), 1);
+    const final = await finish(loop);
+    expect(final.phase).toBe('finished');
+    expect(s.reviews()).toBe(1);
+    expect(s.architectPrompts).toHaveLength(1);
+  });
+
   it('warns before planning when the task names a folder outside the open project, and tells the Architect', async () => {
     const s = scripted({ projectRoot: 'C:\\Users\\mm\\proj' });
     const loop = new ArchitectLoop(s.ports);
@@ -1225,15 +1246,18 @@ ${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ ...BRIEF, steps: STEPS })}`;
     expect(stepReviewNote({ ...BRIEF, steps: STEPS }, undefined)).toBe('');
   });
 
-  it('plans a delivery without closing a program, and the builder is told the same', async () => {
+  it('plans a delivery that may ask to close a program, and the builder is told the same', async () => {
     const plan = planPrompt('rebuild and install app', 'Codex');
     expect(plan).toContain('Check whether the app is running');
-    expect(plan).toContain('Never plan a force-close');
+    expect(plan).toContain('plan a force-close');
+    expect(plan).toContain('approve');
+    expect(plan).toContain('single step');
+    expect(plan).toContain('launch the app and confirm it opens');
     const step = stepPrompt({ ...BRIEF, steps: STEPS }, 'rebuild and install app', 'Codex', 0);
-    expect(step).toContain('Never force a program shut');
+    expect(step).toContain('you may run the force-close');
     expect(step).toContain('bash expands');
     const { implementPrompt: implement } = await import('../apps/desktop/src/main/architect-loop');
-    expect(implement(BRIEF, 'rebuild and install app', 'Codex')).toContain('Never force a program shut');
+    expect(implement(BRIEF, 'rebuild and install app', 'Codex')).toContain('you may run the force-close');
   });
 
   it('runs and reviews each local builder step before starting the next', async () => {
@@ -1250,29 +1274,6 @@ ${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({ ...BRIEF, steps: STEPS })}`;
     const reviews = s.architectPrompts.filter((prompt) => prompt.includes('reviewing the Implementer'));
     expect(reviews).toHaveLength(3);
     expect(s.buildPrompts.filter((prompt) => /step \d of 3/.test(prompt))).toHaveLength(3);
-  });
-
-  it('advances a delivery step on the builder report and reviews only the last step', async () => {
-    const deliverySteps = ['Run the rebuilt installer silently and confirm exit code 0.', 'Confirm the installed exe exists and git status is clean.'];
-    const deliveryPlan = `Plan.\n${ARCHITECT_BRIEF_SENTINEL} ${JSON.stringify({
-      goal: 'Install the finished build', files: [], avoid: ['Do not edit source.'],
-      doneChecks: ['The installer exits 0.', 'The installed exe exists.'], steps: deliverySteps,
-    })}`;
-    const report = (...checks: string[]): string =>
-      `Done.\n${ARCHITECT_REPORT_SENTINEL} ${JSON.stringify({ filesChanged: [], checksRun: checks, unfinished: [] })}`;
-    const s = scripted({ planOutput: deliveryPlan, built: [report('installer exit 0'), report('installed exe exists')] });
-    const ticked: number[] = [];
-    const loop = new ArchitectLoop({
-      ...s.ports,
-      tickStep: async (_projectId, _conversationId, index) => { ticked.push(index); },
-    });
-    await loop.start(input(split({ implementer: LOCAL }), { prompt: 'install the new build' }), 1);
-    const final = await finish(loop);
-    expect(final.phase).toBe('finished');
-    expect(s.buildPrompts).toHaveLength(2);
-    const reviews = s.architectPrompts.filter((prompt) => prompt.includes('reviewing the Implementer'));
-    expect(reviews).toHaveLength(1);
-    expect(ticked).toEqual([0, 1]);
   });
 
   it('waits for approval before dispatching each block in hands-on mode', async () => {

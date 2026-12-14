@@ -53,6 +53,48 @@ export function seeItFor(task: string, brief?: UiBriefLike | null): string {
   return seeItRule(projectKindOf(`${task}\n${brief?.goal ?? ''}\n${(brief?.steps ?? []).join('\n')}\n${(brief?.files ?? []).join('\n')}`));
 }
 
+/** Words that say a task delivers a built app the person runs: a build, package, install or launch. */
+const DELIVERY_HINT = /\b(?:build|rebuild|package|bundle|install|reinstall|launch|run)\b/i;
+
+/** The task's and brief's words joined, for the delivery and desktop checks. */
+function allWords(task: string, brief?: UiBriefLike | null): string {
+  return `${task}\n${brief?.goal ?? ''}\n${(brief?.steps ?? []).join('\n')}\n${(brief?.files ?? []).join('\n')}`;
+}
+
+/** True when the task delivers a desktop app (Electron or Tauri) that should be launched to prove it runs. */
+export function isDesktopDeliveryTask(task: string, brief?: UiBriefLike | null): boolean {
+  const text = allWords(task, brief);
+  return DELIVERY_HINT.test(text) && projectKindOf(text) === 'desktop';
+}
+
+/**
+ * The rule a delivery builder follows for a desktop app: after the build or install, launch the app and confirm it
+ * opens with a visible window, then end the report with LAUNCHED: or NOT LAUNCHED:. On disk is not the same as
+ * running, so a desktop delivery is not done until the app has been seen to open.
+ */
+export function deliveryLaunchRule(): string {
+  return [
+    'This delivery produces a desktop app (Electron or Tauri), so launch it and confirm it opens before you say it is done. On disk is not the same as running.',
+    'Start the installed or built app (run the installed executable, or the project\'s own start or launch command), wait a few seconds, then confirm the process is running with a visible main window (on Windows: Get-Process the app and check it has a MainWindowTitle).',
+    'End your report with a line starting "LAUNCHED:" saying the app opened (its process and that a window appeared), or "NOT LAUNCHED:" with the reason if it could not be started or shown.',
+  ].join('\n');
+}
+
+/** The delivery-launch rule for a desktop delivery, or an empty string for any other work. */
+export function deliveryLaunchFor(task: string, brief?: UiBriefLike | null): string {
+  return isDesktopDeliveryTask(task, brief) ? deliveryLaunchRule() : '';
+}
+
+/** The correction the Architect gives when a desktop delivery was not launched: sent back once. */
+export const LAUNCH_CORRECTION = 'Launch the installed app, confirm it opens with a visible window, then report what you saw on a LAUNCHED: line.';
+
+/**
+ * What the Architect is told about a desktop delivery: the report must carry a LAUNCHED: line or an honest NOT
+ * LAUNCHED: reason, and one with neither goes back once. An honest NOT LAUNCHED with a real reason (a windowless
+ * service, a headless environment) can be approved on the other evidence, so the rule never blocks a run forever.
+ */
+export const LAUNCH_REVIEW_RULE = 'This delivery produces a desktop app, so the builder\'s report must carry a "LAUNCHED:" line saying the app opened with a visible window, or a "NOT LAUNCHED:" line with a real reason (for example a windowless service or a headless environment). A desktop delivery with neither goes back once, with this correction: "' + LAUNCH_CORRECTION + '". An honest "NOT LAUNCHED:" with a real reason can be approved on the other evidence; never send the work back twice for the same missing line.';
+
 /** The correction the Architect gives when a UI change was not seen: sent back once, with the reason asked for. */
 export const SEEN_CORRECTION = 'Open the change in the browser and look at it, then report what you saw on a SEEN: line.';
 
@@ -83,6 +125,30 @@ export function seenLine(output: string): SeenReport | null {
     const match = SEEN_LINE.exec(line);
     if (!match) continue;
     found = { seen: !/^NOT/i.test(match[1]), text: (match[2] ?? '').trim() };
+  }
+  return found;
+}
+
+/** What the builder's report says about launching a desktop delivery: its LAUNCHED: or NOT LAUNCHED: line, parsed. */
+export interface LaunchedReport {
+  /** True for "LAUNCHED:", false for "NOT LAUNCHED:". */
+  launched: boolean;
+  /** What follows the marker: what opened, or why it did not. */
+  text: string;
+}
+
+const LAUNCHED_LINE = /^[\t ]*(NOT[\s_]+LAUNCHED:|LAUNCHED:)[\t ]*(.*)$/i;
+
+/**
+ * The LAUNCHED: or NOT LAUNCHED: line of a builder's report, or null when the report has neither. The last such line
+ * wins, because the rule asks for it at the end of the report.
+ */
+export function launchedLine(output: string): LaunchedReport | null {
+  let found: LaunchedReport | null = null;
+  for (const line of output.split('\n')) {
+    const match = LAUNCHED_LINE.exec(line);
+    if (!match) continue;
+    found = { launched: !/^NOT/i.test(match[1]!), text: (match[2] ?? '').trim() };
   }
   return found;
 }

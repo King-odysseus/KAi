@@ -140,6 +140,17 @@ function redirectWrites(command: string): boolean {
   return false;
 }
 
+/**
+ * Whether a shell command is a long-running build, install, package or test. Such a command can run for minutes
+ * without touching a tracked file, so running it is progress, not an idle stall: it resets the time-based write
+ * stall (not the twelve-round count one, which a single long command never trips anyway).
+ */
+export function shellCommandIsLongRunning(command: string): boolean {
+  const text = command.trim();
+  if (!text) return false;
+  return /\b(?:build|rebuild|compile|bundle|package|dist|release|install|setup|tsc|webpack|vite|rollup|esbuild|swc|tauri|electron-builder|cargo|rustc|make|msbuild|gradle|gradlew|mvn|xcodebuild|dotnet|cmake|ninja|vitest|jest|mocha|pytest|playwright|cypress|test)\b/i.test(text);
+}
+
 const SHELL_TOOL_NAME = /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/;
 
 /** A shell call whose command changes files counts as a write, like a tool named like one; its files are not tracked. */
@@ -153,6 +164,19 @@ function shellCallWritesFile(item: { name: string; arguments: string }): boolean
   }
   const command = parsed.command ?? parsed.input;
   return typeof command === 'string' && shellCommandWrites(command);
+}
+
+/** A shell call that runs a long build, install, package or test, parsed the same way as shellCallWritesFile. */
+function shellCallIsLongRunning(item: { name: string; arguments: string }): boolean {
+  if (!SHELL_TOOL_NAME.test(item.name)) return false;
+  let parsed: { command?: unknown; input?: unknown };
+  try {
+    parsed = JSON.parse(item.arguments) as { command?: unknown; input?: unknown };
+  } catch {
+    return false;
+  }
+  const command = parsed.command ?? parsed.input;
+  return typeof command === 'string' && shellCommandIsLongRunning(command);
 }
 
 export class CloudSupervisionObserver {
@@ -216,6 +240,11 @@ export class CloudSupervisionObserver {
     } else if (round.calls.some(shellCallWritesFile)) {
       // A shell command that changes files is a write too; which files it touched stays unknown.
       this.lastWriteRound = round.round;
+      this.lastWriteAt = now;
+    } else if (round.calls.some(shellCallIsLongRunning)) {
+      // A long build, install, package or test can run for minutes without touching a tracked file; running it is
+      // progress, not an idle stall, so it resets the time-based write stall. The twelve-round count stall and the
+      // repeat stalls stay strict, so a run that only spins is still caught.
       this.lastWriteAt = now;
     }
     const expectsWrites = this.expectsWrites();

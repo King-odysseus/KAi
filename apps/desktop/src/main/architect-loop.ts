@@ -45,7 +45,7 @@ import type { ArchitectNote } from './architect-notes';
 // One source of truth for what counts as a key or a token, so a logged reply is redacted exactly as a supervision prompt is.
 import { forgetSupervisionStop, safeSupervisionExcerpt, SupervisionStoppedError, takeSupervisionStop } from './cloud-supervision';
 import { NOTES_HEADING, stepFilePath } from './step-file';
-import { isUiTask, seeItFor, seenLine, SEEN_REVIEW_RULE } from './see-it';
+import { deliveryLaunchFor, isDesktopDeliveryTask, isUiTask, launchedLine, LAUNCH_REVIEW_RULE, seeItFor, seenLine, SEEN_REVIEW_RULE } from './see-it';
 import { testGuardNote, weakenedTestFlags } from './test-guard';
 import { mentionsServerBlocker, scopedServerRule, scopeServerRules, type Offer } from './project-servers';
 import { isPublishStep } from './publishing-state';
@@ -351,6 +351,36 @@ export function fallbackBrief(task: string): ArchitectBrief {
     avoid: [],
     doneChecks: ['The task is fully done as the request describes it, and nothing outside it was changed.'],
   };
+}
+
+/**
+ * A brief for a delivery-only run, built without the Architect. A build, install, package, launch or run of the
+ * finished work is a known shape, so KAI writes a single-step brief itself and spends no planning turn on it: the loop
+ * runs it as one Implementer turn and accepts it on the builder's report (see deliveryReportAccepts).
+ */
+export function deliveryBrief(task: string): ArchitectBrief {
+  return {
+    goal: `Deliver the finished work as asked: ${task.trim().slice(0, 300)}`,
+    files: [],
+    avoid: [],
+    doneChecks: ['Every delivery command ran and succeeded (each reported a success exit code).'],
+    steps: ['Do the whole delivery in this one turn: use the project\'s own commands, run each step and check it succeeded, and verify the result. If it builds or installs a desktop app, launch it and confirm it opens with a visible window.'],
+  };
+}
+
+/**
+ * Whether a delivery run may be accepted on the builder's own report, with no paid Architect review: every command
+ * ran, nothing is unfinished, and the builder admitted no NOT SEEN or NOT LAUNCHED. A report that admits a problem
+ * returns false, so the run falls through to the real review instead.
+ */
+export function deliveryReportAccepts(output: string): boolean {
+  const report = parseReport(output);
+  if (!report || report.unfinished.length > 0 || report.checksRun.length === 0) return false;
+  const seen = seenLine(output);
+  if (seen && !seen.seen) return false;
+  const launched = launchedLine(output);
+  if (launched && !launched.launched) return false;
+  return true;
 }
 
 /**
@@ -676,14 +706,15 @@ const BUILD_ACCESS_LINE = 'This is a build run, not a planning run. You may edit
 const TEST_LINE = 'Never change a test\'s expected value, delete an assertion or skip a test to make it pass, unless the brief says that behaviour changed. If you think a test is wrong, leave it as it is and say why in your report.';
 
 /**
- * A rebuild or install is delivery, not source work. Its plan must use the project's own commands and must never plan
- * to force a program shut: KAI's safety gate refuses Stop-Process and its synonyms, and a running app is the person's
- * to close. Checking first also stops a run from planning to close an app that was never open.
+ * A rebuild or install is delivery, not source work. Its plan uses the project's own commands, and a running app is
+ * the person's to close: KAI gates a force-close (Stop-Process and its synonyms), asking the person to approve it when
+ * someone is watching and refusing it when the run is unattended. Checking first also stops a run from planning to
+ * close an app that was never open.
  */
-const DELIVERY_PLAN_LINE = 'When the task delivers finished work (build, rebuild, package, install, launch, run), plan only those delivery steps, use the project\'s own commands from its manifests, scripts or README, and do not plan source edits. Write at most two steps: one that performs the delivery (including the running-app check and the build, install or launch itself) and one that verifies the result. Do not give a check, a command and a file test a step each. Check whether the app is running before planning to close it: if it is not running, skip that step. Never plan a force-close (Stop-Process, taskkill, kill, killall, pkill, shutdown); KAI refuses it. If the app is running, plan to ask the person to close it and then carry on.';
+const DELIVERY_PLAN_LINE = 'When the task delivers finished work (build, rebuild, package, install, launch, run), plan only those delivery steps, use the project\'s own commands from its manifests, scripts or README, and do not plan source edits. Keep it to a single step that performs the whole delivery and verifies the result in one turn: the running-app check, the build, install or launch itself, and the verification together. Do not split the check, the command and a file test into separate steps, and do not add extra steps for a task this small. When the delivery builds or installs a desktop app (Electron or Tauri), the verification must launch the app and confirm it opens with a visible window, not only check that a file is on disk. Check whether the app is running before planning to close it: if it is not running, skip that step. If the app is running, plan to close it: ask the person to close it, or plan a force-close (Stop-Process, taskkill) that KAI asks the person to approve when someone is watching and refuses when the run is unattended; then carry on.';
 
-/** A builder meets the same wall when a program holds a file; the gate refuses a force-close, so the person closes it. */
-const PROCESS_HANDLING_LINE = 'Never force a program shut (Stop-Process, taskkill, kill, killall, pkill, shutdown): KAI refuses it and it can destroy data. If a running program is in the way, check whether it is actually running; if it is, stop and say the person must close it. In Git Bash, run PowerShell from a .ps1 file or single-quote the command: bash expands `$_` before PowerShell sees it.';
+/** A builder meets the same gate when a program holds a file: a force-close is approved when watched and refused when unattended, so usually the person closes it. */
+const PROCESS_HANDLING_LINE = 'Do not quietly force a program shut (Stop-Process, taskkill, kill, killall, pkill, shutdown): it can destroy data, so KAI gates these commands. If a running program is in the way, first check whether it is actually running. If it is and closing it is the right move, you may run the force-close: when someone is watching KAI asks the person to approve it before it runs, and when the run is unattended KAI refuses it, so say the program must be closed and stop. Prefer asking the person to close it themselves when that is easy. In Git Bash, run PowerShell from a .ps1 file or single-quote the command: bash expands `$_` before PowerShell sees it.';
 
 const REPORT_LINE = `When you finish a turn, end your reply with its own line: ${ARCHITECT_REPORT_SENTINEL} {"filesChanged": ["path"], "checksRun": ["command and how it came out"], "unfinished": ["what you did not get to"]}. Report only what is true.`;
 
@@ -698,6 +729,7 @@ export function implementPrompt(brief: ArchitectBrief, task: string, label: stri
   const routine = workerLabel ? (brief.routine ?? []) : [];
   // UI work gets the see-it rule: the builder opens the change in the shared browser before it says it is done.
   const seeIt = seeItFor(task, brief);
+  const launch = deliveryLaunchFor(task, brief);
   return [
     `[Implementer · ${label}]`,
     'You are the Implementer. The Architect planned this work; build exactly what the brief says, no more and no less. A reviewer will judge your work against the "Done when" list.',
@@ -709,6 +741,7 @@ export function implementPrompt(brief: ArchitectBrief, task: string, label: stri
     PROCESS_HANDLING_LINE,
     SELF_REVIEW_LINE,
     ...(seeIt ? [seeIt] : []),
+    ...(launch ? [launch] : []),
     REPORT_LINE,
     `If you cannot make progress, stop and end your reply with its own line: ${ARCHITECT_STUCK_SENTINEL} followed by one sentence on what blocks you. The Architect will step in.`,
   ].join('\n\n');
@@ -722,6 +755,7 @@ export function stepPrompt(brief: ArchitectBrief, task: string, label: string, i
   const steps = brief.steps ?? [];
   // UI work gets the see-it rule: the builder opens the change in the shared browser before it says it is done.
   const seeIt = seeItFor(task, brief);
+  const launch = deliveryLaunchFor(task, brief);
   const mark = (position: number): string => (position < index ? 'done' : position === index ? 'NOW' : 'later');
   return [
     `[Implementer · ${label} · step ${index + 1} of ${steps.length}]`,
@@ -739,6 +773,7 @@ export function stepPrompt(brief: ArchitectBrief, task: string, label: string, i
     PROCESS_HANDLING_LINE,
     SELF_REVIEW_LINE,
     ...(seeIt ? [seeIt] : []),
+    ...(launch ? [launch] : []),
     REPORT_LINE,
     `If you cannot do this step, stop and end your reply with its own line: ${ARCHITECT_STUCK_SENTINEL} followed by one sentence on what blocks you. The Architect will step in.`,
   ].join('\n\n');
@@ -808,6 +843,8 @@ export function reviewPrompt(brief: ArchitectBrief, task: string, material: stri
     TASK_SCOPE_NOTE,
     // UI work is judged on what the builder saw in the browser, not only on the diff.
     ...(isUiTask(task, brief) ? [SEEN_REVIEW_RULE] : []),
+    // A desktop delivery is judged on the app opening, not only on a file being on disk.
+    ...(isDesktopDeliveryTask(task, brief) ? [LAUNCH_REVIEW_RULE] : []),
     [
       'Decide:',
       '- "approve": every "Done when" item holds. Then write "closing": two to six plain sentences for the person, saying what they asked for, what was done, what was checked and how it came out (only claim a check passed if the evidence above shows it did), and anything left for them. This closing is what they read when the task ends, so it must be truthful and must not read as a cost or round report.',
@@ -2467,12 +2504,22 @@ export class ArchitectLoop {
         }
       }
 
-      this.phase(conversationId, owner, 'planning', 'architect', 'The Architect is planning.');
-      const planned = await this.coach.plan(context, input.prompt).catch((error: unknown) => {
-        // The two planning turns cost what they cost even though no brief came from them.
-        if (error instanceof ArchitectBriefError) this.addCost(conversationId, 'architect', error.costUsd);
-        throw error;
-      });
+      const deliveryRun = deliveryOnlyTask(input.prompt);
+      let planned: Awaited<ReturnType<ArchitectCoach['plan']>>;
+      if (deliveryRun) {
+        // A delivery (build, install, package, launch, run) is a known shape, so KAI writes the brief itself and
+        // spends no planning turn on it: the Architect is bypassed for a task this routine.
+        this.phase(conversationId, owner, 'implementing', 'implementer', 'Delivering the finished work.');
+        planned = { brief: deliveryBrief(input.prompt), readable: true, label: 'KAI delivery', fallbackUsed: false, costUsd: 0 };
+        this.record(conversationId, owner, null, 'This is a delivery (build, install, package, launch or run), so KAI runs it directly without the Architect.');
+      } else {
+        this.phase(conversationId, owner, 'planning', 'architect', 'The Architect is planning.');
+        planned = await this.coach.plan(context, input.prompt).catch((error: unknown) => {
+          // The two planning turns cost what they cost even though no brief came from them.
+          if (error instanceof ArchitectBriefError) this.addCost(conversationId, 'architect', error.costUsd);
+          throw error;
+        });
+      }
       this.addCost(conversationId, 'architect', planned.costUsd);
       if (stopped()) return this.settle(conversationId, owner, 'stopped', 'Stopped.');
       let brief = planned.brief;
@@ -2600,28 +2647,19 @@ export class ArchitectLoop {
           if (cause) this.record(conversationId, owner, null, cause);
         }
 
-        // A delivery run is a sequence of commands, not source work. An intermediate step whose report says its
-        // commands ran and nothing is unfinished does not need the Architect's paid review; the last step still gets
-        // it, so the finished delivery is judged by the same gate as any other work.
-        const deliveryStep = turns.find((turn) => turn.step)?.step;
-        if (context.smallBuilder && deliveryStep && deliveryStep.index + 1 < deliveryStep.of && !stuckBefore && deliveryOnlyTask(input.prompt)) {
-          const report = parseReport(builtOutput);
-          if (report && report.unfinished.length === 0 && report.checksRun.length > 0) {
-            await this.ports.tickStep?.(input.projectId, conversationId, deliveryStep.index).catch(() => undefined);
-            planDone += 1;
-            stepCursor += 1;
-            turns = turnsFor(brief);
-            this.record(conversationId, owner, null, `Step ${deliveryStep.index + 1} of ${deliveryStep.of} advanced on the builder's own report; the last step is reviewed.`);
-            continue;
-          }
-        }
-
         // The cheap check comes first. A failing check goes straight back to the Implementer without a paid review;
         // the Architect reads the work once it is at least green.
-        const precheck = await this.coach.runBriefCheck(input.projectId, brief, active.controller.signal);
+        // A delivery KAI ran itself has no Architect check command, and running the project's test suite is not what a
+        // delivery is for, so the precheck is skipped for it.
+        const precheck = deliveryRun ? null : await this.coach.runBriefCheck(input.projectId, brief, active.controller.signal);
         let reviewed: Awaited<ReturnType<ArchitectCoach['review']>>;
         if (!stuckBefore && precheck?.ran && precheck.passed === false && !precheck.auto) {
           reviewed = { verdict: checkFailedVerdict(precheck, 'The brief\'s check command failed, so the work went back without a review.'), readable: true, label: 'KAI check', fallbackUsed: false, costUsd: 0, check: precheck };
+        } else if (deliveryRun && !stuckBefore && deliveryReportAccepts(builtOutput)) {
+          // A delivery KAI ran itself is accepted on the builder's own report (every command ran, nothing unfinished,
+          // and nothing admitted as NOT SEEN or NOT LAUNCHED): no paid Architect review for a task this routine. A
+          // report that admits a problem falls through to the real review below.
+          reviewed = { verdict: { verdict: 'approve', summary: 'Delivery completed: every command the builder ran succeeded and it confirmed the result.', corrections: [] }, readable: true, label: 'KAI delivery', fallbackUsed: false, costUsd: 0, check: precheck };
         } else {
           this.phase(conversationId, owner, 'reviewing', 'architect', 'The Architect is reviewing the work.');
           const stepNotes = context.smallBuilder ? scopedServerRule(await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '') : '';
@@ -2690,7 +2728,9 @@ export class ArchitectLoop {
             turns = turnsFor(brief);
             continue;
           }
-          return this.settle(conversationId, owner, 'finished', `Approved by the Architect after ${state.round} round${state.round === 1 ? '' : 's'}.${readyToCommit(context.publishNote)}`, 'completed', {
+          return this.settle(conversationId, owner, 'finished', reviewed.label === 'KAI delivery'
+            ? `Delivery completed in ${state.round} round${state.round === 1 ? '' : 's'}.${readyToCommit(context.publishNote)}`
+            : `Approved by the Architect after ${state.round} round${state.round === 1 ? '' : 's'}.${readyToCommit(context.publishNote)}`, 'completed', {
             words: verdict.closing?.trim() || verdict.summary,
             check: reviewed.check,
             brief,

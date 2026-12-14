@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ArchitectBrief } from '@kai/contracts';
 import { implementPrompt, reviewPrompt, stepPrompt } from '../apps/desktop/src/main/architect-loop';
 import { workerPrompt } from '../apps/desktop/src/main/build-helper';
-import { isUiTask, projectKindOf, seeItFor, seeItRule, seenLine, SEEN_CORRECTION } from '../apps/desktop/src/main/see-it';
+import { deliveryLaunchFor, isDesktopDeliveryTask, isUiTask, launchedLine, LAUNCH_CORRECTION, projectKindOf, seeItFor, seeItRule, seenLine, SEEN_CORRECTION } from '../apps/desktop/src/main/see-it';
 
 const UI_TASK = 'In the composer, move the plus-sign popup so it appears at the top right';
 const CODE_TASK = 'Add a parser for the config file';
@@ -82,6 +82,18 @@ describe('seenLine', () => {
   });
 });
 
+describe('launchedLine', () => {
+  it('reads a LAUNCHED: line and a NOT LAUNCHED: line', () => {
+    expect(launchedLine('Done.\nLAUNCHED: OpenPencilMod.exe is running with a window')).toEqual({ launched: true, text: 'OpenPencilMod.exe is running with a window' });
+    expect(launchedLine('Installed.\nNOT LAUNCHED: headless box, no display')).toEqual({ launched: false, text: 'headless box, no display' });
+  });
+
+  it('takes the last line and is null when there is none', () => {
+    expect(launchedLine('LAUNCHED: a\nLAUNCHED: b')).toEqual({ launched: true, text: 'b' });
+    expect(launchedLine('all checks pass')).toBeNull();
+  });
+});
+
 describe('seeItFor', () => {
   it('is the rule for UI work and nothing for other work', () => {
     expect(seeItFor(UI_TASK)).toContain('browser_navigate');
@@ -93,6 +105,23 @@ describe('seeItFor', () => {
   it('writes the desktop rule when the words say the project is a desktop app', () => {
     expect(seeItFor('fix the Electron popup position')).toContain('native window');
     expect(seeItFor(UI_TASK)).not.toContain('native window');
+  });
+});
+
+describe('the delivery-launch rule', () => {
+  const DESKTOP_BRIEF: ArchitectBrief = { goal: 'Rebuild and install the Tauri app', files: ['src-tauri/tauri.conf.json'], avoid: [], doneChecks: ['the installer runs'] };
+
+  it('fires for a desktop delivery and not for other work', () => {
+    expect(isDesktopDeliveryTask('rebuild and install app', DESKTOP_BRIEF)).toBe(true);
+    expect(isDesktopDeliveryTask('rebuild and install app')).toBe(false);
+    expect(isDesktopDeliveryTask(CODE_TASK, CODE_BRIEF)).toBe(false);
+    expect(isDesktopDeliveryTask('fix the Electron popup position')).toBe(false);
+  });
+
+  it('writes a LAUNCHED rule for a desktop delivery and nothing otherwise', () => {
+    expect(deliveryLaunchFor('rebuild and install app', DESKTOP_BRIEF)).toContain('"LAUNCHED:"');
+    expect(deliveryLaunchFor('rebuild and install app', DESKTOP_BRIEF)).toContain('visible main window');
+    expect(deliveryLaunchFor(CODE_TASK, CODE_BRIEF)).toBe('');
   });
 });
 
@@ -122,6 +151,18 @@ describe('the builder prompts', () => {
     expect(review).toContain('native window');
     const plain = reviewPrompt(CODE_BRIEF, CODE_TASK, '--- src/parser.ts', 'Built it.', 'Claude');
     expect(plain).not.toContain('SEEN:');
+  });
+
+  it('carries the launch rule for a desktop delivery, in both builder prompts and the review', () => {
+    const task = 'rebuild and install app';
+    const brief: ArchitectBrief = { goal: 'Rebuild and install the Tauri app', files: ['src-tauri/tauri.conf.json'], avoid: [], doneChecks: ['the installer runs'] };
+    const stepped: ArchitectBrief = { ...brief, steps: ['Run the build and install, then launch the app and confirm the window.'] };
+    expect(implementPrompt(brief, task, 'Codex')).toContain('"LAUNCHED:"');
+    expect(stepPrompt(stepped, task, 'glm', 0)).toContain('"LAUNCHED:"');
+    const review = reviewPrompt(brief, task, '--- (delivery)', 'Built and installed.', 'Claude');
+    expect(review).toContain('LAUNCHED:');
+    expect(review).toContain(LAUNCH_CORRECTION);
+    expect(implementPrompt(CODE_BRIEF, CODE_TASK, 'Codex')).not.toContain('LAUNCHED:');
   });
 });
 

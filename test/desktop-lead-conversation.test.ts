@@ -226,9 +226,9 @@ describe('what the delivery prompt tells the run about earlier deliveries', () =
     expect(many).not.toContain('- Delivery that worked: "old" -> x');
   });
 
-  it('never forces a program shut to make an install work', () => {
+  it('gates a force-close rather than banning it, to make an install work', () => {
     const prompt = deliveryPrompt('rebuild and install app', {});
-    expect(prompt).toContain('Never force a program shut');
+    expect(prompt).toContain('KAI gates these commands');
     expect(prompt).toContain('ask the person to close it');
   });
 });

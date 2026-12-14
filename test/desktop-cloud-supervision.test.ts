@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CloudSupervisionObserver, parseSupervisionReply, safeSupervisionExcerpt, screenSupervisorInstruction, shellCommandWrites, softenFirstStop, supervisionEligibility, supervisionPrompt, supervisionTrigger, type SupervisionActivity } from '../apps/desktop/src/main/cloud-supervision';
+import { CloudSupervisionObserver, parseSupervisionReply, safeSupervisionExcerpt, screenSupervisorInstruction, shellCommandWrites, shellCommandIsLongRunning, softenFirstStop, supervisionEligibility, supervisionPrompt, supervisionTrigger, type SupervisionActivity } from '../apps/desktop/src/main/cloud-supervision';
 
 const state = (patch: Partial<SupervisionActivity> = {}): SupervisionActivity => ({
   rounds: 0, sinceLookMs: 0, changedFiles: [], previousFiles: [], planWritten: false, firstPlanLookDone: false,
@@ -127,6 +127,37 @@ describe('cloud supervision policy', () => {
     expect(shellCommandWrites('Add-Content notes.txt "more"')).toBe(true);
     expect(shellCommandWrites('Out-File notes.txt')).toBe(true);
     expect(shellCommandWrites('New-Item temp.txt -ItemType File')).toBe(true);
+  });
+
+  it('recognizes long-running build, install, package and test commands', () => {
+    expect(shellCommandIsLongRunning('bun run tauri build')).toBe(true);
+    expect(shellCommandIsLongRunning('npm run build')).toBe(true);
+    expect(shellCommandIsLongRunning('cargo build --release')).toBe(true);
+    expect(shellCommandIsLongRunning('npx vitest run test/x.test.ts')).toBe(true);
+    expect(shellCommandIsLongRunning("Start-Process -FilePath 'OpenPencilMod_0.15.0_x64-setup.exe' -ArgumentList '/S' -Wait")).toBe(true);
+    expect(shellCommandIsLongRunning('ls -la')).toBe(false);
+    expect(shellCommandIsLongRunning('git status')).toBe(false);
+    expect(shellCommandIsLongRunning('cat README.md')).toBe(false);
+  });
+
+  it('does not raise a ten-minute write stall while a long build is running', async () => {
+    let now = 1_000;
+    const reasons: string[] = [];
+    const looks: number[] = [];
+    const observer = new CloudSupervisionObserver(async (input) => {
+      reasons.push(input.reason);
+      return { action: 'continue', instruction: 'Carry on.' };
+    }, 6, () => now, 100, 'key-moments', undefined, (report) => { looks.push(report.look); }, () => true);
+    const signal = new AbortController().signal;
+    await observer.afterToolRound({ round: 1, calls: [{ name: 'update_plan', arguments: '{"items":[{"text":"Rebuild and install","state":"active"}]}' }], results: 'plan set' }, signal);
+    // The build runs for eleven minutes as one command, writing no tracked file.
+    now += 11 * 60_000;
+    await observer.afterToolRound({ round: 2, calls: [{ name: 'run_command', arguments: '{"command":"bun run tauri build"}' }], results: 'BUILD_EXIT=0' }, signal);
+    // A quick follow-up round soon after must not be read as a ten-minute idle stall.
+    now += 40_000;
+    await observer.afterToolRound({ round: 3, calls: [{ name: 'read_file_3', arguments: '{"path":"src/a.ts"}' }], results: 'contents' }, signal);
+    expect(reasons).not.toContain('no file write for ten minutes');
+    expect(looks).toEqual([1]);
   });
 
   it('leaves read-only commands alone', () => {
