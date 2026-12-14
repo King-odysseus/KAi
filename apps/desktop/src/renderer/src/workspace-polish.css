@@ -241,6 +241,16 @@ html[data-theme]:root .compaction-banner {
 }
 .composer { gap: 5px; padding: 3px clamp(10px, 1.2vw, 18px) 8px; }
 
+/* Follow-up suggestion row above the composer. The label and the chips are plain
+   inline elements, so without a gap the first button sits flush against the
+   "Suggested follow-ups" text. Flex + gap keeps them apart and wraps cleanly. */
+.follow-up-suggestions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .composer textarea { min-height: 54px; padding: 9px 11px 3px; color: var(--text); }
 
 html[data-theme]:root .composer textarea {
