@@ -13,6 +13,8 @@ export const reviewChangesInputSchema = z
     /** What the changes were meant to do. Blank reviews them for correctness, safety and consistency. */
     request: z.string().max(4_000).optional(),
     mode: reviewModeSchema,
+    /** When true, review with several parallel lenses (correctness, security, regressions) instead of one pass. */
+    fanOut: z.boolean().optional(),
   })
   .strict();
 export type ReviewChangesInput = z.infer<typeof reviewChangesInputSchema>;
@@ -44,3 +46,11 @@ export const changeReviewResultSchema = z
   })
   .strict();
 export type ChangeReviewResult = z.infer<typeof changeReviewResultSchema>;
+
+export const followUpSuggestionSchema = z
+  .object({ title: z.string().min(1), prompt: z.string().min(1) })
+  .strict();
+export type FollowUpSuggestion = z.infer<typeof followUpSuggestionSchema>;
+
+export const reviewFollowUpsInputSchema = z.object({ text: z.string().max(200_000) }).strict();
+export type ReviewFollowUpsInput = z.infer<typeof reviewFollowUpsInputSchema>;

@@ -26,6 +26,13 @@ export interface ChangeReviewPorts {
 
 export type ReviewLearningMode = 'novice' | 'intermediate' | 'expert';
 
+/** The emphases a fan-out review runs in parallel, each pass looking for a different kind of problem. */
+export const REVIEW_LENSES: readonly { id: string; label: string; focus: string }[] = [
+  { id: 'correctness', label: 'Correctness', focus: 'Focus on logic errors, unhandled cases, wrong conditions, and the request not actually being met. Ignore security and style.' },
+  { id: 'security', label: 'Security', focus: 'Focus on secrets or credentials added, injection and unsafe input handling, risky commands, and unsafe file or network access. Ignore pure style.' },
+  { id: 'regression', label: 'Regressions & scope', focus: 'Focus on tests deleted or weakened to pass, broken call sites after renames or deletions, and unrelated changes (scope creep). Ignore pure style.' },
+];
+
 /** What one AI review may read: enough for a real change, small enough to send in one request. */
 const MAX_TOTAL_DIFF = 90_000;
 const MAX_FILE_DIFF = 16_000;
@@ -132,6 +139,54 @@ export class DesktopChangeReviewer {
       findings: checked.findings,
       // Recomputed: the dismissed findings may have been the only serious ones.
       ok: parsed.ok || checked.findings.every((finding) => finding.severity === 'low'),
+      ...(checked.dismissed > 0 ? { dismissed: checked.dismissed } : {}),
+      reviewedFiles: included,
+      skippedFiles: skipped,
+    };
+  }
+
+  /**
+   * Several review passes in parallel, each with a different emphasis (a "lens"), their findings merged and
+   * de-duplicated, then one sceptical verify pass over the merged set. Mirrors a panel of reviewers.
+   */
+  async reviewFilesFanOut(
+    request: string,
+    files: readonly ReviewFileDiff[],
+    mode: ReviewLearningMode,
+    lenses: readonly { focus: string }[] = REVIEW_LENSES,
+  ): Promise<ChangeReviewResult> {
+    const picked = await this.ports.pickConnection();
+    if (!('connection' in picked)) {
+      throw new Error(`${picked.reason} AI review needs a model: set one up under Settings, Connections and models (the Prompt Guide or Direct API).`);
+    }
+    const { text, included, skipped } = packFileDiffs(files);
+    if (included.length === 0) {
+      return { ok: true, summary: 'There was nothing to read.', findings: [], reviewedFiles: [], skippedFiles: skipped };
+    }
+    const passes = await Promise.all(lenses.map((lens) => this.ports.requester.structuredRequest(
+      picked.connection,
+      { feature: 'Change review', card: 'Change review' },
+      buildLensReviewPrompt(request, text, included, mode, lens.focus),
+      'kai_change_review_files',
+      FILES_REVIEW_JSON_SCHEMA,
+      (content) => parseFilesReview(content, included),
+    )));
+    const merged = mergeFindings(passes.map((pass) => pass.findings));
+    if (merged.length === 0) {
+      return {
+        ok: true,
+        summary: passes.map((pass) => pass.summary.trim()).filter(Boolean).join(' ') || 'No problems found.',
+        findings: [],
+        reviewedFiles: included,
+        skippedFiles: skipped,
+      };
+    }
+    const checked = await this.verifyFindings(picked.connection, request, text, merged);
+    return {
+      ok: checked.findings.every((finding) => finding.severity === 'low'),
+      summary: passes.map((pass) => pass.summary.trim()).filter(Boolean).join(' ').slice(0, MAX_TEXT),
+      findings: checked.findings,
+      // Recomputed: the dismissed findings may have been the only serious ones.
       ...(checked.dismissed > 0 ? { dismissed: checked.dismissed } : {}),
       reviewedFiles: included,
       skippedFiles: skipped,
@@ -301,6 +356,38 @@ export function packFileDiffs(files: readonly ReviewFileDiff[]): { text: string;
     included.push(file.path);
   }
   return { text: parts.join('\n\n'), included, skipped };
+}
+
+/** A lens prompt: the ordinary multi-file review prompt with one lens's focus appended to the system instructions. */
+export function buildLensReviewPrompt(request: string, diffText: string, files: readonly string[], mode: ReviewLearningMode, focus: string): { system: string; user: string } {
+  const prompt = buildFilesReviewPrompt(request, diffText, files, mode);
+  return { system: `${prompt.system}\n${focus}`, user: prompt.user };
+}
+
+const SEVERITY_RANK: Record<ReviewFinding['severity'], number> = { low: 0, medium: 1, high: 2 };
+
+const normalizeNote = (note: string): string => note.toLowerCase().trim().replace(/\s+/g, ' ');
+
+/**
+ * Merges the findings of several review passes into one list: findings about the same file with the same note are
+ * one finding, shown once at its first appearance but with the highest severity any pass gave it. Capped, like one
+ * reviewer's list.
+ */
+export function mergeFindings(passes: readonly (readonly ReviewFinding[])[]): ReviewFinding[] {
+  const merged: ReviewFinding[] = [];
+  const byKey = new Map<string, ReviewFinding>();
+  for (const finding of passes.flat()) {
+    const key = `${finding.file}\n${normalizeNote(finding.note)}`;
+    const existing = byKey.get(key);
+    if (existing) {
+      if (SEVERITY_RANK[finding.severity] > SEVERITY_RANK[existing.severity]) existing.severity = finding.severity;
+      continue;
+    }
+    const copy = { ...finding };
+    byKey.set(key, copy);
+    merged.push(copy);
+  }
+  return merged.slice(0, MAX_FINDINGS);
 }
 
 export function buildFilesReviewPrompt(request: string, diffText: string, files: readonly string[], mode: ReviewLearningMode): { system: string; user: string } {

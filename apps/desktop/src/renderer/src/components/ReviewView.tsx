@@ -67,6 +67,7 @@ export function ReviewView({ activeProject, conversation, reviewMode, onReviewCh
   const [ai, setAi] = useState<{ state: 'idle' | 'loading' | 'done' | 'error'; result?: ChangeReviewResult; error?: string }>({ state: 'idle' });
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [deepReview, setDeepReview] = useState(false);
 
   const conversationId = conversation?.id ?? null;
   const projectId = activeProject?.id ?? null;
@@ -163,7 +164,7 @@ export function ReviewView({ activeProject, conversation, reviewMode, onReviewCh
     if (!projectId || files.length === 0) return;
     setAi({ state: 'loading' });
     try {
-      const result = unwrap(await window.kaiDesktop.reviewChanges({ projectId, paths: files.map((file) => file.path).slice(0, MAX_REVIEW_FILES), mode: reviewMode }));
+      const result = unwrap(await window.kaiDesktop.reviewChanges({ projectId, paths: files.map((file) => file.path).slice(0, MAX_REVIEW_FILES), mode: reviewMode, fanOut: deepReview }));
       setAi({ state: 'done', result });
     } catch (caught) {
       setAi({ state: 'error', error: caught instanceof Error ? caught.message : 'The review could not be completed.' });
@@ -194,6 +195,7 @@ export function ReviewView({ activeProject, conversation, reviewMode, onReviewCh
             <UiButton type="button" className="secondary-button" onClick={() => void decideBoardReview('reject')}><Undo2 size={14} /><span>Reject</span></UiButton>
           </>}
           <UiButton type="button" className="secondary-button" disabled={loading} onClick={() => void load()}><RefreshCw size={14} /><span>Refresh</span></UiButton>
+          <UiButton type="button" className={deepReview ? 'primary-button' : 'secondary-button'} aria-pressed={deepReview} onClick={() => setDeepReview((on) => !on)} title="Review with several parallel lenses (slower, more thorough)"><Sparkles size={14} /><span>Deep</span></UiButton>
           <UiButton type="button" className="secondary-button" disabled={files.length === 0 || ai.state === 'loading'} onClick={() => void runAiReview()}><Sparkles size={14} /><span>{ai.state === 'loading' ? 'Reviewing…' : 'AI review'}</span></UiButton>
           <UiButton type="button" className="secondary-button" disabled={files.length === 0} onClick={() => void undoAll()}><Undo2 size={14} /><span>Undo all</span></UiButton>
         </>}

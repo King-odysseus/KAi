@@ -192,7 +192,7 @@ import {
 import { teamRecordQuerySchema, type TeamRecordQuery, type TeamRecordAdvice } from './team-record';
 import { experienceLevelSchema, memoryImprovementSuggestionReviewInputSchema, memoryImprovementSuggestionSchema, type MemoryImprovementSuggestion } from './experience';
 import { capabilityBundleSkillSchema, capabilityBundleSkillsInputSchema, type CapabilityBundle } from './capability-bundle';
-import { reviewChangesInputSchema, type ChangeReviewResult, type ReviewChangesInput } from './review';
+import { reviewChangesInputSchema, type ChangeReviewResult, type ReviewChangesInput, reviewFollowUpsInputSchema, type FollowUpSuggestion, type ReviewFollowUpsInput } from './review';
 import {
   evalCaseDeleteInputSchema,
   evalCaseInputSchema,
@@ -641,6 +641,7 @@ export const ipcChannels = [
   'studio:projects-list',
   'studio:project-archive',
   'studio:project-remove',
+  'studio:export-artifacts',
   'studio:project-link',
   'studio:project-folder',
   'studio:project-launch',
@@ -847,6 +848,7 @@ export const ipcChannels = [
   'files:todos',
   'review:change',
   'review:changes',
+  'review:follow-ups',
   'experiences:count',
   'experiences:report',
   'experiences:training-export',
@@ -916,6 +918,8 @@ export const ipcInputSchemas = {
       logRetentionEntries: z.number().int().min(100).max(100_000).optional(),
       checkTimeoutMinutes: z.number().int().min(1).max(180).optional(),
       diagnosticsEnabled: z.boolean().optional(),
+      fastMode: z.boolean().optional(),
+      fastModel: z.string().min(1).max(300).nullable().optional(),
       gatewayOwnHardware: z.boolean().optional(),
       gatewayEffort: z.enum(GATEWAY_EFFORTS).optional(),
       gatewayNoHelpers: z.boolean().optional(),
@@ -1133,6 +1137,7 @@ export const ipcInputSchemas = {
   'studio:projects-list': emptyInputSchema,
   'studio:project-archive': studioProjectArchiveInputSchema,
   'studio:project-remove': interviewProjectInputSchema,
+  'studio:export-artifacts': projectIdInputSchema,
   'studio:project-link': z.object({ projectId: z.string().min(1), linkedProjectId: z.string().min(1).nullable() }).strict(),
   'studio:project-folder': studioProjectFolderInputSchema,
   'studio:project-launch': studioProjectLaunchInputSchema,
@@ -1378,6 +1383,7 @@ export const ipcInputSchemas = {
   'files:todos': todoScanInputSchema,
   'review:change': z.object({ request: z.string().max(4_000), diff: z.string().max(100_000), mode: z.enum(['novice', 'intermediate', 'expert']) }).strict(),
   'review:changes': reviewChangesInputSchema,
+  'review:follow-ups': reviewFollowUpsInputSchema,
   'experiences:count': emptyInputSchema,
   'experiences:report': emptyInputSchema,
   'experiences:training-export': emptyInputSchema,
@@ -1617,6 +1623,8 @@ export interface SettingsUpdate {
   logRetentionEntries?: number;
   checkTimeoutMinutes?: number;
   diagnosticsEnabled?: boolean;
+  fastMode?: AppSettings['fastMode'];
+  fastModel?: AppSettings['fastModel'];
   mcpServers?: AppSettings['mcpServers'];
   directApi?: Partial<AppSettings['directApi']>;
   gatewayOwnHardware?: AppSettings['gatewayOwnHardware'];
@@ -1833,6 +1841,8 @@ export interface KaiDesktopBridge {
   studioArtifactText(input: StudioArtifactInput): Promise<IpcResponse<string | null>>;
   /** Saves the reviewed brief (including its coverage table) as a shareable Markdown file. */
   exportStudioBrief(projectId: string): Promise<IpcResponse<{ canceled: boolean; path?: string }>>;
+  /** Writes all of a project's Studio artifacts to one Markdown file chosen in a Save dialog. Returns null if cancelled. */
+  exportStudioArtifacts(projectId: string): Promise<IpcResponse<{ path: string; kinds: number } | null>>;
   /** Saves a hand edit of one artifact and flags everything that reads it as stale. */
   saveStudioArtifact(input: StudioArtifactSaveInput): Promise<IpcResponse<StudioArtifacts>>;
   /** The reference images for the project's look, and the description written from them. */
@@ -2234,6 +2244,8 @@ export interface KaiDesktopBridge {
   reviewChange(request: string, diff: string, mode: 'novice' | 'intermediate' | 'expert'): Promise<IpcResponse<string | null>>;
   /** Reads the diffs of several changed files and returns findings that each name their file. */
   reviewChanges(request: ReviewChangesInput): Promise<IpcResponse<ChangeReviewResult>>;
+  /** Parses an agent reply for FOLLOW_UP suggestions (out-of-scope work to start as its own run). */
+  reviewFollowUps(request: ReviewFollowUpsInput): Promise<IpcResponse<FollowUpSuggestion[]>>;
   experienceCount(): Promise<IpcResponse<number>>;
   experienceLearningReport(): Promise<IpcResponse<string>>;
   exportTrainingExamples(): Promise<IpcResponse<{ count: number; path: string } | null>>;

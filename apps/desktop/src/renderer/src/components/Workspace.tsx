@@ -97,6 +97,7 @@ import type {
   ConversationTurn,
   DirectApiCapability,
   FileVerificationState,
+  FollowUpSuggestion,
   ExecutionMode,
   GoalInput,
   ArchitectSplit,
@@ -598,6 +599,7 @@ export function WorkspaceView({
   const previousConversationIdRef = useRef<string | null>(null);
   const [pendingUser, setPendingUser] = useState<{ text: string; baseCount: number; images: Array<{ name: string; dataUrl: string }> } | null>(null);
   const [pendingSteers, setPendingSteers] = useState<PendingSteer[]>([]);
+  const [followUps, setFollowUps] = useState<FollowUpSuggestion[]>([]);
   const runAgent = selectedAgent;
   const runModel = selectedModel;
   const apiRun = executionMode === 'api';
@@ -1028,6 +1030,23 @@ export function WorkspaceView({
   const visibleConversationTurns = activeConversation?.turns ?? [];
   const planAwaitsApproval = selectedAutonomy === 'plan' && !running && !isAutoLikeIntent(taskIntent)
     && lastTurn?.role === 'assistant' && lastTurn.text.trim().length > 0 && dismissedPlanAt !== activeConversation?.updatedAt;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!lastTurn || lastTurn.role !== 'assistant' || !lastTurn.text.trim()) {
+      setFollowUps([]);
+      return;
+    }
+    void (async () => {
+      try {
+        const result = unwrap(await window.kaiDesktop.reviewFollowUps({ text: lastTurn.text }));
+        if (!cancelled) setFollowUps(result);
+      } catch {
+        if (!cancelled) setFollowUps([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [lastTurn?.id, lastTurn?.role, lastTurn?.text]);
 
   const optionsForPrompt = (text: string): WorkspaceSendOptions | undefined => {
     const namedSkills = skills
@@ -2574,6 +2593,22 @@ export function WorkspaceView({
           <EqualizerPanel projectId={activeProject.id} message={prompt} onFix={applyEqualizerFix} />
         )}
         {soundsLikeBigJob(prompt) && dismissedBigJob !== (activeConversation?.id ?? 'new') && <p className="composer-task-guidance" role="note">This sounds like a bigger job. <UiButton type="button" className="secondary-button" onClick={() => { try { window.sessionStorage.setItem('kai.buildDraft', prompt.trim()); } catch { /* Keep the draft in the composer if storage is unavailable. */ } setPrompt(''); onOpenBuild(); }}>Build it step by step</UiButton> <UiButton type="button" className="composer-text-button" onClick={() => setDismissedBigJob(activeConversation?.id ?? 'new')}>Dismiss</UiButton></p>}
+        {followUps.length > 0 && (
+          <div className="follow-up-suggestions" role="group" aria-label="Suggested follow-ups">
+            <span className="follow-up-suggestions__label">Suggested follow-ups</span>
+            {followUps.map((suggestion) => (
+              <UiButton
+                key={suggestion.title}
+                type="button"
+                className="secondary-button"
+                title={suggestion.prompt}
+                onClick={() => { onCreateConversation(suggestion.prompt); setFollowUps([]); }}
+              >
+                <span>{suggestion.title}</span>
+              </UiButton>
+            ))}
+          </div>
+        )}
         <Composer
           className={crewLog ? '!hidden' : ''}
           onFiles={(files) => void attachComposerFiles(files)}

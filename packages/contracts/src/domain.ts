@@ -456,6 +456,10 @@ export const appSettingsV1Schema = z
     agentTeam: agentTeamSchema.default(createDefaultAgentTeam),
     // The phone-sized remote console. Off by default; enabling it opens a loopback-only port.
     remote: remoteAccessSettingsSchema.default(createDefaultRemoteAccess),
+    // A one-switch "use a faster, lighter model for now" override. When on AND a fast model is chosen, it replaces the
+    // run's model until turned off. Off by default, so saved settings are unchanged.
+    fastMode: z.boolean().default(false),
+    fastModel: z.string().min(1).max(300).nullable().default(null),
   })
   .strict();
 

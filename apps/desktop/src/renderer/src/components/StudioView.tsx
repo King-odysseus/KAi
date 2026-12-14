@@ -1664,6 +1664,16 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
     }
   }
 
+  async function exportArtifacts(): Promise<void> {
+    if (!projectId) return;
+    try {
+      const saved = unwrap(await window.kaiDesktop.exportStudioArtifacts(projectId));
+      if (saved) setNotice(`Exported ${saved.kinds} artifacts to ${saved.path}`);
+    } catch (caught) {
+      setNotice(caught instanceof Error ? caught.message : 'The export failed.');
+    }
+  }
+
   async function generateOne(kind: ArtifactKind): Promise<void> {
     if (!projectId) return;
     setBusy('generate');
@@ -3330,6 +3340,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
             </p>
             <div className="page-actions">
               <UiButton type="button" className="secondary-button" onClick={() => void exportBrief()} disabled={busy !== null}>Export brief &amp; coverage</UiButton>
+              <UiButton type="button" className="secondary-button" disabled={!projectId} onClick={() => void exportArtifacts()} title="Save all of this project's artifacts to one Markdown file"><span>Export artifacts</span></UiButton>
               <UiButton type="button" className="primary-button" onClick={() => void generate()} disabled={busy !== null || !readiness?.ready} title="Write the artifacts that are missing or stale">
                 {busy === 'generate' ? <Loader2 className="spin" size={14} /> : <Wand2 size={14} />} Generate all
               </UiButton>

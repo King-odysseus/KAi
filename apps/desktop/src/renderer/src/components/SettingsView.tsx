@@ -769,6 +769,10 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
                 </fieldset>
               ))}
             </div>}
+            <NotificationToggle label="Fast mode" hint="Use a faster, lighter model for every run until you turn this off. The model you pick here replaces the run's normal model." checked={draft.fastMode} onChange={(fastMode) => setDraft({ ...draft, fastMode })} />
+            {draft.fastMode && <div className="field-grid">
+              <ModelField label="Fast model" value={draft.fastModel ?? ''} models={CLI_MODEL_SUGGESTIONS[draft.defaultAgent] ?? []} emptyLabel="Choose a model" onChange={(value) => setDraft({ ...draft, fastModel: value.trim() ? value.trim() : null })} />
+            </div>}
           </div>
           <div className="settings-subsection">
             <div className="settings-subsection-title"><span>Tray and notifications</span></div>

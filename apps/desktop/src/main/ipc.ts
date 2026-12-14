@@ -226,6 +226,9 @@ import { suggestPermissionRules } from './permission-setup';
 import { deferredToolSummary } from './deferred-tools';
 import { recheckReportItems } from './security-recheck';
 import { parseNextCheck, selfPacedInstruction } from './self-paced';
+import { followUpInstruction, parseFollowUps } from './follow-up';
+import { resolveFastModel } from './fast-mode';
+import { renderArtifactsMarkdown } from './artifact-export';
 import { suggestPermissionRules as suggestHistoryRules, type ApprovalLike } from './permission-suggestions';
 import { ComposerQueueStore } from './composer-queue-store';
 import type { PromptPresetStore } from './prompt-preset-store';
@@ -1008,6 +1011,19 @@ export function registerIpc(context: IpcContext): IpcRegistry {
       await fs.rm(path.join(context.paths.studio, 'projects', projectId), { recursive: true, force: true });
     }
     return null;
+  });
+  handle(context, 'studio:export-artifacts', async ({ projectId }, request) => {
+    const texts = await context.studio.artifactTexts(projectId);
+    const doc = renderArtifactsMarkdown('Project artifacts', texts);
+    const options = {
+      title: 'Export project artifacts', defaultPath: 'project-artifacts.md', filters: [{ name: 'Markdown', extensions: ['md'] }],
+    };
+    const owner = request.session?.window ?? context.getMainWindow();
+    const result = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return null;
+    await fs.writeFile(result.filePath, doc, 'utf8');
+    const kinds = Object.values(texts).filter((text) => typeof text === 'string' && text.trim().length > 0).length;
+    return { path: result.filePath, kinds };
   });
   handle(context, 'studio:project-folder', async ({ projectId }, request) =>
     chooseStudioProjectFolder(context, projectId, request.session));
@@ -1822,12 +1838,15 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'git:changes', async ({ projectId, path: filePath }) => gitChangedHunks(await projectPath(projectId), filePath));
   handle(context, 'files:todos', async ({ projectId }) => scanTodos(await projectPath(projectId)));
   handle(context, 'review:change', async ({ request: reviewRequest, diff, mode }) => context.changeReviewer.review(reviewRequest, diff, mode));
-  handle(context, 'review:changes', async ({ projectId, paths, request: reviewRequest, mode }) => {
+  handle(context, 'review:changes', async ({ projectId, paths, request: reviewRequest, mode, fanOut }) => {
     const root = await projectPath(projectId);
     const files: Array<{ path: string; diff: string }> = [];
     for (const filePath of [...new Set(paths)]) files.push({ path: filePath, diff: await gitDiffAgainstHead(root, filePath).catch(() => '') });
-    return context.changeReviewer.reviewFiles(reviewRequest ?? '', files, mode);
+    return fanOut
+      ? context.changeReviewer.reviewFilesFanOut(reviewRequest ?? '', files, mode)
+      : context.changeReviewer.reviewFiles(reviewRequest ?? '', files, mode);
   });
+  handle(context, 'review:follow-ups', async ({ text }) => parseFollowUps(text));
   handle(context, 'experiences:count', async () => (await context.experiences.list()).length);
   handle(context, 'experiences:report', async () => `${await context.experiences.learningReport()}\n\n${performanceReport(await context.runScores.list())}`);
   handle(context, 'experiences:training-export', async (_input, request) => {
@@ -2987,6 +3006,7 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
   // Autopilot tells its own cards how to use helpers, so the composer's choice is not added to those runs.
   const helpersNote = conversation.origin?.kind === 'autopilot' || conversation.origin?.kind === 'build' ? '' : `${helpersBriefing(request.helpers, executionMode)}\n\n`;
   let effectivePrompt = `${workingMethodBriefing()}\n\n${responseStyleBriefing(request.responseStyle)}\n\n${helpersNote}${longRunningCommandBriefing()}\n\n${buildSkillPrompt(selectedSkills, request.prompt)}`;
+  effectivePrompt = `${effectivePrompt}${followUpInstruction()}`;
   if (activeGoal) effectivePrompt = buildGoalPrompt(activeGoal, effectivePrompt);
   if (chipContext.text) effectivePrompt = `${chipContext.text}\n\n${effectivePrompt}`;
   const terminalTools = context.terminalMcp === true;
@@ -3099,6 +3119,9 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
   const autoPick = executionMode === 'cli' && !chosenModel
     ? autoCliModel(request, settings, selectedPaths.length, (level, agent) => escalatedLevel(level, agent, recentScores))
     : undefined;
+  const baseModel = chosenModel ?? autoPick?.model ?? settings.agentModels[request.agent];
+  // Fast mode, when on with a model chosen, replaces the run's model; otherwise this is exactly baseModel.
+  const effectiveModel = resolveFastModel(settings, baseModel);
   let execution: AgentExecutionResult;
   // CLI runs claim the project so other agents see the work; API runs are claimed by their memory session.
   const claimedProject = executionMode === 'cli' && (await cognitive1Ready(context))
@@ -3243,7 +3266,7 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
           preferences?.customPermissions,
           directSupervisor,
         )
-      : await context.agents.run(executionRequest, workRoot, resumeSessionId, emit, preferences?.customPermissions, chosenModel ?? autoPick?.model ?? settings.agentModels[request.agent], autoPick?.note, chipContext.imagePaths);
+      : await context.agents.run(executionRequest, workRoot, resumeSessionId, emit, preferences?.customPermissions, effectiveModel, autoPick?.note, chipContext.imagePaths);
 
     if (executionMode === 'cli' && resumeSessionId && isUnavailableCliSession(execution)) {
       // Some CLIs remove or expire sessions outside KAI. If resume failed before the agent produced any work, start
@@ -3277,7 +3300,7 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
         undefined,
         emit,
         preferences?.customPermissions,
-        chosenModel ?? autoPick?.model ?? settings.agentModels[request.agent],
+        effectiveModel,
         autoPick?.note,
         chipContext.imagePaths,
       );
@@ -3306,7 +3329,7 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
         sessionId ?? resumeSessionId,
         emit,
         preferences?.customPermissions,
-        chosenModel ?? autoPick?.model ?? settings.agentModels[request.agent],
+        effectiveModel,
         autoPick?.note,
         chipContext.imagePaths,
       ));
