@@ -1,5 +1,14 @@
 # KAI Agent Workbench — Updates
 
+## 2026-11-05
+
+### Follow-up chip row spacing (1.3.69)
+
+- **Suggested follow-ups no longer touch the label.** The row above the composer had no layout rule, so the first suggestion button sat flush against the "Suggested follow-ups" text. It now lays out as a flex row with an 8px gap that wraps cleanly on narrow panes.
+- **Dead style rule removed.** A `display: none` rule for the command chip rows in the main stylesheet was dead weight that only worked because a later theme file overrode it. It is deleted; the chip rows keep their normal flex layout.
+- **Key files:** `apps/desktop/src/renderer/src/workspace-polish.css`, `apps/desktop/src/renderer/src/styles.css`
+- **Other OS action:** Rebuilt the Windows installer (KAI-Setup-1.3.69.exe). Done on Windows.
+
 ## 2026-10-15
 
 ### Collapsed executable command groups
