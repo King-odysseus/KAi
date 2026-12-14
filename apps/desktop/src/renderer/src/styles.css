@@ -10097,11 +10097,6 @@ button.tool-call-head:hover strong { color: var(--mint); }
   background: var(--bg-panel);
 }
 
-.command-chip-row,
-.composer-footer {
-  display: none;
-}
-
 /* Structured assistant output mirrors the readable, action-oriented response surface. */
 .response-content {
   color: #c6bdf6;
