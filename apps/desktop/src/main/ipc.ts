@@ -194,6 +194,7 @@ import type { DesktopScheduler, ScheduledRunOutcome } from './scheduler';
 import type { DesktopWorkflowRunner } from './workflow-runner';
 import type { DesktopCrewRunner } from './crew-runner';
 import type { DesktopCrewInterview } from './crew-interview';
+import type { DesktopCrewLead } from './crew-lead';
 import type { CrewSupport } from './crew-support';
 import type { ConventionService } from './conventions-service';
 import type { DesignProfileService } from './design-profile';
@@ -323,6 +324,7 @@ export interface IpcContext {
   crew: DesktopCrewRunner;
   /** The short interview before a crew plans. */
   crewInterview: DesktopCrewInterview;
+  crewLead: DesktopCrewLead;
   crewSupport: CrewSupport;
   conventions: ConventionService;
   designProfiles: DesignProfileService;
@@ -950,6 +952,7 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     return context.crew.setRunOnItsOwn(runId, enabled, request.ownerWindowId);
   });
   handle(context, 'crew:interview', async ({ projectId, goal }) => context.crewInterview.run({ projectId, goal }));
+  handle(context, 'crew:lead-chat', async ({ projectId, message, history }) => context.crewLead.chat({ projectId, message, history }));
   handle(context, 'crew:approve', async ({ runId }, request) => context.crew.approve(runId, request.ownerWindowId));
   handle(context, 'crew:answer', async ({ runId, answer, guidance }, request) => context.crew.answer(runId, answer, guidance, request.ownerWindowId));
   handle(context, 'crew:pause', async ({ runId }) => context.crew.pause(runId));

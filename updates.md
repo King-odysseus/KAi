@@ -2,6 +2,12 @@
 
 ## 2026-12-16
 
+### Talk to the crew's Lead before it starts (1.3.75)
+
+- **Crew's Chat tab now works before a run exists.** Jump into Crew without going through Project Studio and you can talk the project through with the Lead first: say what you want, the Lead asks a few plain questions, and when it has enough it writes a brief. A "Hand this to the crew" button starts the crew straight from that brief. It uses the same Prompt-Guide model as the pre-plan interview, so it needs that model on; otherwise it says so and you can start the crew the ordinary way.
+- **Key files:** `packages/contracts/src/crew.ts`, `packages/contracts/src/ipc.ts`, `apps/desktop/src/main/crew-lead.ts`, `apps/desktop/src/main/ipc.ts`, `apps/desktop/src/main/index.ts`, `apps/desktop/src/preload/index.ts`, `apps/desktop/src/renderer/src/components/CrewLeadChat.tsx`, `apps/desktop/src/renderer/src/components/CrewView.tsx`, `apps/desktop/src/renderer/src/ops.css`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall. Pending on Windows.
+
 ### Whole-project tab polish (1.3.74)
 
 - **The "Whole project" tab of Build with me reads as a focused card.** The empty state had an oversized description box and a lot of dead space; the composer is now a sensible height and sits in a bordered "describe your project" card with a clearer lede, so the screen looks intentional before any features are drafted.

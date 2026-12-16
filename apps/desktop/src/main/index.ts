@@ -95,6 +95,7 @@ import { buildHelper } from './build-helper';
 import { commitBuildFiles, headCommit, pushBlockEnv, startBuildBranch, uncommittedFiles } from './build-safety';
 import { ruleBlock } from './crew-engine';
 import { DesktopCrewInterview } from './crew-interview';
+import { DesktopCrewLead } from './crew-lead';
 import { CrewRunStore } from './crew-store';
 import { CrewSupport } from './crew-support';
 import { ConventionService } from './conventions-service';
@@ -974,6 +975,15 @@ async function startApplication(): Promise<void> {
       return project ? readFile(path.join(project.path, '.kai', 'spec', 'brief.md'), 'utf8').catch(() => null) : null;
     },
   });
+  // The pre-run chat with the Lead, to flesh out a project before a crew exists. Same model help as the interview.
+  const crewLead = new DesktopCrewLead({
+    settings: () => settings.load(),
+    requester: learningTutor,
+    readBrief: async (projectId) => {
+      const project = (await ipcContext!.projects.list()).find((candidate) => candidate.id === projectId);
+      return project ? readFile(path.join(project.path, '.kai', 'spec', 'brief.md'), 'utf8').catch(() => null) : null;
+    },
+  });
   designProfileService = new DesignProfileService(path.join(paths.root, 'design-profile-picks.json'), specStore, {
     projects: async () => (await projects.list()).map((project) => ({ id: project.id, name: project.name, path: project.path })),
   });
@@ -1029,6 +1039,7 @@ async function startApplication(): Promise<void> {
     workflows: workflowRunner,
     crew: crewRunner,
     crewInterview,
+    crewLead,
     crewSupport,
     conventions: conventionService,
     designProfiles: designProfileService,

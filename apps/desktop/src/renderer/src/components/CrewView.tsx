@@ -26,6 +26,7 @@ import { crewLimitPolicy } from '../cost-visibility';
 import { collapseFeed } from '../crew-feed';
 import { CrewApprovals } from './CrewApprovals';
 import { CrewChat } from './CrewChat';
+import { CrewLeadChat } from './CrewLeadChat';
 import { CrewDone } from './CrewDone';
 import { CrewRoadmap } from './CrewRoadmap';
 import { hasModelTeam, readModelTeam, withTeamOnCrew } from '../model-team';
@@ -606,7 +607,9 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
                 onResume={() => void run(async () => unwrap(await window.kaiDesktop.resumeCrew(activeRun.id)))}
                 onStop={() => void run(async () => unwrap(await window.kaiDesktop.stopCrew(activeRun.id)))}
                 {...(onOpenConversation ? { onOpenConversation } : {})} />
-            : <div className="empty-list">Start a crew to chat with its Lead.</div>)}
+            : (activeProject
+              ? <CrewLeadChat projectId={activeProject.id} busy={working} onHandOff={(leadGoal) => { setGoal(leadGoal); void guardedAction(() => begin(leadGoal)); }} />
+              : <div className="empty-list">Open a project to talk to the Lead.</div>))}
           {tab === 'report' && <ReportTab run={activeRun} />}
         </>
       )}

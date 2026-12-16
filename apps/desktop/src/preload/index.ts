@@ -309,6 +309,7 @@ const bridge: KaiDesktopBridge = {
   revertCrewTask: (runId, taskId) => ipcRenderer.invoke('crew:revert', { runId, taskId }),
   stopCrewAsk: (runId) => ipcRenderer.invoke('crew:stop-ask', { runId }),
   crewInterview: (projectId, goal) => ipcRenderer.invoke('crew:interview', { projectId, goal }),
+  crewLeadChat: (projectId, message, history) => ipcRenderer.invoke('crew:lead-chat', { projectId, message, history }),
   setCrewExplainSimply: (runId, explainSimply) => ipcRenderer.invoke('crew:explain-simply', { runId, explainSimply }),
   findCrewPhases: (runId) => ipcRenderer.invoke('crew:find-phases', { runId }),
   pauseCrew: (runId) => ipcRenderer.invoke('crew:pause', { runId }),

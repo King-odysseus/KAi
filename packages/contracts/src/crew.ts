@@ -546,6 +546,34 @@ export const CREW_INTERVIEW_TEMPLATES: Record<CrewInterviewTopic, { question: st
 export const crewInterviewInputSchema = z.object({ projectId: z.string().min(1), goal: z.string().trim().min(1).max(4_000) }).strict();
 export type CrewInterviewInput = z.infer<typeof crewInterviewInputSchema>;
 
+/** One turn of the pre-run chat with the Lead: the person and the Lead, oldest first. */
+export const crewLeadTurnSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  text: z.string().trim().min(1).max(8_000),
+}).strict();
+export type CrewLeadTurn = z.infer<typeof crewLeadTurnSchema>;
+
+/** Talk to the Lead before a crew exists, to flesh out what to build. The last few turns travel with each message. */
+export const crewLeadChatInputSchema = z.object({
+  projectId: z.string().min(1),
+  message: z.string().trim().min(1).max(8_000),
+  history: z.array(crewLeadTurnSchema).max(16).default([]),
+}).strict();
+export type CrewLeadChatInput = z.infer<typeof crewLeadChatInputSchema>;
+
+/**
+ * The Lead's reply. `ready` turns true once it has enough to start, and `goal` is the brief it would hand the crew —
+ * the person can start the crew from it, or keep talking.
+ */
+export const crewLeadReplySchema = z.object({
+  reply: z.string().trim().min(1).max(8_000),
+  ready: z.boolean().default(false),
+  goal: z.string().max(8_000).default(''),
+  // Set when the chat could not run (the Prompt Guide model is off, or it did not answer), so the screen can say why.
+  note: z.string().max(400).default(''),
+}).strict();
+export type CrewLeadReply = z.infer<typeof crewLeadReplySchema>;
+
 /** New roles, agents, models or limits for a crew that already exists, applied from its next task on. */
 export const crewUpdateConfigInputSchema = z.object({ runId: z.string().min(1), config: crewConfigSchema }).strict();
 export type CrewUpdateConfigInput = z.infer<typeof crewUpdateConfigInputSchema>;

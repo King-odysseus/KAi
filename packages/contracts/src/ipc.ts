@@ -392,7 +392,7 @@ import {
 } from './terminal';
 import { planSchema, type Plan } from './plan';
 import { conventionsGetInputSchema, conventionsMuteInputSchema, conventionsReferenceInputSchema, conventionsRuleAddInputSchema, conventionsRuleRemoveInputSchema, designProfileApproveInputSchema, designProfileGenerateInputSchema, designProfilesGetInputSchema, type ConventionsState, type DesignProfileSummary } from './conventions';
-import { crewAnswerInputSchema, crewControlInputSchema, crewRemoveTaskInputSchema, crewDefaultsInputSchema, crewDesignInputSchema, crewFollowUpInputSchema, crewAcceptPhaseInputSchema, crewPauseAfterInputSchema, crewRevertInputSchema, type CrewRevertPreview, type CrewTaskDiff, crewDecideInputSchema, crewExplainSimplyInputSchema, crewInterviewInputSchema, type CrewInterview, crewKeepGoingInputSchema, crewRunOnItsOwnInputSchema, crewAwayInputSchema, type CrewAwayPolicy, crewMessageInputSchema, crewStartInputSchema, crewUpdateConfigInputSchema, type CrewAnswerInput, type CrewConfig, type CrewDesign, type CrewRun, type CrewStartInput } from './crew';
+import { crewAnswerInputSchema, crewControlInputSchema, crewRemoveTaskInputSchema, crewDefaultsInputSchema, crewDesignInputSchema, crewFollowUpInputSchema, crewAcceptPhaseInputSchema, crewPauseAfterInputSchema, crewRevertInputSchema, type CrewRevertPreview, type CrewTaskDiff, crewDecideInputSchema, crewExplainSimplyInputSchema, crewInterviewInputSchema, type CrewInterview, crewLeadChatInputSchema, type CrewLeadReply, type CrewLeadTurn, crewKeepGoingInputSchema, crewRunOnItsOwnInputSchema, crewAwayInputSchema, type CrewAwayPolicy, crewMessageInputSchema, crewStartInputSchema, crewUpdateConfigInputSchema, type CrewAnswerInput, type CrewConfig, type CrewDesign, type CrewRun, type CrewStartInput } from './crew';
 import { gitActionResultSchema, gitCheckoutInputSchema, gitGithubStateSchema, gitCommitInputSchema, gitCreateBranchInputSchema, gitCreateRepositoryInputSchema, gitBlameInputSchema, type GitBlameResult, type GitChangesResult, todoScanInputSchema, type TodoScanResult, gitCreateRepositoryResultSchema, gitDiffInputSchema, gitOverviewSchema, gitPullRequestInputSchema, gitPullRequestResultSchema, gitStageInputSchema, gitSyncInputSchema, gitTeamBranchInputSchema, gitTeamCloneInputSchema, type GitActionResult, type GitCreateRepositoryResult, type GitGithubState, type GitOverview, type GitRepositoryVisibility, type GitSyncAction } from './git';
 import { importAddCardsInputSchema, importScanInputSchema, type ImportReport } from './import';
 import { verificationOverviewSchema, verificationRunInputSchema, verificationRunSchema, type VerificationOverview, type VerificationRun } from './verification';
@@ -609,6 +609,7 @@ export const ipcChannels = [
   'crew:revert',
   'crew:stop-ask',
   'crew:interview',
+  'crew:lead-chat',
   'crew:explain-simply',
   'crew:find-phases',
   'crew:pause',
@@ -1105,6 +1106,7 @@ export const ipcInputSchemas = {
   'crew:revert': crewRevertInputSchema,
   'crew:stop-ask': crewControlInputSchema,
   'crew:interview': crewInterviewInputSchema,
+  'crew:lead-chat': crewLeadChatInputSchema,
   'crew:explain-simply': crewExplainSimplyInputSchema,
   'crew:find-phases': crewControlInputSchema,
   'crew:pause': crewControlInputSchema,
@@ -2082,6 +2084,7 @@ export interface KaiDesktopBridge {
   stopCrewAsk(runId: string): Promise<IpcResponse<CrewRun>>;
   /** Reads the goal (and any plan file it names) and returns the few questions worth asking before the crew plans. */
   crewInterview(projectId: string, goal: string): Promise<IpcResponse<CrewInterview>>;
+  crewLeadChat(projectId: string, message: string, history: CrewLeadTurn[]): Promise<IpcResponse<CrewLeadReply>>;
   /** Turns plain-language writing on or off for the Lead's replies. */
   setCrewExplainSimply(runId: string, explainSimply: boolean): Promise<IpcResponse<CrewRun>>;
   /** Asks the Lead what is still undone in the plan, for a crew that finished before it was checked. */
