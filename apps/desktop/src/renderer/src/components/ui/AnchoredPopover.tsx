@@ -36,12 +36,18 @@ export function AnchoredPopover({ anchorRef, open, onClose, width = 340, label, 
     };
     place();
     const frame = window.requestAnimationFrame(place);
+    // Scrolling the popover's own list (the project-file results) must not re-place it: re-measuring from the anchor
+    // as the inner list scrolled made the panel shrink. Only a scroll outside it re-anchors the panel to the page.
+    const onScroll = (event: Event): void => {
+      if (popoverRef.current?.contains(event.target as Node)) return;
+      place();
+    };
     window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       window.cancelAnimationFrame(frame);
       window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open, anchorRef, width]);
 

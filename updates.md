@@ -2,6 +2,13 @@
 
 ## 2026-12-16
 
+### Popover scroll and Settings nav highlight (1.3.72)
+
+- **The composer's "+" context menu no longer shrinks on scroll.** Scrolling the project-file results inside that menu (an `AnchoredPopover`) used to re-measure the panel from its anchor and collapse it; it now ignores scrolls that start inside the popover, so the list scrolls freely and only an outside/page scroll re-anchors it. (The model/agent pickers got the same fix in 1.3.71; this covers the other popover.)
+- **Clicking a Settings category highlights it.** The left nav's highlight is driven by `activeCategory`; a scroll-spy observer kept resetting it to the topmost ("General") header, which — now that Settings is an accordion with one open section — always won and made clicks feel dead. The observer now runs only while searching (where several sections show at once); in normal use the open section is the highlighted one.
+- **Key files:** `apps/desktop/src/renderer/src/components/ui/AnchoredPopover.tsx`, `apps/desktop/src/renderer/src/components/SettingsView.tsx`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall. Done on Windows.
+
 ### Composer polish, settings grouping and mode persistence (1.3.71)
 
 - **The composer matches the design everywhere.** The send button is the mint accent (it was rendering Flowbite blue), the option-menu triggers are quiet and borderless until hovered, and the box carries the 16px radius and soft shadow from the mockup. This rides the shared composer, so every surface picks it up.

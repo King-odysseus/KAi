@@ -565,8 +565,11 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
     }
   });
 
-  // The bar highlights the category being read, so it works as a map and not only as buttons.
+  // While searching, several sections are shown at once and the bar is a scroll-map that highlights the one being
+  // read. In normal use the page is an accordion with a single open section, so the open section IS the active one —
+  // a scroll-spy there only fought the click, resetting the highlight to the topmost (always "General") header.
   useEffect(() => {
+    if (!searching) return undefined;
     const elements = SETTINGS_CATEGORIES.flatMap((category) => document.getElementById(`settings-category-${category.id}`) ?? []);
     if (elements.length === 0 || typeof IntersectionObserver === 'undefined') return undefined;
     const observer = new IntersectionObserver((entries) => {
@@ -575,7 +578,7 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
     }, { rootMargin: '-120px 0px -60% 0px' });
     for (const element of elements) observer.observe(element);
     return () => observer.disconnect();
-  }, [openCategories, query]);
+  }, [openCategories, query, searching]);
 
   function discardDraft(): void {
     setDraft(settings);
