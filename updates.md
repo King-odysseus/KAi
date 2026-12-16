@@ -2,6 +2,15 @@
 
 ## 2026-12-16
 
+### Editor and board usability: collapsible files, word wrap, board pagination, crew layout (1.3.73)
+
+- **The file list in Learn & Code folds away.** A hide button in the file panel collapses it to a thin rail (with a show button) so the editor can take the full width; the choice is remembered.
+- **Word wrap in the editor.** A wrap toggle in the editor toolbar wraps long lines on demand and overrides the global Settings word-wrap switch; the choice is remembered.
+- **Project Studio board columns paginate.** A column with more than 15 cards shows 15 at a time with a small "x–y of n" pager, instead of one very long scroll. Drag-and-drop between columns is unchanged.
+- **Crew setup is tidier.** The three short optional command inputs (Project check, Run it with, Install it with) sit in a responsive grid that wraps, instead of each taking a full-width row.
+- **Key files:** `apps/desktop/src/renderer/src/components/CodeView.tsx`, `apps/desktop/src/renderer/src/components/StudioView.tsx`, `apps/desktop/src/renderer/src/components/CrewView.tsx`, `apps/desktop/src/renderer/src/ops.css`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall. Pending on Windows.
+
 ### Popover scroll and Settings nav highlight (1.3.72)
 
 - **The composer's "+" context menu no longer shrinks on scroll.** Scrolling the project-file results inside that menu (an `AnchoredPopover`) used to re-measure the panel from its anchor and collapse it; it now ignores scrolls that start inside the popover, so the list scrolls freely and only an outside/page scroll re-anchors it. (The model/agent pickers got the same fix in 1.3.71; this covers the other popover.)

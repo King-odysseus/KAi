@@ -9,6 +9,8 @@ import {
   FilePlus,
   Folder,
   FolderPlus,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRightOpen,
   Pencil,
   RefreshCw,
@@ -16,6 +18,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  WrapText,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
@@ -307,6 +310,21 @@ export function CodeView({
   const [notice, setNotice] = useState<string | null>(null);
   const [diskChanged, setDiskChanged] = useState<string | null>(null);
   const [editorReady, setEditorReady] = useState(false);
+  const [wrapOverride, setWrapOverride] = useState<boolean | null>(() => {
+    try {
+      const v = window.localStorage.getItem('kai.codeWordWrap');
+      return v === 'on' ? true : v === 'off' ? false : null;
+    } catch { return null; }
+  });
+  // The toolbar override wins over Settings when set.
+  const wordWrapOn = wrapOverride ?? Boolean(editorView?.wordWrap);
+
+  useEffect(() => {
+    try {
+      if (wrapOverride === null) window.localStorage.removeItem('kai.codeWordWrap');
+      else window.localStorage.setItem('kai.codeWordWrap', wrapOverride ? 'on' : 'off');
+    } catch { /* convenience only */ }
+  }, [wrapOverride]);
   /** The failure that stopped the editor starting, named so the panel can offer a retry instead of a stall. */
   const [editorError, setEditorError] = useState<string | null>(null);
   /** Bumped to create the editor again after a failure; Monaco remembers nothing about a failed load. */
@@ -348,6 +366,10 @@ export function CodeView({
     } catch {
       return DEFAULT_FILE_PANE_WIDTH;
     }
+  });
+  // The file list can be tucked away to give the editor the whole width, the same way the learning tutor already folds.
+  const [filesCollapsed, setFilesCollapsed] = useState(() => {
+    try { return window.localStorage.getItem('kai.codeFilesCollapsed') === 'true'; } catch { return false; }
   });
   const [learningPaneWidth, setLearningPaneWidth] = useState(() => {
     try {
@@ -766,10 +788,11 @@ export function CodeView({
     try {
       window.localStorage.setItem('kai.codeFilePaneWidth', String(filePaneWidth));
       window.localStorage.setItem('kai.learningPaneWidth', String(learningPaneWidth));
+      window.localStorage.setItem('kai.codeFilesCollapsed', String(filesCollapsed));
     } catch {
       // Remembering pane widths is a convenience only.
     }
-  }, [filePaneWidth, learningPaneWidth]);
+  }, [filePaneWidth, learningPaneWidth, filesCollapsed]);
 
   // A switch flipped in Settings repaints the open editor at once, with no reload.
   useEffect(() => {
@@ -777,6 +800,11 @@ export function CodeView({
     editorRef.current?.updateOptions(editorViewOptions(editorView));
     extrasRef.current?.setView(editorView);
   }, [editorReady, editorView]);
+
+  useEffect(() => {
+    if (!editorReady) return;
+    editorRef.current?.updateOptions({ wordWrap: wordWrapOn ? 'on' : 'off' });
+  }, [editorReady, editorView, wordWrapOn]);
 
   // Inline blame follows the file in view and is fetched again once it is saved (an unsaved file is skipped).
   const activeDirty = activePath ? Boolean(dirty[activePath]) : false;
@@ -2192,12 +2220,19 @@ export function CodeView({
     '--code-learning-pane-width': `${learningPaneWidth}px`,
   } as CSSProperties;
   return (
-    <div className={`code-view ${tutorOpen ? 'learning-open' : ''} ${codeResizing ? 'is-resizing' : ''}`} style={paneStyle}>
+    <div className={`code-view ${tutorOpen ? 'learning-open' : ''} ${filesCollapsed ? 'files-collapsed' : ''} ${codeResizing ? 'is-resizing' : ''}`} style={paneStyle}>
+      {filesCollapsed ? (
+        <aside className="code-sidebar collapsed" aria-label="Project files">
+          <UiButton type="button" className="icon-button compact" title="Show project files" aria-label="Show project files" onClick={() => setFilesCollapsed(false)}><PanelLeftOpen size={15} /></UiButton>
+        </aside>
+      ) : (
+      <>
       <aside className="code-sidebar" aria-label="Project files">
         <div className="code-sidebar-head">
           <label className="input-with-icon"><Search size={13} /><UiTextInput value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search files" aria-label="Search files" /></label>
           <UiButton type="button" className="icon-button compact" title="New file" aria-label="New file" onClick={() => void createFile()}><FilePlus size={14} /></UiButton>
           <UiButton type="button" className="icon-button compact" title="Refresh files" aria-label="Refresh files" onClick={() => { void loadTree(); void refreshGitChanges(); }}><RefreshCw size={14} /></UiButton>
+          <UiButton type="button" className="icon-button compact" title="Hide project files" aria-label="Hide project files" onClick={() => setFilesCollapsed(true)}><PanelLeftClose size={14} /></UiButton>
         </div>
         <div className="code-side-tabs" role="tablist" aria-label="Sidebar views">
           {([['files', 'Files'], ['recent', 'Recent'], ['todo', 'To-do'], ['problems', 'Problems']] as const).map(([id, label]) => (
@@ -2255,6 +2290,8 @@ export function CodeView({
         onDoubleClick={() => setFilePaneWidth(DEFAULT_FILE_PANE_WIDTH)}
         onKeyDown={(event) => resizeCodePaneWithKeyboard('files', event)}
       />
+      </>
+      )}
       <section className="code-main">
         <div className="code-tabs" role="tablist" aria-label="Open files">
           {openPaths.map((path) => (
@@ -2275,6 +2312,7 @@ export function CodeView({
           <span className="code-tabs-spacer" />
           {autoSave && <span className="code-autosave-status" role="status">Autosave on</span>}
           <UiButton type="button" className={`icon-button compact ${tutorOpen ? 'active' : ''}`} title={tutorOpen ? 'Hide learning tutor' : 'Show learning tutor'} aria-label={tutorOpen ? 'Hide learning tutor' : 'Show learning tutor'} onClick={() => setTutorOpen((current) => !current)}><PanelRightOpen size={14} /></UiButton>
+          <UiButton type="button" className={`icon-button compact ${wordWrapOn ? 'active' : ''}`} title={wordWrapOn ? 'Turn off word wrap' : 'Wrap long lines'} aria-label={wordWrapOn ? 'Turn off word wrap' : 'Wrap long lines'} onClick={() => setWrapOverride(!wordWrapOn)}><WrapText size={14} /></UiButton>
           <UiButton type="button" className="secondary-button" title={formatOnSave ? 'Format this file now (saving with Ctrl+S also formats it)' : 'Format this file now'} disabled={!activePath || formatting} onClick={() => void formatActive()}>
             {formatting ? <RefreshCw size={13} className="spin" /> : <Braces size={13} />}<span>Format</span>
           </UiButton>

@@ -1,4 +1,4 @@
-import { AlertTriangle, Archive, ArchiveRestore, ArrowLeft, Check, ChevronDown, Code2, Ellipsis, Eye, FileText, FolderOpen, FolderPlus, ImagePlus, LayoutGrid, Loader2, Maximize2, Minimize2, NotebookPen, Palette, PencilLine, Play, Plus, RefreshCw, RotateCcw, Search, Send, Settings, SkipForward, Sparkles, Square, Trash2, Users, Wand2 } from 'lucide-react';
+import { AlertTriangle, Archive, ArchiveRestore, ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Code2, Ellipsis, Eye, FileText, FolderOpen, FolderPlus, ImagePlus, LayoutGrid, Loader2, Maximize2, Minimize2, NotebookPen, Palette, PencilLine, Play, Plus, RefreshCw, RotateCcw, Search, Send, Settings, SkipForward, Sparkles, Square, Trash2, Users, Wand2 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AgentOrb } from './AgentOrb';
 import { deriveAgentActivity } from './AgentActivity';
@@ -79,6 +79,8 @@ import { FIRST_RUN_PROJECT_TYPES, firstRunIdea } from '../first-run-onboarding';
 import { NEW_TAB, readStudioArchitectSplit, writeStoredSplit } from './architect-settings';
 import { ArchitectParticipation } from './ArchitectControls';
 
+const BOARD_PAGE_SIZE = 15;
+
 /**
  * The board's column headings in words. The status is a camelCase identifier, so printing it raw gave "INPROGRESS" as
  * one word — the buckets were there, they just could not be read.
@@ -136,6 +138,45 @@ function restoredDraft(interview: InterviewState | null): { answers: string[]; s
 
 /** What each importance level is called on the screen. */
 const IMPORTANCE_LABEL: Record<'must' | 'worth' | 'skip', string> = { must: 'Needs deciding', worth: 'Worth settling', skip: 'Not needed' };
+
+function StudioBoardColumn({
+  status, cards, dropColumn, busy, onDragState, onDrop, renderCard,
+}: {
+  status: BoardStatus;
+  cards: BoardCard[];
+  dropColumn: BoardStatus | null;
+  busy: boolean;
+  onDragState: (over: boolean) => void;
+  onDrop: (cardId: string) => void;
+  renderCard: (card: BoardCard) => ReactNode;
+}): ReactNode {
+  const [page, setPage] = useState(0);
+  const pageCount = Math.max(1, Math.ceil(cards.length / BOARD_PAGE_SIZE));
+  // Clamp when cards move away so the displayed page stays within the column.
+  const current = Math.min(page, pageCount - 1);
+  const paged = cards.length > BOARD_PAGE_SIZE
+    ? cards.slice(current * BOARD_PAGE_SIZE, current * BOARD_PAGE_SIZE + BOARD_PAGE_SIZE)
+    : cards;
+  const start = cards.length === 0 ? 0 : current * BOARD_PAGE_SIZE + 1;
+  const end = Math.min(cards.length, (current + 1) * BOARD_PAGE_SIZE);
+  return (
+    <div className={`studio-column${dropColumn === status ? ' drop-target' : ''}`}
+      onDragOver={(event) => { if (!busy) { event.preventDefault(); onDragState(true); } }}
+      onDragLeave={() => onDragState(false)}
+      onDrop={(event) => { event.preventDefault(); onDragState(false); onDrop(event.dataTransfer.getData('text/plain')); }}>
+      <h3>{BOARD_STATUS_LABEL[status]} <span className="studio-count">{cards.length}</span></h3>
+      {paged.map((card) => renderCard(card))}
+      {cards.length === 0 && <p className="studio-note">Empty</p>}
+      {cards.length > BOARD_PAGE_SIZE && (
+        <div className="studio-column-pager">
+          <UiButton type="button" className="icon-button compact" aria-label="Previous cards" disabled={current === 0} onClick={() => setPage(current - 1)}><ChevronLeft size={14} /></UiButton>
+          <span>{start}–{end} of {cards.length}</span>
+          <UiButton type="button" className="icon-button compact" aria-label="More cards" disabled={current >= pageCount - 1} onClick={() => setPage(current + 1)}><ChevronRight size={14} /></UiButton>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * The Project Studio. The first part of it is the interview: one paragraph in, a short set of skippable questions,
@@ -4091,23 +4132,20 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                 {BOARD_STATUSES.map((status) => {
                   const cards = board.cards.filter((card) => card.status === status);
                   return (
-                    <div
+                    <StudioBoardColumn
                       key={status}
-                      className={`studio-column${dropColumn === status ? ' drop-target' : ''}`}
-                      onDragOver={(event) => { if (busy === null) { event.preventDefault(); setDropColumn(status); } }}
-                      onDragLeave={() => setDropColumn((current) => (current === status ? null : current))}
-                      onDrop={(event) => {
-                        event.preventDefault();
+                      status={status}
+                      cards={cards}
+                      dropColumn={dropColumn}
+                      busy={busy !== null}
+                      onDragState={(over) => { if (over) setDropColumn(status); else setDropColumn((prev) => (prev === status ? null : prev)); }}
+                      onDrop={(cardId) => {
                         setDropColumn(null);
-                        const cardId = event.dataTransfer.getData('text/plain');
                         const dragged = board.cards.find((card) => card.id === cardId);
                         if (dragged && dragged.status !== status && busy === null) void move(cardId, status);
                       }}
-                    >
-                      <h3>{BOARD_STATUS_LABEL[status]} <span className="studio-count">{cards.length}</span></h3>
-                      {cards.map((card) => <BoardCardView key={card.id} card={card} busy={busy !== null} onMove={move} onCheckUi={checkUi} onSetRoute={setRoute} onRememberApproach={rememberBlockedApproach} onOpenConversation={onOpenConversation} onLearn={(chosen) => { if (projectId) onLearnCard(chosen, projectId); }} />)}
-                      {cards.length === 0 && <p className="studio-note">Empty</p>}
-                    </div>
+                      renderCard={(card) => <BoardCardView key={card.id} card={card} busy={busy !== null} onMove={move} onCheckUi={checkUi} onSetRoute={setRoute} onRememberApproach={rememberBlockedApproach} onOpenConversation={onOpenConversation} onLearn={(chosen) => { if (projectId) onLearnCard(chosen, projectId); }} />}
+                    />
                   );
                 })}
               </div>

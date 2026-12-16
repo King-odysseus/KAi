@@ -188,6 +188,22 @@
   grid-template-columns: clamp(160px, var(--code-file-pane-width, 230px), 420px) 5px minmax(0, 1fr) 5px clamp(280px, var(--code-learning-pane-width, 360px), 760px);
 }
 
+/* With the file list folded away the resize handle is gone too, so the grid is just the thin rail and the editor. */
+.code-view.files-collapsed {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.code-view.files-collapsed.learning-open {
+  grid-template-columns: auto minmax(0, 1fr) 5px clamp(280px, var(--code-learning-pane-width, 360px), 760px);
+}
+
+.code-sidebar.collapsed {
+  width: 40px;
+  min-width: 40px;
+  align-items: center;
+  padding-top: 8px;
+}
+
 .code-view.is-resizing,
 .code-view.is-resizing * {
   cursor: col-resize !important;
@@ -3091,6 +3107,9 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 .crew-preview { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .crew-preview .crew-board, .crew-preview .crew-feed { opacity: 0.7; }
 .crew-start-row { display: grid; grid-template-columns: minmax(160px, 260px) minmax(0, 1fr); gap: 12px; align-items: end; }
+/* The three optional one-line commands are short, so they sit side by side when there is room and wrap when narrow,
+   instead of each taking a full-width row. */
+.crew-command-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
 
 .crew-board-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 12px; align-items: start; }
 .crew-board { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: 10px; min-width: 0; overflow-x: auto; padding-bottom: 4px; }
@@ -3323,6 +3342,8 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 .crew-view .workbench-notice > span { flex: 0 1 auto; }
 
 .crew-queued { opacity: 0.85; }
+
+.studio-column-pager { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 6px; color: var(--text-muted); font-size: 11px; }
 
 .studio-importance-reason { color: var(--text-dim); }
 .studio-importance-actions { display: inline-flex; gap: 4px; margin-left: 8px; }

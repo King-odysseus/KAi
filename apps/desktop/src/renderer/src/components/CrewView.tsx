@@ -546,15 +546,17 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
                   </label>
                   <label className="toggle-row"><span><strong>Show me the plan first</strong><small>The crew waits for your approval before it builds.</small></span><Switch checked={draft.approvePlan} onChange={(event) => updateDraft((current) => ({ ...current, approvePlan: event.target.checked }))} /></label>
                 </div>
-                <label className="workflow-field" htmlFor="crew-check"><span>Project check (optional)</span>
-                  <UiTextInput id="crew-check" value={draft.checkCommand} onChange={(event) => updateDraft((current) => ({ ...current, checkCommand: event.target.value }))} placeholder="For example: npm test. The project is not done until it passes." />
-                </label>
-                <label className="workflow-field" htmlFor="crew-run"><span>Run it with (optional)</span>
-                  <UiTextInput id="crew-run" value={draft.runCommand} onChange={(event) => updateDraft((current) => ({ ...current, runCommand: event.target.value }))} placeholder="For example: npm run dev. A finished crew then offers a Run button." />
-                </label>
-                <label className="workflow-field" htmlFor="crew-install"><span>Install it with (optional)</span>
-                  <UiTextInput id="crew-install" value={draft.installCommand} onChange={(event) => updateDraft((current) => ({ ...current, installCommand: event.target.value }))} placeholder="For example: npm run desktop:release. A finished crew then offers an Install button." />
-                </label>
+                <div className="crew-command-grid">
+                  <label className="workflow-field" htmlFor="crew-check"><span>Project check (optional)</span>
+                    <UiTextInput id="crew-check" value={draft.checkCommand} onChange={(event) => updateDraft((current) => ({ ...current, checkCommand: event.target.value }))} placeholder="e.g. npm test — not done until it passes" />
+                  </label>
+                  <label className="workflow-field" htmlFor="crew-run"><span>Run it with (optional)</span>
+                    <UiTextInput id="crew-run" value={draft.runCommand} onChange={(event) => updateDraft((current) => ({ ...current, runCommand: event.target.value }))} placeholder="e.g. npm run dev — offers a Run button" />
+                  </label>
+                  <label className="workflow-field" htmlFor="crew-install"><span>Install it with (optional)</span>
+                    <UiTextInput id="crew-install" value={draft.installCommand} onChange={(event) => updateDraft((current) => ({ ...current, installCommand: event.target.value }))} placeholder="e.g. npm run desktop:release — offers Install" />
+                  </label>
+                </div>
                 <div className="ops-actions">
                   <UiButton type="button" className="primary-button" disabled={working || interview === 'loading' || goal.trim().length === 0} onClick={() => void start()}><Play size={14} /><span>{interview === 'loading' ? 'Reading your goal…' : 'Start crew'}</span></UiButton>
                   <label className="crew-ask-first" title="The Lead reads your goal, and any plan file it names, and asks a few questions before it plans"><Switch checked={askFirst === 'on'} onChange={(event) => setAskFirst(event.target.checked ? 'on' : 'off')} /><span>Ask me a few questions first</span></label>
