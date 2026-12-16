@@ -80,9 +80,10 @@ export function ProjectPanel({ view, report, folder, busy, drafting, settings, c
     <section className={features.length ? 'bwm-card' : 'bwm-features-new'} aria-label="Features">
         <h2>Features</h2>
         {features.length === 0 ? <>
-          <p className="bwm-hint">The Planner turns your description into a list of features. You can edit the list before anything is built.</p>
+          <p className="bwm-features-lede">Describe your project and the Planner turns it into a feature list.</p>
+          <p className="bwm-hint">You can edit, reorder and remove features before anything is built.</p>
         <Composer>
-          <ComposerInput rows={8} className="!min-h-[220px]" aria-label="Describe the whole app" placeholder="Describe the whole app: what it is for, who uses it, and what it must be able to do" maxLength={8000} value={description} disabled={drafting || wand.enhancing} onChange={(event) => setDescription(event.target.value)} />
+          <ComposerInput rows={5} className="!min-h-[150px]" aria-label="Describe the whole app" placeholder="Describe the whole app: what it is for, who uses it, and what it must be able to do" maxLength={8000} value={description} disabled={drafting || wand.enhancing} onChange={(event) => setDescription(event.target.value)} />
           <ComposerToolbar actions={<>
             <PromptWandButton wand={wand} disabled={drafting} />
             <UiButton type="button" className="primary-button" disabled={drafting || wand.enhancing || !description.trim()} onClick={() => onDraft(description.trim())}>{drafting ? 'The Planner is drafting…' : 'Draft the features'}</UiButton>

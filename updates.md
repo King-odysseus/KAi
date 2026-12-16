@@ -2,6 +2,12 @@
 
 ## 2026-12-16
 
+### Whole-project tab polish (1.3.74)
+
+- **The "Whole project" tab of Build with me reads as a focused card.** The empty state had an oversized description box and a lot of dead space; the composer is now a sensible height and sits in a bordered "describe your project" card with a clearer lede, so the screen looks intentional before any features are drafted.
+- **Key files:** `apps/desktop/src/renderer/src/components/ProjectPanel.tsx`, `apps/desktop/src/renderer/src/ui-upgrade.css`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall. Pending on Windows.
+
 ### Editor and board usability: collapsible files, word wrap, board pagination, crew layout (1.3.73)
 
 - **The file list in Learn & Code folds away.** A hide button in the file panel collapses it to a thin rail (with a show button) so the editor can take the full width; the choice is remembered.

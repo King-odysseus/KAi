@@ -997,8 +997,9 @@ html[data-theme]:root .page-view .project-card.active .chip-button { background:
 .bwm-project-grid fieldset.bwm-options label { font-size: 12.5px; }
 /* The build boxes grow with what is in them, so a rewritten draft can be read whole. */
 .bwm-compose textarea, .bwm-features-new textarea { field-sizing: content; max-height: 14lh; }
-.bwm-features-new { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.bwm-features-new { display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 52rem; padding: 18px; border: 1px solid var(--border-soft); border-radius: 14px; background: var(--bg-panel); }
 .bwm-features-new h2 { margin: 0; font-size: 15px; }
+.bwm-features-lede { margin: 0; color: var(--text); font-size: 13px; font-weight: 600; }
 .bwm-features-new p { margin: 0; }
 .bwm-card > button, .bwm-task-report > button, .bwm-column > button { align-self: flex-start; }
 .bwm-card > form.bwm-actions { align-items: flex-end; }
