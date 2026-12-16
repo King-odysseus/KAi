@@ -1,5 +1,22 @@
 # KAI Agent Workbench — Updates
 
+## 2026-12-16
+
+### Claude Code-style conversation thread (1.3.70)
+
+- **The thread is borderless and quieter.** Per-turn "You"/"KAI" name labels are gone, the user's message is a borderless soft bubble, and the message action buttons (Branch, Rewind, Save to Brain, Save as recipe) reveal on hover instead of sitting on screen all the time. The composer no longer draws a border or colours that border by run state; a run's state now reads as a small coloured dot on the status line, and the box sits on a soft shadow. This change rides the shared composer, so every surface that uses it (Workspace, Crew, Studio, the Lead pane, Learn, Guided Build) picks it up.
+- **Tool activity reads as a timeline.** Edit, command and search rows lost their boxed cards and sit on a quiet left rail — red on a failed step — with the type icon as the node. File names in an edit or write row are tinted the theme's gold so the eye lands on what changed.
+- **Key files:** `apps/desktop/src/renderer/src/components/ui/Composer.tsx`, `apps/desktop/src/renderer/src/components/ActivityCard.tsx`, `apps/desktop/src/renderer/src/components/Workspace.tsx`, `apps/desktop/src/renderer/src/styles.css`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall. Done on Windows.
+
+### Live plan panel, auto-escalation and patch-failure feedback
+
+- **The plan is shown as it changes.** When a run updates its plan, a compact panel renders the current steps and their state, so you can see where the run is without opening the activity timeline.
+- **A stuck weak model hands off instead of stalling silently.** Weaker models now carry an "escalate when stuck" trait; when such a run stalls, it emits a blame-free notice that names the model and suggests moving to a stronger one or the Architect, rather than looping.
+- **Failed file edits explain themselves.** Every model tier now gets the closest-lines hint when an edit does not match, and a failed `apply_patch` names which operation of how many failed and which files were already applied, so the retry is targeted instead of a full resend.
+- **Key files:** `apps/desktop/src/main/model-tier.ts`, `apps/desktop/src/main/escalation.ts`, `apps/desktop/src/main/apply-patch.ts`, `apps/desktop/src/main/project-tools.ts`, `apps/desktop/src/main/direct-provider-runtime.ts`, `apps/desktop/src/renderer/src/components/PlanPanel.tsx`, `apps/desktop/src/renderer/src/plan-items.ts`
+- **Other OS action:** Included in the 1.3.70 build above. Done on Windows.
+
 ## 2026-11-05
 
 ### Follow-up chip row spacing (1.3.69)

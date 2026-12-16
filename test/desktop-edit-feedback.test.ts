@@ -88,11 +88,12 @@ describe('local model edit feedback', () => {
     expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('value = 2;   \n');
   });
 
-  it('adds nothing for a model that is not on the person’s own hardware', async () => {
+  it('gives the closest-lines hint to a model that is not on the person’s own hardware too', async () => {
     const { tools } = project({ 'a.js': 'const value = 2;\n' });
     tools.outputLimit = undefined;
     const missed = await tools.execute('replace_in_file', { path: 'a.js', old_text: 'const value = 1;', new_text: 'x' });
-    expect(failure(missed)).toBe('The exact old_text was not found in a.js.');
+    expect(failure(missed)).toContain('The exact old_text was not found in a.js.');
+    expect(failure(missed)).toContain('Closest lines 1-1:\n1: const value = 2;');
     expect(notice(await tools.execute('write_file', { path: 'a.js', content: 'const = ;\n' }))).toBe('');
   });
 

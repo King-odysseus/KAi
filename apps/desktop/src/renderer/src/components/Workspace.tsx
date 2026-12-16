@@ -132,6 +132,8 @@ import { UsageBanner } from './UsageView';
 import { confirmDialog, promptDialog } from './AppDialog';
 import { deriveAgentActivity } from './AgentActivity';
 import { ActivityCard } from './ActivityCard';
+import { PlanPanel } from './PlanPanel';
+import { latestPlanItems } from '../plan-items';
 import { currentStep, deriveActivitySteps } from '../activity-steps';
 import { BlockedActionsStrip } from './BlockedActionsStrip';
 import type { QueuedPrompt } from './composer-queue';
@@ -1817,6 +1819,7 @@ export function WorkspaceView({
     .slice(-50)
     .reverse();
   const recentEvents = (activeConversation?.events ?? []).slice(-40);
+  const currentPlan = latestPlanItems(activeConversation?.events ?? []);
   const latestConversationChanges = [...(activeConversation?.events ?? [])].reverse().find(
     (event): event is Extract<PersistedEvent, { type: 'turn.changes' }> => event.type === 'turn.changes' && event.files.length > 0,
   );
@@ -2275,6 +2278,7 @@ export function WorkspaceView({
             {/* The run in progress shows its changes as they happen; a finished one keeps them closed. */}
             {/* Commands and edits stay folded to one line while the run is live too; opening one is the reader's choice. */}
             {!trailingFolded && !liveParts && renderInlineEvents(trailingInlineEvents)}
+            <PlanPanel items={currentPlan} />
             {runDetails.length > 0 && (
               <section className="run-details" aria-label="Activity timeline">
                 <UiButton type="button" className="run-details-toggle" aria-expanded={showRunDetails} onClick={() => setShowRunDetails((current) => !current)}>
@@ -2884,7 +2888,7 @@ const MessageTurn = memo(function MessageTurn({ turn, speaker, brainReady, onSav
   return (
     <article className={`message ${turn.role}${partFirst ? '' : ' continued'}`}>
       {partFirst && <div className="message-role">
-        {turn.displaySource === 'kai' ? 'KAI' : turn.role === 'user' ? 'You' : speaker ?? 'KAI'}
+        <span className="message-role-label">{turn.displaySource === 'kai' ? 'KAI' : turn.role === 'user' ? 'You' : speaker ?? 'KAI'}</span>
         {turn.role === 'assistant' && brainReady && (
           <UiButton type="button" className="message-action" title="Save this answer to the C1 brain" aria-label="Save to Brain" onClick={() => onSaveToBrain(turn.text)}>
             <BookmarkPlus size={12} /><span>Save to Brain</span>

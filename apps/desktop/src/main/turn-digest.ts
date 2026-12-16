@@ -62,6 +62,8 @@ function lineFor(event: ToolCallLike): string | undefined {
     case 'write_file':
     case 'create_file':
       return path(input, failed, 'create');
+    case 'apply_patch':
+      return path(input, failed, 'edit') ?? (failed ? 'Failed to edit files' : 'Edited files');
     case 'replace_in_file':
     case 'multi_edit':
       return path(input, failed, 'edit');

@@ -11,6 +11,93 @@ afterEach(async () => {
 });
 
 describe('desktop project tool runtime', () => {
+  it('applies Codex patches across updates, additions and deletions', async () => {
+    const root = await fixtureProject();
+    const tools = new DesktopProjectToolRuntime(root);
+    await writeFile(path.join(root, 'src', 'main.ts'), 'first\r\nsecond\r\n');
+    await writeFile(path.join(root, 'old.ts'), 'old\n');
+    const result = await tools.execute('apply_patch', { patch: [
+      '*** Begin Patch',
+      '*** Update File: src/main.ts',
+      '@@ first locator',
+      '-first',
+      '+changed',
+      '@@ second locator',
+      ' changed',
+      '-second',
+      '+last',
+      '*** Add File: nested/new.ts',
+      '+created',
+      '*** Delete File: old.ts',
+      '*** End Patch',
+    ].join('\n') });
+    expect(result).toMatchObject({ ok: true, changedFile: { path: 'src/main.ts', action: 'edited' } });
+    expect(await readFile(path.join(root, 'src', 'main.ts'), 'utf8')).toBe('changed\r\nlast\r\n');
+    expect(await readFile(path.join(root, 'nested', 'new.ts'), 'utf8')).toBe('created');
+    await expect(readFile(path.join(root, 'old.ts'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(tools.policy('apply_patch', 'plan')).toMatchObject({ decision: 'deny' });
+    expect(tools.policy('apply_patch', 'ask')).toMatchObject({ decision: 'ask' });
+  });
+
+  it('leaves a patched file untouched when a later hunk fails', async () => {
+    const root = await fixtureProject();
+    const tools = new DesktopProjectToolRuntime(root);
+    const target = path.join(root, 'src', 'main.ts');
+    await writeFile(target, 'original\n');
+    const result = await tools.execute('apply_patch', { patch: '*** Begin Patch\n*** Update File: src/main.ts\n-original\n+changed\n@@ next\n-missing\n+replacement\n*** End Patch' });
+    expect(result).toMatchObject({ ok: false, output: { error: expect.stringContaining('No edits were applied') } });
+    const error = String((result.output as { error?: string }).error);
+    expect(error).toContain('apply_patch operation 1 of 1 (Update File src/main.ts) failed');
+    expect(await readFile(target, 'utf8')).toBe('original\n');
+  });
+
+  it('names the failing operation of a multi-operation patch and says the earlier ones applied', async () => {
+    const root = await fixtureProject();
+    const tools = new DesktopProjectToolRuntime(root);
+    await writeFile(path.join(root, 'src', 'main.ts'), 'first\n');
+    const result = await tools.execute('apply_patch', { patch: [
+      '*** Begin Patch',
+      '*** Add File: nested/new.ts',
+      '+created',
+      '*** Update File: src/main.ts',
+      '-missing context',
+      '+replacement',
+      '*** End Patch',
+    ].join('\n') });
+    expect(result).toMatchObject({ ok: false });
+    const error = String((result.output as { error?: string }).error);
+    expect(error).toContain('apply_patch operation 2 of 2 (Update File src/main.ts) failed');
+    expect(error).toContain('File operations 1-1 were already applied; do not resend them.');
+    expect(await readFile(path.join(root, 'nested', 'new.ts'), 'utf8')).toBe('created');
+    expect(await readFile(path.join(root, 'src', 'main.ts'), 'utf8')).toBe('first\n');
+  });
+
+  it('gives a near-miss edit its closest-lines hint even without an output limit', async () => {
+    const root = await fixtureProject();
+    const tools = new DesktopProjectToolRuntime(root);
+    expect(tools.outputLimit).toBeUndefined();
+    await writeFile(path.join(root, 'src', 'app.ts'), 'const serverPort = 3000;\nconst serverName = "kai";\n');
+    const replaced = await tools.execute('replace_in_file', { path: 'src/app.ts', old_text: 'const serverPORT = 3000;', new_text: 'const serverPort = 4000;' });
+    expect(replaced).toMatchObject({ ok: false, output: { error: expect.stringContaining('was not found') } });
+    expect(String((replaced.output as { error?: string }).error)).toContain('Closest lines 1-1:');
+    const multi = await tools.execute('multi_edit', { path: 'src/app.ts', edits: [{ old_text: 'const serverName = "kay";', new_text: 'const serverName = "KAI";' }] });
+    expect(multi).toMatchObject({ ok: false });
+    expect(String((multi.output as { error?: string }).error)).toContain('Closest lines 2-2:');
+  });
+
+  it('refuses patch additions over existing files and paths outside the project', async () => {
+    const root = await fixtureProject();
+    const tools = new DesktopProjectToolRuntime(root);
+    await writeFile(path.join(root, 'existing.ts'), 'original');
+    await expect(tools.execute('apply_patch', { patch: '*** Begin Patch\n*** Add File: existing.ts\n+changed\n*** End Patch' })).resolves.toMatchObject({
+      ok: false, output: { error: expect.stringContaining('already exists') },
+    });
+    expect(await readFile(path.join(root, 'existing.ts'), 'utf8')).toBe('original');
+    await expect(tools.execute('apply_patch', { patch: '*** Begin Patch\n*** Add File: ../outside.ts\n+changed\n*** End Patch' })).resolves.toMatchObject({
+      ok: false, output: { error: expect.stringContaining('escapes the active project') },
+    });
+  });
+
   it('will not tick plan steps done after edits were refused for plan mode and none were made', async () => {
     const root = await fixtureProject();
     const tools = new DesktopProjectToolRuntime(root);

@@ -24,6 +24,7 @@ import { buildGuard } from './build-guard';
 import { pushBlockEnv } from './build-safety';
 import { argumentHint, MAX_COMMAND_TIMEOUT_MS, repairToolArguments } from './tool-call-repair';
 import { matchEdit } from './edit-match';
+import { parseApplyPatch } from './apply-patch';
 import { planStateWord } from './plan-state';
 import { promisify } from 'node:util';
 
@@ -152,6 +153,8 @@ const writeFileInputSchema = z
     content: z.string().max(MAX_WRITE_TEXT),
   })
   .strict();
+
+const applyPatchInputSchema = z.object({ patch: z.string().min(1) }).strict();
 
 const multiEditInputSchema = z
   .object({
@@ -423,6 +426,19 @@ export const projectToolDefinitions = [
   },
   {
     type: 'function',
+    name: 'apply_patch',
+    description: 'Apply a Codex-style patch that can update, create or delete files in one atomic call.',
+    parameters: {
+      type: 'object',
+      properties: {
+        patch: { type: 'string', description: 'The full Codex V4A envelope, from *** Begin Patch to *** End Patch.' },
+      },
+      required: ['patch'],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: 'function',
     name: 'write_file',
     description: 'Write the full content of a project file, creating it or replacing it. Prefer replace_in_file or multi_edit for small changes to a large file.',
     parameters: {
@@ -647,7 +663,7 @@ export function isPublishingCommand(command: string): boolean {
 /** A plan step that begins like this says something will be changed. */
 const CHANGE_STEP = /^\s*(?:add|update|create|fix|implement|write|change|remove|delete|refactor|edit|rename|parse|store|wire|move|replace)\b/i;
 
-const EDIT_TOOLS = new Set(['replace_in_file', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file', 'apply_previewed_edit']);
+const EDIT_TOOLS = new Set(['replace_in_file', 'apply_patch', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file', 'apply_previewed_edit']);
 
 /** A file a text reader has no business opening, and which the refusal should name as such. */
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|bmp|ico|avif|tiff?)$/i;
@@ -860,9 +876,11 @@ export class DesktopProjectToolRuntime {
     return 'Before you finish: you changed files and have not checked them since. Run the project’s tests or build now, or say plainly why you cannot. Then give your answer.';
   }
 
-  /** Extra help after a missed edit, for a model on the person's own hardware; nothing for the others. */
+  /** Extra help after a missed edit: where the text it meant really is, for every model. A missed edit is where a
+   *  correction has to come from, and the closest-lines hint is what lets a strong model re-edit surgically instead of
+   *  stalling. It is length-capped in edit-feedback.ts, so it is cheap even for a large-context model. */
   private editHint(hint: () => string): string {
-    return this.outputLimit ? ` ${hint()}` : '';
+    return ` ${hint()}`;
   }
 
   /** A model that keeps writing a whole file out again spends its window on it, and drops lines as it goes. */
@@ -889,6 +907,7 @@ export class DesktopProjectToolRuntime {
       if (name === 'create_file') return await this.createFile(createFileInputSchema.parse(rawInput));
       if (name === 'list_files') return await this.listFiles(listFilesInputSchema.parse(rawInput));
       if (name === 'multi_edit') return await this.multiEdit(multiEditInputSchema.parse(rawInput));
+      if (name === 'apply_patch') return await this.applyPatch(applyPatchInputSchema.parse(rawInput));
       if (name === 'write_file') return await this.writeFile(writeFileInputSchema.parse(rawInput));
       if (name === 'preview_file_edit') return await this.previewFileEdit(writePreviewInputSchema.parse(rawInput));
       if (name === 'apply_previewed_edit') return await this.applyPreviewedEdit(applyPreviewInputSchema.parse(rawInput));
@@ -1306,6 +1325,35 @@ export class DesktopProjectToolRuntime {
       if (String(value.code) === '128') return { isRepository: false, changed: [], diff: '', note: 'This project is not a Git repository.' };
       throw new Error(`Could not review Git changes: ${(value.stderr || value.message || 'git diff failed').toString().trim()}`);
     }
+  }
+
+  private async applyPatch(input: z.infer<typeof applyPatchInputSchema>): Promise<ProjectToolExecution> {
+    const { ops } = parseApplyPatch(input.patch);
+    const results: ProjectToolExecution[] = [];
+    // Like multi_edit, every hunk for an update is prepared before that file is written.
+    // Earlier files may already have changed if a later file fails.
+    for (const [opIndex, op] of ops.entries()) {
+      try {
+        if (op.kind === 'add') results.push(await this.createFile({ path: op.path, content: op.content }));
+        else if (op.kind === 'delete') results.push(await this.deleteFile({ path: op.path }));
+        else {
+          if (op.hunks.some((hunk) => !hunk.oldText)) throw new Error(`an insertion needs context to locate it uniquely.`);
+          results.push(await this.multiEdit({
+            path: op.path,
+            edits: op.hunks.map((hunk) => ({ old_text: hunk.oldText, new_text: hunk.newText })),
+          }));
+        }
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        const applied = opIndex > 0 ? ` File operations 1-${opIndex} were already applied; do not resend them.` : '';
+        throw new Error(`apply_patch operation ${opIndex + 1} of ${ops.length} (${op.kind === 'update' ? 'Update File' : op.kind === 'add' ? 'Add File' : 'Delete File'} ${op.path}) failed: ${detail}${applied}`);
+      }
+    }
+    return {
+      ok: true,
+      output: { files: results.map((result) => result.output), summary: `Applied ${ops.length} file operation(s).` },
+      ...(results[0]?.changedFile ? { changedFile: results[0].changedFile } : {}),
+    };
   }
 
   private async multiEdit(input: z.infer<typeof multiEditInputSchema>): Promise<ProjectToolExecution> {

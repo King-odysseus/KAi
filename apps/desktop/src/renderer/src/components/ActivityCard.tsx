@@ -96,7 +96,7 @@ export function ActivityCard({ events, activity, running, paused, task, elapsedS
     return next;
   });
   return (
-    <section className="rounded-[var(--radius-card)] border border-[color:var(--border-soft)] bg-[var(--bg-shell)] p-1.5" aria-live="polite" aria-label="Agent activity">
+    <section className="rounded-[var(--radius-card)] bg-[var(--bg-shell)] p-1.5" aria-live="polite" aria-label="Agent activity">
       <div className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 text-[13px]">
         {paused ? <Pause size={14} className="text-[var(--waiting)]" aria-hidden="true" /> : stuck ? <AlertTriangle size={14} className="text-[var(--waiting)]" aria-hidden="true" /> : <Loader2 size={14} className="animate-spin text-[var(--accent)]" aria-hidden="true" />}
         <strong className="font-semibold text-[var(--text)]">{heading}</strong>

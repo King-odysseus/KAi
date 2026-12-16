@@ -27,7 +27,7 @@ const MAX_ACTION_CHARS = 160;
 const MAX_CHECK_CHARS = 1_800;
 const MAX_CARRIED_FILE_BYTES = 512 * 1024;
 
-const EDIT_TOOLS = new Set(['replace_in_file', 'multi_edit', 'write_file', 'create_file']);
+const EDIT_TOOLS = new Set(['replace_in_file', 'apply_patch', 'multi_edit', 'write_file', 'create_file']);
 const CHECK_TOOL = /^(?:run_command|diagnostics)$|^mcp_kai[-_]terminal_terminal_run$/;
 const UNCHANGED_NOTE = 'You already have these lines and they have not changed. They are earlier in this conversation, in a read_file result or in the working memory: use them. If you ask for them again you will be sent the text.';
 

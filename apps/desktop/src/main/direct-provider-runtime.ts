@@ -1,4 +1,7 @@
 import { isLeadRun, toolsForLead, leadToolAllowed } from './lead-run-policy';
+import { profileForModel, type ModelProfile } from './model-tier';
+import { escalationNotice, shouldEscalateOnStall } from './escalation';
+import { salvageToolCallsFromText } from './tool-call-salvage';
 import { LEAD_FINAL_ANSWER, LEAD_OWN_TOOL_ROUND_LIMIT, leadToolProgress, leadToolRoundLimit } from './lead-tool-progress';
 import { randomUUID } from 'node:crypto';
 import { trimAnthropicToolResults, trimChatToolResults, trimGeminiToolResults } from './context-trimming';
@@ -141,6 +144,7 @@ const SUBAGENT_WRITER_TOOLS: ReadonlySet<string> = new Set([
   'fetch_url',
   'project_search',
   'replace_in_file',
+  'apply_patch',
   'create_file',
   'multi_edit',
   'write_file',
@@ -540,6 +544,10 @@ export function closingSentences(text: string): string {
  */
 export function awaitsTheUser(text: string): boolean {
   return AWAITS_THE_USER.test(closingSentences(text));
+}
+
+export function acceptsNaturalStop(profile: Pick<ModelProfile, 'trustNaturalStop'>): boolean {
+  return profile.trustNaturalStop;
 }
 
 export function announcesUnfinishedWork(text: string): boolean {
@@ -1487,6 +1495,7 @@ export class DesktopDirectProviderRuntime {
       if (cancelledDuringRouting) return cancelledDuringRouting;
     }
 
+    const completionProfile = profileForModel(capability.model, capability.provider);
     const protocol = directProviderPreset(capability.provider).protocol;
     onEvent?.(noticeEvent(request, toolAccessNotice(request.autonomy)));
     const workloadSettings = await this.settings.load();
@@ -1513,6 +1522,7 @@ export class DesktopDirectProviderRuntime {
         request,
         projectRoot,
         { ...capability, baseUrl: anthropicBase },
+        completionProfile,
         apiKey,
         controller,
         watch,
@@ -1531,6 +1541,7 @@ export class DesktopDirectProviderRuntime {
           request,
           projectRoot,
           { ...capability, baseUrl: anthropicBase },
+          completionProfile,
           apiKey,
           controller,
           watch,
@@ -1552,6 +1563,7 @@ export class DesktopDirectProviderRuntime {
         request,
         projectRoot,
         capability,
+        completionProfile,
         apiKey,
         controller,
         onEvent,
@@ -1568,6 +1580,7 @@ export class DesktopDirectProviderRuntime {
         request,
         projectRoot,
         capability,
+        completionProfile,
         apiKey,
         controller,
         onEvent,
@@ -1584,6 +1597,7 @@ export class DesktopDirectProviderRuntime {
         request,
         projectRoot,
         capability,
+        completionProfile,
         apiKey,
         controller,
         onEvent,
@@ -1775,6 +1789,7 @@ export class DesktopDirectProviderRuntime {
             providerInput = 'Now resume the original task from where you paused. Keep working through its unfinished steps; do not stop after only addressing the interruption.';
             continue;
           }
+          if (acceptsNaturalStop(completionProfile) && !isLeadRun(request) && !forceFinalAnswer) break;
           // The plan is consulted first, because it answers the question the prose can only guess at: open items mean
           // the work is not done, whatever the wording of the reply looked like.
           const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
@@ -1794,7 +1809,7 @@ export class DesktopDirectProviderRuntime {
               continue;
             }
             // Ended, not failed: the words the model did write are kept, and this says why it stopped.
-            emit(lifecycleEvent(request, 'starting', UNFINISHED_STALL));
+            emit(lifecycleEvent(request, 'starting', shouldEscalateOnStall(completionProfile) ? escalationNotice(capability.displayName) : UNFINISHED_STALL));
           }
           break;
         }
@@ -1911,6 +1926,7 @@ export class DesktopDirectProviderRuntime {
     request: AgentRunRequest,
     projectRoot: string,
     capability: DirectApiCapability,
+    completionProfile: ModelProfile,
     apiKey: string,
     /** Already registered in `activeRuns` by `run()` before any of its own preflight awaits; reused here rather
      *  than minted fresh, so a cancel that landed during `run()`'s own setup is not lost. */
@@ -2136,6 +2152,38 @@ export class DesktopDirectProviderRuntime {
         emit(lifecycleEvent(request, 'running', 'Connected; waiting for model output.', 'waiting'));
         if (!response.body) throw new Error('The provider returned no streaming response body.');
 
+        const harmony = new HarmonyStreamSplitter();
+        const routeHarmony = ({ visible: deltaText, reasoning }: { visible: string; reasoning: string }): void => {
+          if (reasoning) {
+            if (!roundThinking && !roundText) emit(lifecycleEvent(request, 'running', 'The model is reasoning.', 'reasoning'));
+            roundThinking = true;
+            roundReasoning += reasoning;
+            timeline.firstReasoningContentAt ??= nowIso();
+            onEvent?.(thinkingEvent(request, reasoning));
+            recordThinking(events, request, reasoning, () => outputParts.join('').length);
+            if (thought?.feed(reasoning) !== undefined && cutLoops) {
+              looped ??= roundText.length;
+              loopKind = 'hidden reasoning';
+              return;
+            }
+          }
+          if (deltaText) {
+            timeline.firstVisibleAnswerAt ??= nowIso();
+            firstTextMs ??= Date.now() - performanceStartedAt;
+            if (!roundText) emit(lifecycleEvent(request, 'running', 'Writing an answer.', 'writing'));
+            // Text from an earlier round would otherwise run straight into this one ("...the files.I will...").
+            if (!roundText && outputParts.length > 0 && !/\s$/.test(outputParts.join('').slice(-1))) {
+              outputParts.push('\n\n');
+              onEvent?.(textEvent(request, '\n\n'));
+            }
+            roundText += deltaText;
+            outputParts.push(deltaText);
+            onEvent?.(textEvent(request, deltaText));
+            const visibleLoop = spoken?.feed(deltaText);
+            if (visibleLoop !== undefined && cutLoops) { looped = visibleLoop; loopKind = 'visible text'; }
+          }
+        };
+
         for await (const streamEvent of readSseEvents(response.body, streamIdleTimeout(capability))) {
           timeline.firstStreamEventAt ??= nowIso();
           if (streamEvent.data === '[DONE]') break;
@@ -2181,21 +2229,8 @@ export class DesktopDirectProviderRuntime {
           // round (a plan, a tool call) is kept rather than thrown away and answered with a nudge.
           if (reasoning && thought?.feed(reasoning) !== undefined && cutLoops) { looped ??= roundText.length; loopKind = 'hidden reasoning'; break; }
           const deltaText = chatContentText(delta?.content);
-          if (deltaText) {
-            timeline.firstVisibleAnswerAt ??= nowIso();
-            firstTextMs ??= Date.now() - performanceStartedAt;
-            if (!roundText) emit(lifecycleEvent(request, 'running', 'Writing an answer.', 'writing'));
-            // Text from an earlier round would otherwise run straight into this one ("...the files.I will...").
-            if (!roundText && outputParts.length > 0 && !/\s$/.test(outputParts.join('').slice(-1))) {
-              outputParts.push('\n\n');
-              onEvent?.(textEvent(request, '\n\n'));
-            }
-            roundText += deltaText;
-            outputParts.push(deltaText);
-            onEvent?.(textEvent(request, deltaText));
-            const visibleLoop = spoken?.feed(deltaText);
-            if (visibleLoop !== undefined && cutLoops) { looped = visibleLoop; loopKind = 'visible text'; break; }
-          }
+          routeHarmony(harmony.feed(deltaText));
+          if (looped !== undefined) break;
           const toolDeltas = chatToolDeltas(delta?.tool_calls);
           if (toolDeltas.length) {
             timeline.firstToolCallAt ??= nowIso();
@@ -2210,6 +2245,8 @@ export class DesktopDirectProviderRuntime {
           // Ran out of room mid-turn rather than finishing, so it has to be resumed instead of treated as the end.
           if (choice?.finish_reason === 'length') truncated = true;
         }
+
+        if (looped === undefined) routeHarmony(harmony.finish());
 
         providerDurationMs += Date.now() - requestStartedAt;
 
@@ -2263,6 +2300,24 @@ export class DesktopDirectProviderRuntime {
           errors.push('Lead ignored the request to finish and called tools after inspection ended. No further tools were run; choose another model or ask for one specific next action.');
           break;
         }
+        if (toolCalls.length === 0 && completionProfile.salvageToolCalls && roundText && !forceFinalAnswer && !isLeadRun(request)) {
+          const knownToolNames = new Set(chatToolDefinitions(providerToolsFor(request, [...builtinTools, ...externalToolDefinitions]))
+            .map((definition) => stringValue(asRecord(definition.function)?.name))
+            .filter((name): name is string => Boolean(name)));
+          const salvaged = salvageToolCallsFromText(roundText, knownToolNames);
+          if (salvaged.length) {
+            const firstIndex = Math.max(-1, ...pendingToolCalls.keys()) + 1;
+            toolCalls.push(...salvaged.map((call, i) => ({
+              key: String(firstIndex + i),
+              index: firstIndex + i,
+              callId: `salvaged-${providerRound}-${i}`,
+              name: call.name,
+              argumentsText: call.arguments,
+              argumentsKind: 'string',
+            })));
+            emit(lifecycleEvent(request, 'running', 'Calling a tool.', 'tool'));
+          }
+        }
         if (toolCalls.length === 0) {
           // Cut off mid-thought: the model spent the whole output budget working and never reached a word or a tool
           // call. That is an unfinished turn, so it is resumed rather than ended — ending it is what made a long,
@@ -2298,6 +2353,7 @@ export class DesktopDirectProviderRuntime {
             messages.push({ role: 'user', content: 'Resume the original task from where you paused. Continue its unfinished steps before you finish this run.' });
             continue;
           }
+          if (acceptsNaturalStop(completionProfile) && !isLeadRun(request) && !forceFinalAnswer) break;
           const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (!forceFinalAnswer && planned) {
             nudges += 1;
@@ -2317,7 +2373,7 @@ export class DesktopDirectProviderRuntime {
               continue;
             }
             // Ended, not failed: the words the model did write are kept, and this says why it stopped.
-            emit(lifecycleEvent(request, 'starting', UNFINISHED_STALL));
+            emit(lifecycleEvent(request, 'starting', shouldEscalateOnStall(completionProfile) ? escalationNotice(capability.displayName) : UNFINISHED_STALL));
           }
           break;
         }
@@ -2562,6 +2618,7 @@ ${describedToolPictureNote(told)}`;
     request: AgentRunRequest,
     projectRoot: string,
     capability: DirectApiCapability,
+    completionProfile: ModelProfile,
     apiKey: string,
     /** Already registered in `activeRuns` by `run()` before any of its own preflight awaits; reused here rather
      *  than minted fresh, so a cancel that landed during `run()`'s own setup is not lost. */
@@ -2775,6 +2832,7 @@ ${describedToolPictureNote(told)}`;
             messages.push({ role: 'user', content: [{ type: 'text', text: 'Resume the original task from where you paused. Continue its unfinished steps before you finish this run.' }] });
             continue;
           }
+          if (acceptsNaturalStop(completionProfile) && !isLeadRun(request) && !forceFinalAnswer) break;
           const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
@@ -2794,7 +2852,7 @@ ${describedToolPictureNote(told)}`;
               continue;
             }
             // Ended, not failed: the words the model did write are kept, and this says why it stopped.
-            emit(lifecycleEvent(request, 'starting', UNFINISHED_STALL));
+            emit(lifecycleEvent(request, 'starting', shouldEscalateOnStall(completionProfile) ? escalationNotice(capability.displayName) : UNFINISHED_STALL));
           }
           break;
         }
@@ -2889,6 +2947,7 @@ ${describedToolPictureNote(told)}`;
     request: AgentRunRequest,
     projectRoot: string,
     capability: DirectApiCapability,
+    completionProfile: ModelProfile,
     apiKey: string,
     /** Already registered in `activeRuns` by `run()` before any of its own preflight awaits; reused here rather
      *  than minted fresh, so a cancel that landed during `run()`'s own setup is not lost. */
@@ -3020,6 +3079,7 @@ ${describedToolPictureNote(told)}`;
             contents.push({ role: 'user', parts: [{ text: 'Resume the original task from where you paused. Continue its unfinished steps before you finish this run.' }] });
             continue;
           }
+          if (acceptsNaturalStop(completionProfile) && !isLeadRun(request) && !forceFinalAnswer) break;
           const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
@@ -3039,7 +3099,7 @@ ${describedToolPictureNote(told)}`;
               continue;
             }
             // Ended, not failed: the words the model did write are kept, and this says why it stopped.
-            emit(lifecycleEvent(request, 'starting', UNFINISHED_STALL));
+            emit(lifecycleEvent(request, 'starting', shouldEscalateOnStall(completionProfile) ? escalationNotice(capability.displayName) : UNFINISHED_STALL));
           }
           break;
         }
@@ -3697,9 +3757,9 @@ function availableBuiltinTools(runtime: DesktopProjectToolRuntime, request: Agen
 }
 
 /** Edits a run that carries itself on makes without asking. Deleting is left out: only Full access skips that question. */
-const AUTO_EDIT_TOOLS: ReadonlySet<string> = new Set(['replace_in_file', 'create_file', 'multi_edit', 'write_file', 'move_file', 'apply_previewed_edit']);
+const AUTO_EDIT_TOOLS: ReadonlySet<string> = new Set(['replace_in_file', 'apply_patch', 'create_file', 'multi_edit', 'write_file', 'move_file', 'apply_previewed_edit']);
 
-const MUTATING_PROJECT_TOOLS = new Set(['replace_in_file', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file', 'apply_previewed_edit']);
+const MUTATING_PROJECT_TOOLS = new Set(['replace_in_file', 'apply_patch', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file', 'apply_previewed_edit']);
 
 function providerToolName(definition: unknown): string | undefined {
   if (!definition || typeof definition !== 'object') return undefined;
@@ -4797,6 +4857,10 @@ async function executeToolCalls(
       };
     }
     emit(toolCallEvent(request, name, execution.ok ? 'completed' : 'failed', argumentsValue, execution.output, callId));
+    if (name === 'update_plan' && execution.ok) {
+      const items = (asRecord(execution.output)?.items);
+      if (Array.isArray(items)) emit(planUpdateEvent(request, { items }));
+    }
     if (execution.changedFile) {
       if (execution.changedFile.action === 'created') {
         emit({
@@ -4963,6 +5027,83 @@ function rememberChatToolCall(
 
 function chatToolDeltas(value: unknown): Array<Record<string, unknown>> {
   return Array.isArray(value) ? value.map((item) => asRecord(item)).filter((item): item is Record<string, unknown> => Boolean(item)) : [];
+}
+
+const HARMONY_TOKENS = ['<|channel|>', '<|message|>', '<|start|>', '<|end|>', '<|return|>', '<|constrain|>'];
+
+/** Splits Harmony and think blocks in chat content, retaining marker prefixes between SSE chunks. */
+export class HarmonyStreamSplitter {
+  private pending = '';
+  private harmony = false;
+  private inThink = false;
+  private lane: 'visible' | 'reasoning' | undefined = 'visible';
+  private header: 'role' | 'channel' | undefined;
+  private channel = '';
+
+  feed(text: string): { visible: string; reasoning: string } {
+    this.pending += text;
+    const result = { visible: '', reasoning: '' };
+    while (this.pending) {
+      // Think framing is independent of Harmony; only its closing tag is special inside it.
+      if (this.inThink) {
+        if (this.pending.startsWith('</think>')) {
+          this.pending = this.pending.slice('</think>'.length);
+          this.inThink = false;
+          continue;
+        }
+        if ('</think>'.startsWith(this.pending)) break;
+        result.reasoning += this.pending[0];
+        this.pending = this.pending.slice(1);
+        continue;
+      }
+      if (this.pending.startsWith('<think>')) {
+        this.pending = this.pending.slice('<think>'.length);
+        this.inThink = true;
+        continue;
+      }
+      // Before activation, other token-looking text belongs to an ordinary model's answer.
+      const tokens = this.harmony ? HARMONY_TOKENS : ['<|channel|>', '<|start|>'];
+      const token = tokens.find((candidate) => this.pending.startsWith(candidate));
+      if (token) {
+        this.pending = this.pending.slice(token.length);
+        this.harmony = true;
+        if (token === '<|channel|>') {
+          this.header = 'channel';
+          this.channel = '';
+          this.lane = undefined;
+        } else if (token === '<|start|>') {
+          this.header = 'role';
+          this.lane = undefined;
+        } else if (token === '<|message|>') {
+          if (this.header === 'channel') {
+            const channel = this.channel.trim().split(/\s+/)[0];
+            this.lane = channel === 'final' ? 'visible'
+              : ['analysis', 'commentary', 'thought'].includes(channel) ? 'reasoning' : undefined;
+          }
+          this.header = undefined;
+        } else if (token === '<|end|>' || token === '<|return|>') {
+          this.header = undefined;
+          this.lane = undefined;
+        }
+        continue;
+      }
+      // A trailing prefix may still become a token on the next feed. Never emit it early.
+      if ('<think>'.startsWith(this.pending)
+        || tokens.some((candidate) => candidate.startsWith(this.pending))) break;
+      const character = this.pending[0];
+      this.pending = this.pending.slice(1);
+      if (this.header === 'channel') this.channel += character;
+      else if (!this.header && this.lane) result[this.lane] += character;
+    }
+    return result;
+  }
+
+  finish(): { visible: string; reasoning: string } {
+    // An ordinary answer may end with a literal token prefix. Preserve it verbatim.
+    const visible = this.harmony || this.inThink ? '' : this.pending;
+    this.pending = '';
+    return { visible, reasoning: '' };
+  }
 }
 
 function chatContentText(value: unknown): string {
@@ -5247,6 +5388,18 @@ function recordThinking(events: PersistedEvent[], request: AgentRunRequest, text
 /** A piece of the model's reasoning as it streams: it goes to `onEvent` for the live view; `recordThinking` keeps it. */
 function thinkingEvent(request: AgentRunRequest, text: string): PersistedEvent {
   return { ...textEvent(request, text), channel: 'thinking' } as PersistedEvent;
+}
+
+function planUpdateEvent(request: AgentRunRequest, plan: Record<string, unknown>): PersistedEvent {
+  return {
+    schemaVersion: 1,
+    id: eventId(),
+    taskId: request.conversationId,
+    timestamp: nowIso(),
+    agent: request.agent,
+    type: 'plan.update',
+    plan,
+  };
 }
 
 function textEvent(request: AgentRunRequest, text: string): PersistedEvent {

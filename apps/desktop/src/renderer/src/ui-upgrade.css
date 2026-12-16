@@ -1,4 +1,19 @@
 /* Shared renderer chrome. Tokens come from the active KAi theme. */
+.plan-panel { padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg-panel); color: var(--text); font-size: 12px; }
+.plan-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.plan-panel-title { font-weight: 600; }
+.plan-panel-count { color: var(--text-dim); font-size: 11px; }
+.plan-panel-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.plan-panel-item { display: flex; align-items: flex-start; gap: 7px; min-width: 0; }
+.plan-panel-item > svg { flex: 0 0 auto; margin-top: 2px; }
+.plan-panel-item.is-pending { color: var(--text-muted); }
+.plan-panel-item.is-active { color: var(--text); font-weight: 600; }
+.plan-panel-item.is-done { color: var(--text-dim); }
+.plan-panel-item.is-done .plan-panel-text { text-decoration: line-through; }
+.plan-icon-active { color: var(--accent); }
+.plan-icon-done { color: var(--success, var(--text-muted)); }
+.plan-panel-text { min-width: 0; overflow-wrap: anywhere; }
+
 .kai-pill {
   max-width: 100%;
   min-height: 22px;
