@@ -29,8 +29,8 @@ const engines = [
   {
     name: 'universal-agent-proxy',
     packageName: 'universal-agent-proxy',
-    version: '1.9.3',
-    commit: 'a3e9221eed16ec297513f617043fa72e7e37b4fc',
+    version: '1.9.4',
+    commit: '0f8d39a60784d2c050e295ba02bf764d75a691b5',
     directoryNames: ['universal-agent-proxy', 'ClaudeCode-Proxy'],
     environmentVariable: 'KAI_UAP_ENGINE_ROOT',
     include: ['out', 'package.json', 'LICENSE'],
