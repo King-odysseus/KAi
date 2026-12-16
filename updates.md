@@ -2,6 +2,17 @@
 
 ## 2026-12-16
 
+### Composer polish, settings grouping and mode persistence (1.3.71)
+
+- **The composer matches the design everywhere.** The send button is the mint accent (it was rendering Flowbite blue), the option-menu triggers are quiet and borderless until hovered, and the box carries the 16px radius and soft shadow from the mockup. This rides the shared composer, so every surface picks it up.
+- **Learn's lesson history is a plain list.** The boxed, centred rows are now borderless and left-aligned, with a quiet hover.
+- **Suggested follow-ups breathe.** The chip row gained top and bottom padding so the buttons no longer sit flush against the composer.
+- **Settings group cleanly and the categories work.** The categories are an accordion — clicking one (including "Design tools", which previously felt dead because the scroll-spy immediately reset the highlight) opens only that one. Switches and buttons that led their row are left-aligned instead of floating to the right edge.
+- **Model pickers stop shrinking on scroll.** A two-finger scroll inside a popup menu no longer recomputes the menu off the trigger and collapses it; the list scrolls, and only an outside/page scroll closes it.
+- **The mode you picked survives new windows and relaunch.** Agent, execution, route, access, model, style and helpers already carried over; the chosen **connection** (gateway, Direct "my key", a local route) and the **reasoning effort** did not, and snapped back to the gateway default on a fresh window or an app relaunch. They are now remembered with the rest.
+- **Key files:** `apps/desktop/src/renderer/src/components/ui/Composer.tsx`, `apps/desktop/src/renderer/src/components/ui/OptionMenu.tsx`, `apps/desktop/src/renderer/src/components/SettingsView.tsx`, `apps/desktop/src/renderer/src/App.tsx`, `apps/desktop/src/renderer/src/styles.css`, `apps/desktop/src/renderer/src/controls.css`, `apps/desktop/src/renderer/src/ops.css`, `apps/desktop/src/renderer/src/workspace-polish.css`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall. Done on Windows.
+
 ### Claude Code-style conversation thread (1.3.70)
 
 - **The thread is borderless and quieter.** Per-turn "You"/"KAI" name labels are gone, the user's message is a borderless soft bubble, and the message action buttons (Branch, Rewind, Save to Brain, Save as recipe) reveal on hover instead of sitting on screen all the time. The composer no longer draws a border or colours that border by run state; a run's state now reads as a small coloured dot on the status line, and the box sits on a soft shadow. This change rides the shared composer, so every surface that uses it (Workspace, Crew, Studio, the Lead pane, Learn, Guided Build) picks it up.

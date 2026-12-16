@@ -89,8 +89,15 @@ export function OptionMenu<T extends string>({ ariaLabel, className = '', disabl
       const selected = options[selectedIndex]?.disabled ? -1 : selectedIndex;
       focusFrame = window.requestAnimationFrame(() => optionRefs.current[selected >= 0 ? selected : firstEnabledIndex]?.focus());
     }, 0);
+    // Scrolling the menu's own option list must not reposition it — recomputing maxHeight from the trigger's live
+    // position made the popup shrink as the list scrolled. Only an outside (page) scroll closes it, which is the
+    // expected behaviour for an anchored dropdown.
+    const onScroll = (event: Event): void => {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      setOpen(false);
+    };
     window.addEventListener('resize', positionMenu);
-    window.addEventListener('scroll', positionMenu, true);
+    window.addEventListener('scroll', onScroll, true);
     document.addEventListener('pointerdown', closeOnOutsidePointer);
     document.addEventListener('keydown', closeOnEscape);
     return () => {
@@ -98,7 +105,7 @@ export function OptionMenu<T extends string>({ ariaLabel, className = '', disabl
       if (measureFrame) window.cancelAnimationFrame(measureFrame);
       if (focusFrame) window.cancelAnimationFrame(focusFrame);
       window.removeEventListener('resize', positionMenu);
-      window.removeEventListener('scroll', positionMenu, true);
+      window.removeEventListener('scroll', onScroll, true);
       document.removeEventListener('pointerdown', closeOnOutsidePointer);
       document.removeEventListener('keydown', closeOnEscape);
     };

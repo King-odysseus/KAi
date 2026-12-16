@@ -249,6 +249,7 @@ html[data-theme]:root .compaction-banner {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  padding: 6px 0 12px;
 }
 
 .composer textarea { min-height: 54px; padding: 9px 11px 3px; color: var(--text); }

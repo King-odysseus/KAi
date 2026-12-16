@@ -82,7 +82,7 @@ export function ComposerSend({ label = 'Send message', title, onClick, disabled 
   sending?: boolean;
   icon?: ReactNode;
 }): ReactNode {
-  return <IconButton aria-label={label} title={title ?? label} variant="primary" type={submit ? 'submit' : 'button'} onClick={onClick} disabled={disabled} icon={sending ? <Loader2 className="spin" size={14} /> : (icon ?? <ArrowUp size={15} />)} />;
+  return <IconButton aria-label={label} title={title ?? label} variant="primary" className="kai-send" type={submit ? 'submit' : 'button'} onClick={onClick} disabled={disabled} icon={sending ? <Loader2 className="spin" size={14} /> : (icon ?? <ArrowUp size={15} />)} />;
 }
 
 /** Stop, shown while a run is going. */

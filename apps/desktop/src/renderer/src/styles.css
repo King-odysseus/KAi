@@ -1388,7 +1388,25 @@ button:disabled {
 }
 
 /* The shared composer box is borderless now, so give it a faint lift off the page. */
-.kai-composer { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), 0 8px 24px rgba(0, 0, 0, 0.18); }
+.kai-composer { border-radius: 16px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), 0 8px 24px rgba(0, 0, 0, 0.18); }
+
+/* The send button is KAI's mint accent with a dark glyph, like the design — not Flowbite blue. */
+.kai-send { border: 0 !important; background: var(--mint) !important; color: var(--bg-deep) !important; box-shadow: none !important; }
+.kai-send:not(:disabled):hover { background: var(--mint-strong) !important; }
+.kai-send svg { color: var(--bg-deep) !important; }
+.kai-send:disabled { opacity: 0.45; }
+
+/* The leading pickers read as quiet transparent chips, not boxed gray pills: no border or fill until hover. */
+.kai-composer .kai-option-menu > button {
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--text-muted) !important;
+}
+.kai-composer .kai-option-menu > button:hover,
+.kai-composer .kai-option-menu > button:focus-visible {
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+}
 
 .blocked-actions {
   margin-bottom: 10px;

@@ -582,14 +582,21 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
     setCardFeedback({});
   }
 
+  // Settings read as tabs: opening one category closes the others, so the page is never a long multi-section
+  // scroll and clicking a nav entry always visibly swaps what is shown.
+  const onlyOpen = (id: SettingsCategoryId, open: boolean): Record<SettingsCategoryId, boolean> =>
+    ({ general: false, connections: false, design: false, services: false, data: false, [id]: open });
+
   function toggleCategory(id: SettingsCategoryId): void {
-    setOpenCategories((current) => ({ ...current, [id]: !current[id] }));
+    const willOpen = !openCategories[id];
+    setOpenCategories(onlyOpen(id, willOpen));
+    if (willOpen) setActiveCategory(id);
   }
 
   function jumpToCategory(id: SettingsCategoryId): void {
     setQuery('');
     setActiveCategory(id);
-    setOpenCategories((current) => ({ ...current, [id]: true }));
+    setOpenCategories(onlyOpen(id, true));
     window.requestAnimationFrame(() => {
       document.getElementById(`settings-category-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });

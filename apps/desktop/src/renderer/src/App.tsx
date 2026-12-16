@@ -55,7 +55,7 @@ import type {
   PlaywrightViewportStatus,
   TeamPlanDraft,
 } from '@kai/contracts';
-import { compactThresholdFor, modelContextFor, experienceProfile, CLI_EFFORT_LEVELS, COMPACTION_WARNING_TOKENS, REASONING_LABEL, helperChoiceSchema, responseStyleSchema, effortFitsAgent, modelBelongsToOtherAgent, contextChipSchema, estimateConversationTokens, skillSummarySchema, THEME_MODES, themeFamily, architectSplitActive, boardCardSchema, RESPONSE_STYLES, HELPER_CHOICES, ACCESS_LEVELS, type ThemeMode } from '@kai/contracts';
+import { compactThresholdFor, modelContextFor, experienceProfile, CLI_EFFORT_LEVELS, COMPACTION_WARNING_TOKENS, REASONING_LABEL, helperChoiceSchema, responseStyleSchema, effortFitsAgent, modelBelongsToOtherAgent, contextChipSchema, estimateConversationTokens, skillSummarySchema, THEME_MODES, themeFamily, architectSplitActive, boardCardSchema, RESPONSE_STYLES, HELPER_CHOICES, ACCESS_LEVELS, REASONING_EFFORTS, type ThemeMode } from '@kai/contracts';
 import { StatusBar } from './components/StatusBar';
 import { hasArchitectConversation } from '@kai/contracts';
 import { applyColorOverrides, loadColorOverrides } from './custom-colors';
@@ -273,7 +273,7 @@ function loadLastTaskChoice(): { intent: TaskIntent; recipes: Record<string, str
 }
 
 /** The last composer choices used in any window, read once at startup for a window with no choices of its own. */
-function loadLastComposerChoice(): { autonomy?: AutonomyMode; agent?: AgentId; execution?: ExecutionMode; model?: string; style?: ResponseStyle; helpers?: HelperChoice } {
+function loadLastComposerChoice(): { autonomy?: AutonomyMode; agent?: AgentId; execution?: ExecutionMode; model?: string; style?: ResponseStyle; helpers?: HelperChoice; apiProvider?: string; reasoning?: ReasoningEffort | '' } {
   try {
     const raw: unknown = JSON.parse(window.localStorage.getItem(LAST_COMPOSER_CHOICE_KEY) ?? '{}');
     if (!raw || typeof raw !== 'object') return {};
@@ -286,6 +286,10 @@ function loadLastComposerChoice(): { autonomy?: AutonomyMode; agent?: AgentId; e
       ...(typeof value.model === 'string' ? { model: value.model } : {}),
       ...(typeof value.style === 'string' && RESPONSE_STYLES.includes(value.style as ResponseStyle) ? { style: value.style as ResponseStyle } : {}),
       ...(typeof value.helpers === 'string' && HELPER_CHOICES.includes(value.helpers as HelperChoice) ? { helpers: value.helpers as HelperChoice } : {}),
+      // The chosen connection (gateway, Direct "my key", a local route) and the reasoning effort are modes too, and a
+      // brand-new window or a relaunch must keep them rather than snapping back to the gateway default.
+      ...(typeof value.apiProvider === 'string' && value.apiProvider ? { apiProvider: value.apiProvider } : {}),
+      ...(REASONING_EFFORTS.includes(value.reasoning as ReasoningEffort) ? { reasoning: value.reasoning as ReasoningEffort } : {}),
     };
   } catch {
     return {};
@@ -1159,6 +1163,9 @@ export function App(): ReactNode {
           model: lastChoice.agent === startChoice.agent && lastChoice.execution === startChoice.execution ? lastChoice.model ?? '' : '',
           style: lastChoice.style ?? loadDefaultResponseStyle(),
           helpers: lastChoice.helpers ?? loadDefaultHelperChoice(),
+          // The connection and reasoning effort are modes too: a new window or relaunch keeps the last-used ones.
+          ...(lastChoice.apiProvider ? { apiProvider: lastChoice.apiProvider } : {}),
+          ...(lastChoice.reasoning && lastChoice.agent === startChoice.agent && lastChoice.execution === startChoice.execution ? { reasoning: lastChoice.reasoning } : {}),
           intent: lastTaskChoice.intent,
           recipes: lastTaskChoice.recipes,
         },
@@ -1383,11 +1390,14 @@ export function App(): ReactNode {
         model: modelChoices[`${executionMode}:${selectedAgent}`] ?? '',
         style: selectedWorkspaceStyle,
         helpers: selectedWorkspaceHelpers,
+        // The active draft's connection and reasoning effort, so a new window or relaunch restores them too.
+        apiProvider: activeComposerSelection?.apiProvider ?? '',
+        reasoning: activeComposerSelection?.reasoning ?? '',
       }));
     } catch {
       // Remembering the last choice is a convenience only.
     }
-  }, [applicationLoaded, executionMode, selectedAgent, selectedRoute, selectedAutonomy, modelChoices, selectedWorkspaceStyle, selectedWorkspaceHelpers]);
+  }, [applicationLoaded, executionMode, selectedAgent, selectedRoute, selectedAutonomy, modelChoices, selectedWorkspaceStyle, selectedWorkspaceHelpers, activeComposerSelection?.apiProvider, activeComposerSelection?.reasoning]);
 
   useEffect(() => {
     try {
