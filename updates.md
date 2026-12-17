@@ -2,6 +2,12 @@
 
 ## 2026-12-17
 
+### Hairline border on the message box (1.3.78)
+
+- **The chat message box now has a thin hairline border** across Workspace, Crew (chat and the Lead chat) and Build with me — the shared composer previously relied on a shadow alone. On focus it picks up a faint accent tint on the border. One shared rule (`.kai-composer`), so every composer matches.
+- **Key files:** `apps/desktop/src/renderer/src/styles.css`, `apps/desktop/src/renderer/src/ui-upgrade.css`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall. Pending on Windows.
+
 ### Lead chat centred, with a prompt enhancer (1.3.77)
 
 - **The Crew → Chat Lead conversation is now centred** — the intro card, the thread, and the message box all sit in a centred column with the composer at centre-bottom, instead of hugging the left edge.

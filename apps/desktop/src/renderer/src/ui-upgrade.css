@@ -274,8 +274,8 @@ html[data-theme]:root .history-search input {
 }
 
 /* The composer is where typing goes, so it says so with a surface tint instead of a brighter border. */
-.kai-composer { transition: background-color 120ms ease; }
-.kai-composer:focus-within { background: color-mix(in srgb, var(--accent) 6%, var(--bg-panel)); }
+.kai-composer { transition: background-color 120ms ease, border-color 120ms ease; }
+.kai-composer:focus-within { background: color-mix(in srgb, var(--accent) 6%, var(--bg-panel)); border-color: color-mix(in srgb, var(--accent) 30%, var(--border-soft)); }
 
 /* One line when empty, growing with what is typed, rather than a fixed multi-line well. */
 html[data-theme]:root .composer textarea {
