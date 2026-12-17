@@ -3,6 +3,7 @@ import { LoaderCircle, Play, Sparkles } from 'lucide-react';
 import type { CrewLeadTurn } from '@kai/contracts';
 import { unwrap } from '../types';
 import { AssistantMarkdown } from './AssistantMarkdown';
+import { PromptWandButton, usePromptWand } from './PromptWand';
 import { Composer, ComposerInput, ComposerSend, ComposerToolbar } from './ui/Composer';
 import { UiButton } from './UiButton';
 
@@ -24,6 +25,7 @@ export function CrewLeadChat({ projectId, busy, onHandOff }: {
   const [note, setNote] = useState<string | null>(null);
   const [goal, setGoal] = useState('');
   const bodyRef = useRef<HTMLDivElement>(null);
+  const wand = usePromptWand(message, setMessage, projectId);
 
   const send = async (): Promise<void> => {
     const text = message.trim();
@@ -71,6 +73,7 @@ export function CrewLeadChat({ projectId, busy, onHandOff }: {
         {sending && <div className="crew-lead-turn assistant pending"><LoaderCircle size={14} className="spin" /><span>The Lead is thinking…</span></div>}
         {note && <p className="crew-lead-note" role="status">{note}</p>}
         {error && <p className="crew-lead-error" role="alert">{error}</p>}
+        {wand.error && <p className="crew-lead-error" role="alert">{wand.error}</p>}
       </div>
 
       {goal && (
@@ -90,11 +93,14 @@ export function CrewLeadChat({ projectId, busy, onHandOff }: {
             aria-label="Message the Lead"
             placeholder="Say what you want to build, or answer the Lead…"
             value={message}
-            disabled={sending || busy}
+            disabled={sending || busy || wand.enhancing}
             onChange={(event) => setMessage(event.target.value)}
             onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(); } }}
           />
-          <ComposerToolbar actions={<ComposerSend submit label="Send" sending={sending} disabled={sending || busy || !message.trim()} />} />
+          <ComposerToolbar actions={<>
+            <PromptWandButton wand={wand} disabled={sending || busy} />
+            <ComposerSend submit label="Send" sending={sending} disabled={sending || busy || wand.enhancing || !message.trim()} />
+          </>} />
         </Composer>
       </form>
     </div>

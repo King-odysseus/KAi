@@ -2,6 +2,13 @@
 
 ## 2026-12-17
 
+### Lead chat centred, with a prompt enhancer (1.3.77)
+
+- **The Crew → Chat Lead conversation is now centred** — the intro card, the thread, and the message box all sit in a centred column with the composer at centre-bottom, instead of hugging the left edge.
+- **The message box has the prompt-enhancer wand** (the same one the Build-with-me composer uses). Type a rough prompt, hit the wand, and it rewrites it more clearly in the box; nothing is sent until you send it. The box locks while it rewrites, and any wand error shows inline.
+- **Key files:** `apps/desktop/src/renderer/src/ops.css` (centre the chat column via `align-items: center`), `apps/desktop/src/renderer/src/components/CrewLeadChat.tsx` (wire `usePromptWand` + `PromptWandButton` into the composer).
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall. Pending on Windows.
+
 ### Lead chat sits at the bottom, like the workspace (1.3.76)
 
 - **The Crew → Chat Lead conversation now reads like the main composer workspace.** The message box is pinned to the bottom of the panel and the conversation fills and scrolls above it, instead of everything bunching at the top with empty space below. The "Talk it through with the Lead first" intro still shows once and disappears after your first message.
