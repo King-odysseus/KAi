@@ -1,5 +1,13 @@
 # KAI Agent Workbench — Updates
 
+## 2026-12-17
+
+### Lead chat sits at the bottom, like the workspace (1.3.76)
+
+- **The Crew → Chat Lead conversation now reads like the main composer workspace.** The message box is pinned to the bottom of the panel and the conversation fills and scrolls above it, instead of everything bunching at the top with empty space below. The "Talk it through with the Lead first" intro still shows once and disappears after your first message.
+- **Key files:** `apps/desktop/src/renderer/src/ops.css` (scoped the Crew view to a flex column only while the Lead chat is open, via `:has(.crew-lead-chat)`, so the thread grows and the composer stays at the bottom; other crew tabs are untouched).
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall. Pending on Windows.
+
 ## 2026-12-16
 
 ### Talk to the crew's Lead before it starts (1.3.75)
