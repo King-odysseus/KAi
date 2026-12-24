@@ -5,6 +5,8 @@ import { UiButton } from '../UiButton';
 
 /** The range a picker list may take before its descriptions wrap instead of setting the width. */
 const MIN_MENU_WIDTH = 184;
+/** A list with stars and levels needs room for both beside a model's full name. */
+const MIN_STARRED_MENU_WIDTH = 264;
 const MAX_MENU_WIDTH = 352;
 
 export interface OptionMenuOption<T extends string> {
@@ -86,7 +88,8 @@ export function OptionMenu<T extends string>({ ariaLabel, className = '', disabl
       // and never run off the window. Measuring the rendered list is what made it jump to the window's left edge: the
       // inline max-width below was the whole viewport, so a long option description set the width instead of wrapping.
       const viewportWidth = window.innerWidth - margin * 2;
-      const width = Math.min(Math.max(MIN_MENU_WIDTH, trigger.width, Math.min(menu.scrollWidth, MAX_MENU_WIDTH)), MAX_MENU_WIDTH, Math.max(MIN_MENU_WIDTH, viewportWidth));
+      const minimum = onToggleStar ? MIN_STARRED_MENU_WIDTH : MIN_MENU_WIDTH;
+      const width = Math.min(Math.max(minimum, trigger.width, Math.min(menu.scrollWidth, MAX_MENU_WIDTH)), MAX_MENU_WIDTH, Math.max(minimum, viewportWidth));
       const left = Math.min(Math.max(margin, trigger.right - width), window.innerWidth - width - margin);
       const height = Math.min(menu.scrollHeight, window.innerHeight - margin * 2);
       const roomAbove = trigger.top - margin - 6;
