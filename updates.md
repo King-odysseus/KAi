@@ -10,6 +10,7 @@
 - **Runs can read the project's other conversations** and ask to leave a note in one. A note never starts a run there, is always put to you, and is refused while a run is on its own.
 - **Accessibility:** one heading per page, no skipped heading levels, labelled side panels, and copy buttons whose names match their words.
 - **A wider chat on wide screens.** The messages and the message box grow with the window (up to 80rem), as Claude's panel in VS Code does, and never get narrower than before.
+- **Crew page tidied.** The title and tabs no longer jump to the centre when you open Chat, the Lead chat uses the same width as the main chat, and the access choice is a compact dropdown on one line with both switches.
 - **Lighter styles:** 433 style rules that could never match are gone (about 3,250 lines), with every page checked by eye.
 - **Why:** the "what's left" list after the OpenCode round: O3, O9 and U14 in `docs/desktop/OPENCODE_ROUND_PLAN.md`, plus the CLI gaps in O7/O8.
 - **Key files:** `apps/desktop/src/main/agent-runtime.ts`, `automation.ts`, `history-tools.ts`, `direct-provider-runtime.ts`, `run-on-its-own-policy.ts`; `apps/desktop/src/renderer/src/components/AutomationSettings.tsx`, `SettingsView.tsx`; the renderer CSS files
