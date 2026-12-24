@@ -18,6 +18,12 @@ describe('the stall nudge budget', () => {
     expect(await nextUnfinishedNudge(4, 4, async () => 'finish')).toBeNull();
   });
 
+  it('gives strong models one nudge, capable two and weak four', () => {
+    expect(nudgeLimitFor(profileFor('strong'))).toBe(1);
+    expect(nudgeLimitFor(profileFor('capable'))).toBe(2);
+    expect(nudgeLimitFor(profileFor('weak'))).toBe(4);
+  });
+
   it('gives every tier at least one nudge', () => {
     for (const tier of ['strong', 'capable', 'weak'] as const) expect(nudgeLimitFor(profileFor(tier))).toBeGreaterThanOrEqual(1);
   });

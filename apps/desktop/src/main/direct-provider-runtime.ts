@@ -569,9 +569,12 @@ const UNFINISHED_WORK_NUDGE = 'Your turn ended with no tool call, so the work is
  */
 const MAX_UNFINISHED_NUDGES = 20;
 
-/** How many stall nudges a model gets before the person is asked. */
-export function nudgeLimitFor(_profile: Pick<ModelProfile, 'maxNudges'>): number {
-  return MAX_UNFINISHED_NUDGES;
+/**
+ * How many stall nudges a model gets before the person is asked: its profile's budget (a strong model needs few, a
+ * weak one more), never less than one and never more than the old flat cap. Real tool work resets the count.
+ */
+export function nudgeLimitFor(profile: Pick<ModelProfile, 'maxNudges'>): number {
+  return Math.min(MAX_UNFINISHED_NUDGES, Math.max(1, profile.maxNudges));
 }
 
 /**
