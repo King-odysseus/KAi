@@ -1,3 +1,4 @@
+import { enterAction, enterHint } from '../send-key';
 import { ChevronDown, ChevronRight, CircleHelp, ExternalLink, Play, Search, X } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { AssistantMarkdown } from './AssistantMarkdown';
@@ -317,7 +318,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
             // Enter sends and Shift+Enter adds a line, as in the Workspace; a key that confirms an input method does neither.
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (enterAction(event) === 'send') {
               event.preventDefault();
               void send(sentKind, text, route);
             }
@@ -345,7 +346,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
           )}
         />
       </Composer>
-      <small className="crew-empty crew-chat-hint">Enter to send · Shift+Enter for a new line</small>
+      <small className="crew-empty crew-chat-hint">{enterHint()}</small>
       {(error || wand.error) && <p className="studio-notice error" role="alert">{error || wand.error}</p>}
     </section>
   );

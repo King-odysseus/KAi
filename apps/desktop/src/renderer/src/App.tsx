@@ -1,3 +1,4 @@
+import { setSendKey } from './send-key';
 import { hydrateLeadConversation, leadChatTitle, leadResultReview, handoffResult, type LeadHandoff } from './components/lead-delivery';
 import { useLeadHandoff } from './components/use-lead-handoff';
 import { useLeadCompletion } from './components/use-lead-completion';
@@ -513,6 +514,8 @@ export function App(): ReactNode {
   const activeQuestion = globalPendingApprovals.find((approval) => approval.conversationId === activeConversationId && approval.options !== undefined);
   runningConversationIdsRef.current = runningConversationIds;
   shortcutsRef.current = bootstrap?.settings.shortcuts ?? {};
+  // U8: every message box in this window reads the chosen send key from here.
+  setSendKey(bootstrap?.settings.sendKey);
   shortcutSheetOpenRef.current = shortcutSheetOpen;
 
   const activeProject = bootstrap?.projects.find((project) => project.id === bootstrap.activeProjectId) ?? null;

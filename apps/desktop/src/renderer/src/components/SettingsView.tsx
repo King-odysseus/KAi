@@ -17,6 +17,7 @@ import type { AgentConfigImportPreview, AppSettings, ConnectorCatalogEntry, Memo
 import { confirmDialog } from './AppDialog';
 import { ModelField } from './ModelField';
 import { ShortcutEditor } from './ShortcutSheet';
+import { SEND_KEY_CHOICES } from '../send-key';
 import { shortcutConflicts } from '../shortcuts';
 import { unwrap } from '../types';
 
@@ -970,6 +971,7 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
             disabled={busy}
             onChange={(shortcuts) => setDraft((current) => ({ ...current, shortcuts }))}
           />
+          <SelectField label="Sending a message" value={draft.sendKey} onChange={(value) => setDraft({ ...draft, sendKey: value as AppSettings['sendKey'] })} options={SEND_KEY_CHOICES.map((choice) => ({ value: choice.value, label: `${choice.label} · ${choice.newline}` }))} />
           {shortcutConflictList.length > 0 && <FeedbackMessage feedback={{ kind: 'error', message: shortcutConflictList[0]! }} />}
           {cardSave('shortcuts', 'Save shortcuts', ['shortcuts'])}
         </section>

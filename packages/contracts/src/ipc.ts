@@ -929,6 +929,7 @@ export const ipcInputSchemas = {
       logRetentionEntries: z.number().int().min(100).max(100_000).optional(),
       checkTimeoutMinutes: z.number().int().min(1).max(180).optional(),
       formatAfterEdit: z.boolean().optional(),
+      sendKey: z.enum(['enter', 'ctrl-enter', 'shift-enter']).optional(),
       checkAfterEdit: z.boolean().optional(),
       diagnosticsEnabled: z.boolean().optional(),
       fastMode: z.boolean().optional(),
@@ -1648,6 +1649,7 @@ export interface SettingsUpdate {
   logRetentionEntries?: number;
   checkTimeoutMinutes?: number;
   formatAfterEdit?: boolean;
+  sendKey?: AppSettings['sendKey'];
   checkAfterEdit?: boolean;
   diagnosticsEnabled?: boolean;
   fastMode?: AppSettings['fastMode'];

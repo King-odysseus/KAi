@@ -1,3 +1,4 @@
+import { enterAction, enterHint } from '../send-key';
 import {
   AlertTriangle,
   BookOpen,
@@ -845,7 +846,7 @@ function ExplainBack({
             disabled={checking}
             onChange={(event) => setAnswer(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
+              if (enterAction(event) === 'send') {
                 event.preventDefault();
                 void submit();
               }
@@ -1031,7 +1032,7 @@ function TutorComposer({
               value={question}
               onChange={(event) => onQuestionChange(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
+                if (enterAction(event) === 'send') {
                   event.preventDefault();
                   if (!busy && !(scope === 'active-file' && !selection)) onAction('next-step');
                 }
@@ -1059,7 +1060,7 @@ function TutorComposer({
               actions={<ComposerSend label={busy ? 'Working' : response ? 'Ask' : 'Ask tutor'} sending={busy} disabled={busy || (scope === 'active-file' && !selection)} onClick={() => onAction('next-step')} />}
             />
           </Composer>
-          <p className="m-0 px-1 text-[11px] text-[var(--text-dim)]" title={selection?.filePath ?? undefined}>{contextLabel} · Enter to ask · Shift+Enter for a new line</p>
+          <p className="m-0 px-1 text-[11px] text-[var(--text-dim)]" title={selection?.filePath ?? undefined}>{contextLabel} · {enterHint('ask')}</p>
         </div>
       )}
     </div>

@@ -1,3 +1,4 @@
+import { enterAction, enterHint } from '../send-key';
 import { AlertTriangle, Archive, ArchiveRestore, ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Code2, Ellipsis, Eye, FileText, FolderOpen, FolderPlus, ImagePlus, LayoutGrid, Loader2, Maximize2, Minimize2, NotebookPen, Palette, PencilLine, Play, Plus, RefreshCw, RotateCcw, Search, Send, Settings, SkipForward, Sparkles, Square, Trash2, Users, Wand2 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AgentOrb } from './AgentOrb';
@@ -3276,7 +3277,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                         )}
                       </>
                     )}
-                    footer={<><span>Enter to send · Shift+Enter for a new line</span><span>Question {state.rounds.flatMap((round) => round.questions).length} of {interviewQuestionBudget(state)}</span></>}
+                    footer={<><span>{enterHint()}</span><span>Question {state.rounds.flatMap((round) => round.questions).length} of {interviewQuestionBudget(state)}</span></>}
                   />
                 </div>
               )}
@@ -3880,7 +3881,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                     value={planChatText}
                     onChange={(event) => setPlanChatText(event.target.value)}
                     onKeyDown={(event) => {
-                      if (event.key === 'Enter' && !event.shiftKey) {
+                      if (enterAction(event) === 'send') {
                         event.preventDefault();
                         void sendPlanChat();
                       }
@@ -4206,7 +4207,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
               sendTitle={readiness?.reason ?? 'Start the discussion'}
               enhancing={busy === 'enhance'}
               onEnhance={() => void enhanceIdea()}
-              footer={<><span>Enter to start · Shift+Enter for a new line</span><span>KAI will ask up to {STUDIO_MAX_QUESTIONS} questions, and more if you ask</span></>}
+              footer={<><span>{enterHint('start')}</span><span>KAI will ask up to {STUDIO_MAX_QUESTIONS} questions, and more if you ask</span></>}
             />
           </div>
         </div>
@@ -4429,7 +4430,7 @@ function StudioComposer({ value, onChange, onSubmit, placeholder, ariaLabel, dis
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (enterAction(event) === 'send') {
               event.preventDefault();
               if (sendable && !disabled) onSubmit();
             }

@@ -169,6 +169,7 @@ import { Textarea } from 'flowbite-react';
 import { UiTextInput } from './UiTextInput';
 import { GatewayFeedback } from './GatewayFeedback';
 import { parseComposerCommand, soundsLikeBigJob } from './composer-commands';
+import { enterAction, enterHint } from '../send-key';
 import { arrangeModelOptions, noteRecent, readModelPicks, saveModelPicks, toggleFavorite, type ModelPicks } from '../model-picks';
 import type { ModelLevel } from '@kai/contracts';
 export interface WorkspaceSendOptions {
@@ -2588,7 +2589,8 @@ export function WorkspaceView({
                 placeholder="Ask something off to the side, then come back to this conversation"
                 disabled={sideConversationRunning}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey) {
+                  const sideAction = enterAction(event, settings.sendKey);
+                  if (sideAction === 'send' || sideAction === 'steer') {
                     event.preventDefault();
                     if (sideDraft.trim() && !sideConversationRunning) { onAskSideQuestion(sideDraft.trim()); setSideDraft(''); }
                   }
@@ -2733,9 +2735,10 @@ export function WorkspaceView({
                 cycleAutonomy();
                 return;
               }
-              if (event.key === 'Enter' && !event.shiftKey) {
+              const action = enterAction(event, settings.sendKey, running);
+              if (action === 'send' || action === 'steer') {
                 event.preventDefault();
-                if ((event.altKey || event.ctrlKey || event.metaKey) && running) steerNow();
+                if (action === 'steer') steerNow();
                 else send();
               }
               if (event.key === 'Escape') {
@@ -2842,7 +2845,7 @@ export function WorkspaceView({
           {!leadBuilderEnabled && <p role="status" className="text-xs text-[var(--text-dim)]">Lead &amp; Builder is off · Regular chats with your selected model are still available.</p>}
           {responseCostEstimate && <p className="composer-cost-estimate" title={`Rough estimate for one model response on ${estimateModel}. Full agent runs can make multiple responses; context, caching, provider pricing, tools, and actual output change the bill.`}>Roughly ${responseCostEstimate.low < 0.01 ? responseCostEstimate.low.toFixed(4) : responseCostEstimate.low.toFixed(2)}–${responseCostEstimate.high < 0.01 ? responseCostEstimate.high.toFixed(4) : responseCostEstimate.high.toFixed(2)} per response <span>· full task may cost more</span></p>}
           {profile.explainAccess && <p className="access-hint" role="note"><ShieldCheck size={12} /><span><strong>{ACCESS_LEVELS.find((level) => level.value === selectedAutonomy)?.label}:</strong> {ACCESS_LEVELS.find((level) => level.value === selectedAutonomy)?.description}</span></p>}
-          <div className="composer-footer"><span>{running ? `Enter to queue${apiRun ? ' · Alt/Ctrl+Enter to steer' : ''}` : 'Enter to send · Shift+Enter for a new line'} · Shift+Tab to change access</span></div>
+          <div className="composer-footer"><span>{running ? `${enterHint('queue', settings.sendKey).split(' · ')[0]}${apiRun ? ` · ${settings.sendKey === 'ctrl-enter' ? 'Alt' : 'Alt/Ctrl'}+Enter to steer` : ''}` : enterHint('send', settings.sendKey)} · Shift+Tab to change access</span></div>
         </div>}
       </div>
     </div>

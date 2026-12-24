@@ -401,6 +401,8 @@ export const appSettingsV1Schema = z
     checkTimeoutMinutes: z.number().int().min(1).max(180).default(10),
     // After a model edits a file: run the project's own formatter on it, then check it and report its errors with the edit.
     formatAfterEdit: z.boolean().default(true),
+    /** Which key sends a composer message; the other Enter combinations start a new line. */
+    sendKey: z.enum(['enter', 'ctrl-enter', 'shift-enter']).default('enter'),
     checkAfterEdit: z.boolean().default(true),
     diagnosticsEnabled: z.boolean(),
     installedFeatures: z.array(z.string().min(1).max(100)).max(200).default([]),
@@ -754,6 +756,7 @@ export function createDefaultSettings(): AppSettings {
     logRetentionEntries: 2000,
     checkTimeoutMinutes: 10,
     formatAfterEdit: true,
+    sendKey: 'enter',
     checkAfterEdit: true,
     diagnosticsEnabled: true,
     localFirst: true,
