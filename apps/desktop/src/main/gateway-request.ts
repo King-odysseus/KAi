@@ -49,6 +49,7 @@ export async function withGatewayFields<T extends RequestInit>(url: string, init
     const folder = await projectScope.getStore()?.();
     if (folder) body.gateway_project = await gatewayProjectName(folder, settings.gatewayProjectNames);
     const effort = settings.gatewayEffort;
+    // The person's choice wins. Left at default, the runtime's effort for the model's level stays (request-effort.ts).
     if (effort && effort !== 'default') body.gateway_effort = effort;
     // The gateway lets this override its own effort setting, so it is never sent there.
     delete body.reasoning_effort;

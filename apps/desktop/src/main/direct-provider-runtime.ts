@@ -1,5 +1,6 @@
 import { isLeadRun, toolsForLead, leadToolAllowed } from './lead-run-policy';
-import { type ModelProfile } from './model-tier';
+import { type ModelProfile, type ModelTier } from './model-tier';
+import { chatEffortFields, isEffortRefusal, rememberEffortRefused, responsesEffortField } from './request-effort';
 import { resolvedModelProfile } from './model-evidence';
 import { escalationNotice, shouldEscalateOnStall } from './escalation';
 import { salvageToolCallsFromText } from './tool-call-salvage';
@@ -1710,6 +1711,7 @@ export class DesktopDirectProviderRuntime {
           emit,
           !forceFinalAnswer,
           availableBuiltinTools(toolRuntime, request),
+          completionProfile.tier,
         );
         timeline.httpResponseReceivedAt ??= nowIso();
         emit(lifecycleEvent(request, 'running', 'Connected; waiting for model output.', 'waiting'));
@@ -2164,6 +2166,7 @@ export class DesktopDirectProviderRuntime {
           builtinTools,
           toolRounds > 0 && !previousToolStepFailed && (request.reasoning === 'none' || request.reasoning === 'low') ? request.reasoning : undefined,
           forceFinalAnswer ? 'none' : 'auto',
+          completionProfile.tier,
         );
         timeline.httpResponseReceivedAt ??= nowIso();
         if (imagesBeforeSend && !hasImageParts(messages)) requestWatch.cause = 'a picture the model could not read was replaced by the vision model\'s description';
@@ -3384,11 +3387,14 @@ ${describedToolPictureNote(told)}`;
     builtinToolDefinitions: readonly unknown[] = projectToolDefinitions,
     routineReasoningEffort?: 'none' | 'low',
     toolChoice: 'auto' | 'none' = 'auto',
+    // The model's level, so the request carries an effort even when nobody chose one (Y3). Absent: the old behaviour.
+    effortTier?: ModelTier,
   ): Promise<Response> {
     const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
     const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
 
     const throttle = { waits: 0 };
+    let sendEffort = true;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       if (this.blindRuns.has(signal) && hasImageParts(messages)) await this.readImagesForModel(request, capability, messages, signal, emit);
@@ -3402,7 +3408,17 @@ ${describedToolPictureNote(told)}`;
             messages,
             stream: true,
             stream_options: { include_usage: true },
-            ...(routineReasoningEffort ? { reasoning_effort: routineReasoningEffort } : {}),
+            ...(!sendEffort ? {} : effortTier
+              ? chatEffortFields({
+                provider: capability.provider,
+                model: capability.model,
+                tier: effortTier,
+                ownGateway: (capability as DirectApiCapability & ModelRoute).host === 'own-hardware',
+                // A chosen none or low lowers only routine rounds (below); the first request keeps its full effort.
+                ...(request.reasoning && request.reasoning !== 'none' && request.reasoning !== 'low' ? { chosen: request.reasoning } : {}),
+                ...(routineReasoningEffort ? { routine: routineReasoningEffort } : {}),
+              })
+              : routineReasoningEffort ? { reasoning_effort: routineReasoningEffort } : {}),
             ...(includeTools
               ? { tools: chatToolDefinitions(providerToolsFor(request, [...builtinToolDefinitions, ...externalToolDefinitions])), tool_choice: toolChoice }
               : {}),
@@ -3431,6 +3447,13 @@ ${describedToolPictureNote(told)}`;
       // the request is made again without that counting as an attempt.
       if (isImageRefusal(response.status, detail) && hasImageParts(messages)) {
         await this.readImagesForModel(request, capability, messages, signal, emit);
+        attempt -= 1;
+        continue;
+      }
+      // A provider that refuses the effort field is asked again without it, and not sent it again this session.
+      if (sendEffort && isEffortRefusal(response.status, detail)) {
+        sendEffort = false;
+        rememberEffortRefused(capability.provider, capability.model);
         attempt -= 1;
         continue;
       }
@@ -3597,11 +3620,13 @@ ${describedToolPictureNote(told)}`;
     // Off only for the last round of a run that has hit its tool ceiling, so the model answers instead of calling more.
     toolsEnabled = true,
     builtinToolDefinitions: readonly unknown[] = projectToolDefinitions,
+    effortTier?: ModelTier,
   ): Promise<Response> {
     const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
     const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
 
     const throttle = { waits: 0 };
+    let sendEffort = effortTier !== undefined;
     // A plain string input has no room for an image.
     const items: object[] = Array.isArray(providerInput) ? providerInput as object[] : [];
 
@@ -3626,6 +3651,12 @@ ${describedToolPictureNote(told)}`;
                 ? [{ type: 'image_generation', model: 'gpt-image-2.5-flare', output_format: 'png' }] : []),
             ], tool_choice: 'auto' } : {}),
             ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
+            ...(sendEffort && effortTier ? responsesEffortField({
+              provider: capability.provider,
+              model: capability.model,
+              tier: effortTier,
+              ...(request.reasoning ? { chosen: request.reasoning } : {}),
+            }) : {}),
           }),
           signal,
         }, capability, request, apiKey, emit);
@@ -3651,6 +3682,12 @@ ${describedToolPictureNote(told)}`;
       // the request is made again without that counting as an attempt.
       if (isImageRefusal(response.status, detail) && hasImageParts(items)) {
         await this.readImagesForModel(request, capability, items, signal, emit);
+        attempt -= 1;
+        continue;
+      }
+      if (sendEffort && isEffortRefusal(response.status, detail)) {
+        sendEffort = false;
+        rememberEffortRefused(capability.provider, capability.model);
         attempt -= 1;
         continue;
       }

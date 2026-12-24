@@ -534,10 +534,39 @@ data: [DONE]
 
     expect(result.output).toBe('Read it.');
     expect(requests).toHaveLength(2);
-    expect(requests[0]).not.toHaveProperty('reasoning_effort');
+    // The first request asks at the model's level default (Y3), not the lowered routine effort.
+    expect(requests[0]).toMatchObject({ reasoning_effort: 'medium' });
     expect(requests[1]).toMatchObject({ reasoning_effort: 'low' });
     expect(result.performance?.timeline?.firstToolCallAt).toEqual(expect.any(String));
     expect((requests[1]!.messages as Array<Record<string, unknown>>).some((message) => message.tool_call_id === 'read-note')).toBe(true);
+  });
+
+  it('asks again without the effort field when the provider refuses it, and leaves it out from then on', async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    const server = http.createServer((request, response) => {
+      let raw = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk) => { raw += chunk; });
+      request.on('end', () => {
+        const body = JSON.parse(raw) as Record<string, unknown>;
+        requests.push(body);
+        if ('reasoning_effort' in body) {
+          response.writeHead(400, { 'Content-Type': 'application/json' });
+          response.end('{"error":{"message":"Unrecognized request argument supplied: reasoning_effort"}}');
+          return;
+        }
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end('data: {"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      });
+    });
+    const baseUrl = await listen(server);
+    const runtime = new DesktopDirectProviderRuntime(settingsPort(chatProviderSettings(baseUrl, 'deepseek', 'deepseek-effort-refuser')), credentialPort('provider.deepseek', 'test'));
+    const result = await runtime.run(runRequest(), isolatedProjectRoot);
+    expect(result.output).toBe('Done.');
+    expect(requests.map((body) => body.reasoning_effort)).toEqual(['medium', undefined]);
+    await runtime.run(runRequest(), isolatedProjectRoot);
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).not.toHaveProperty('reasoning_effort');
   });
 
   it('uses full effort after a failed routine tool step', async () => {
@@ -560,8 +589,8 @@ data: [DONE]
     await runtime.run({ ...runRequest(), reasoning: 'none' }, isolatedProjectRoot);
 
     expect(requests).toHaveLength(2);
-    expect(requests[0]).not.toHaveProperty('reasoning_effort');
-    expect(requests[1]).not.toHaveProperty('reasoning_effort');
+    expect(requests[0]).toMatchObject({ reasoning_effort: 'medium' });
+    expect(requests[1]).toMatchObject({ reasoning_effort: 'medium' });
   });
 
   it('keeps a DeepSeek run going past its per-request tool limit instead of handing the task back', async () => {

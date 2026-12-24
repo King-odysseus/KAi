@@ -56,6 +56,13 @@ describe('gateway request fields', () => {
     expect(bodyOf(sent)).toEqual({ model: 'gateway/coding', gateway_effort: 'max' });
   });
 
+  it('keeps the effort for the model\'s level when the person left it to default, and replaces it when they chose', async () => {
+    configure();
+    expect(bodyOf(await withGatewayFields(URL_CHAT, init({ gateway_effort: 'low' })))).toMatchObject({ gateway_effort: 'low' });
+    configure({ gatewayEffort: 'high' });
+    expect(bodyOf(await withGatewayFields(URL_CHAT, init({ gateway_effort: 'low' })))).toMatchObject({ gateway_effort: 'high' });
+  });
+
   it('leaves other routes, and everything before startup has set it up, as they were', async () => {
     const before = init({ reasoning_effort: 'low' });
     expect(await withGatewayFields(URL_CHAT, before)).toBe(before);
