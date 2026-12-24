@@ -1160,6 +1160,17 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
                 options={GATEWAY_EFFORTS.map((value) => ({ value, label: GATEWAY_EFFORT_LABEL[value] }))}
                 onChange={(value) => setDraft({ ...draft, gatewayEffort: value as AppSettings['gatewayEffort'] })}
               />
+              <TextField
+                label="Hand a stuck model's work to (model id, blank for nobody)"
+                value={draft.escalationModel ?? ''}
+                onChange={(value) => setDraft({ ...draft, escalationModel: value.trim() ? value.slice(0, 200) : null })}
+              />
+              <NotificationToggle
+                label="Allow handing over to a paid model"
+                hint="Off: a stalled run is handed over only on your own gateway, where it costs nothing."
+                checked={draft.escalationAllowPaid}
+                onChange={(escalationAllowPaid) => setDraft({ ...draft, escalationAllowPaid })}
+              />
               <NotificationToggle
                 label="Keep the gateway's cache warm"
                 hint="Between turns, a one-word request every four minutes keeps the conversation's prompt processed, so the next turn starts at once. Only for a conversation used in the last half hour, never during a run, and it gives way to any real request."

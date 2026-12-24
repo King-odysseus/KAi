@@ -425,6 +425,10 @@ export const appSettingsV1Schema = z
     gatewayEffort: z.enum(GATEWAY_EFFORTS).default('default'),
     // Keeps the gateway's prompt cache warm between turns with a one-token request every four minutes. Off by default.
     cacheWarming: z.enum(['off', 'auto']).default('off'),
+    // The model a weak model's stalled run is handed to. Null leaves a stalled run ended, as before.
+    escalationModel: z.string().trim().max(200).nullable().default(null),
+    // Allows that handoff on a paid provider; without it a handoff happens only on the own gateway.
+    escalationAllowPaid: z.boolean().default(false),
     // Runs the benchmark each night for the models the person ticked, so a change can be judged by its scores.
     benchmarkNightly: benchmarkNightlySettingsSchema.default(DEFAULT_BENCHMARK_NIGHTLY),
     // The person's own level for a model, keyed provider:model. Beats every measured level; absent means measured.
@@ -740,6 +744,8 @@ export function createDefaultSettings(): AppSettings {
     activeProjectId: null,
     gatewayEffort: 'default',
     cacheWarming: 'off',
+    escalationModel: null,
+    escalationAllowPaid: false,
     benchmarkNightly: DEFAULT_BENCHMARK_NIGHTLY,
     modelTierOverrides: {},
     gatewayProjectNames: {},

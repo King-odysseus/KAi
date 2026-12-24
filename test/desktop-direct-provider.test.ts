@@ -619,6 +619,49 @@ data: [DONE]
     expect(requests.map((body) => body.tool_choice)).toEqual(['auto', 'required', 'auto']);
   });
 
+  it('hands a weak model\'s stalled run to the model named in Settings, once', async () => {
+    const models: string[] = [];
+    const server = http.createServer((request, response) => {
+      let raw = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk) => { raw += chunk; });
+      request.on('end', () => {
+        const body = JSON.parse(raw) as { model: string };
+        models.push(body.model);
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const text = body.model === 'big-model' ? 'Done: the login page is in place.' : 'I will now create the login page.';
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    const baseUrl = await listen(server);
+    const settings = { ...chatProviderSettings(baseUrl, 'deepseek', 'mystery-small-model'), escalationModel: 'big-model', escalationAllowPaid: true };
+    const runtime = new DesktopDirectProviderRuntime(settingsPort(settings), credentialPort('provider.deepseek', 'test'));
+    const events: Array<{ type: string; message?: string }> = [];
+    const result = await runtime.run(runRequest(), isolatedProjectRoot, undefined, (event) => events.push(event as never));
+    expect(result.output).toContain('Done: the login page is in place.');
+    expect(models.filter((model) => model === 'big-model')).toHaveLength(1);
+    expect(models.filter((model) => model === 'mystery-small-model').length).toBeGreaterThan(1);
+    expect(events.some((event) => event.type === 'notice' && event.message?.startsWith('Handed to big-model'))).toBe(true);
+  });
+
+  it('leaves a stalled run ended when no handoff model is set', async () => {
+    const models: string[] = [];
+    const server = http.createServer((request, response) => {
+      let raw = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk) => { raw += chunk; });
+      request.on('end', () => {
+        models.push((JSON.parse(raw) as { model: string }).model);
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'I will now create the login page.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    const baseUrl = await listen(server);
+    const runtime = new DesktopDirectProviderRuntime(settingsPort(chatProviderSettings(baseUrl, 'deepseek', 'mystery-small-model')), credentialPort('provider.deepseek', 'test'));
+    await runtime.run(runRequest(), isolatedProjectRoot);
+    expect(new Set(models)).toEqual(new Set(['mystery-small-model']));
+  });
+
   it('uses full effort after a failed routine tool step', async () => {
     const requests: Array<Record<string, unknown>> = [];
     const server = http.createServer((request, response) => {

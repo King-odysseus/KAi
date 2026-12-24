@@ -3,6 +3,7 @@ import { type ModelProfile, type ModelTier } from './model-tier';
 import { chatEffortFields, isEffortRefusal, rememberEffortRefused, responsesEffortField } from './request-effort';
 import { forcesToolNext, isToolChoiceRefusal, rememberToolChoiceRefused, toolChoiceRefused } from './forced-tool';
 import { type CacheWarmer, WARM_PROMPT } from './cache-warmer';
+import { escalationTarget, handoffNotice, handoffPrompt, type StallRecord } from './escalation';
 import { resolvedModelProfile } from './model-evidence';
 import { escalationNotice, shouldEscalateOnStall } from './escalation';
 import { salvageToolCallsFromText } from './tool-call-salvage';
@@ -1411,7 +1412,37 @@ export class DesktopDirectProviderRuntime {
 
   async run(...args: Parameters<DesktopDirectProviderRuntime['runLoop']>): Promise<AgentExecutionResult> {
     // Every model request this run makes belongs to the project it is working in.
-    return inGatewayProject(args[1], () => this.runSupervised(...args));
+    return inGatewayProject(args[1], async () => this.handOffIfStalled(args, await this.runSupervised(...args)));
+  }
+
+  /** Runs that ended because a weak model stalled, waiting to be handed to a stronger one (Y9). */
+  private readonly stalledRuns = new Map<string, StallRecord>();
+
+  /**
+   * A weak model that stalled through every nudge hands the same task to the model named in Settings, with what it
+   * had done, instead of ending the run there. Once per run: the stronger model is not handed on again.
+   */
+  private async handOffIfStalled(args: Parameters<DesktopDirectProviderRuntime['runLoop']>, result: AgentExecutionResult): Promise<AgentExecutionResult> {
+    const request = args[0];
+    const stall = this.stalledRuns.get(request.conversationId);
+    this.stalledRuns.delete(request.conversationId);
+    if (!stall || result.cancelled) return result;
+    const settings = await this.settings.load();
+    const target = escalationTarget({ escalationModel: settings.escalationModel ?? null, escalationAllowPaid: settings.escalationAllowPaid ?? false }, stall);
+    if (!target) return result;
+    const notice = noticeEvent(request, handoffNotice(target, stall.displayName));
+    args[3]?.(notice);
+    const next = [...args] as Parameters<DesktopDirectProviderRuntime['runLoop']>;
+    next[0] = {
+      ...request,
+      model: target,
+      prompt: handoffPrompt(request.prompt, result.output, stall.displayName),
+      ...(request.apiConnection ? { apiConnection: { ...request.apiConnection, model: target } } : {}),
+    };
+    next[2] = undefined;
+    const second = await this.runSupervised(...next);
+    this.stalledRuns.delete(request.conversationId);
+    return { ...second, output: second.output || result.output, events: [...result.events, notice, ...second.events] };
   }
 
   private async runSupervised(...args: Parameters<DesktopDirectProviderRuntime['runLoop']>): Promise<AgentExecutionResult> {
@@ -1868,6 +1899,7 @@ export class DesktopDirectProviderRuntime {
               continue;
             }
             // Ended, not failed: the words the model did write are kept, and this says why it stopped.
+            if (shouldEscalateOnStall(completionProfile)) this.stalledRuns.set(request.conversationId, { model: capability.model, displayName: capability.displayName, ownGateway: (capability as DirectApiCapability & ModelRoute).host === 'own-hardware' });
             emit(lifecycleEvent(request, 'starting', shouldEscalateOnStall(completionProfile) ? escalationNotice(capability.displayName) : UNFINISHED_STALL));
           }
           break;
@@ -2442,6 +2474,7 @@ export class DesktopDirectProviderRuntime {
               continue;
             }
             // Ended, not failed: the words the model did write are kept, and this says why it stopped.
+            if (shouldEscalateOnStall(completionProfile)) this.stalledRuns.set(request.conversationId, { model: capability.model, displayName: capability.displayName, ownGateway: (capability as DirectApiCapability & ModelRoute).host === 'own-hardware' });
             emit(lifecycleEvent(request, 'starting', shouldEscalateOnStall(completionProfile) ? escalationNotice(capability.displayName) : UNFINISHED_STALL));
           }
           break;
@@ -2942,6 +2975,7 @@ ${describedToolPictureNote(told)}`;
               continue;
             }
             // Ended, not failed: the words the model did write are kept, and this says why it stopped.
+            if (shouldEscalateOnStall(completionProfile)) this.stalledRuns.set(request.conversationId, { model: capability.model, displayName: capability.displayName, ownGateway: (capability as DirectApiCapability & ModelRoute).host === 'own-hardware' });
             emit(lifecycleEvent(request, 'starting', shouldEscalateOnStall(completionProfile) ? escalationNotice(capability.displayName) : UNFINISHED_STALL));
           }
           break;
@@ -3204,6 +3238,7 @@ ${describedToolPictureNote(told)}`;
               continue;
             }
             // Ended, not failed: the words the model did write are kept, and this says why it stopped.
+            if (shouldEscalateOnStall(completionProfile)) this.stalledRuns.set(request.conversationId, { model: capability.model, displayName: capability.displayName, ownGateway: (capability as DirectApiCapability & ModelRoute).host === 'own-hardware' });
             emit(lifecycleEvent(request, 'starting', shouldEscalateOnStall(completionProfile) ? escalationNotice(capability.displayName) : UNFINISHED_STALL));
           }
           break;

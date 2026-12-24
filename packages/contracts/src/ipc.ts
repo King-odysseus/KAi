@@ -935,6 +935,8 @@ export const ipcInputSchemas = {
       gatewayOwnHardware: z.boolean().optional(),
       gatewayEffort: z.enum(GATEWAY_EFFORTS).optional(),
       cacheWarming: z.enum(['off', 'auto']).optional(),
+      escalationModel: z.string().trim().max(200).nullable().optional(),
+      escalationAllowPaid: z.boolean().optional(),
       benchmarkNightly: benchmarkNightlySettingsSchema.optional(),
       // The whole map is sent, so clearing a model's level removes it.
       modelTierOverrides: z.record(z.string().min(1).max(300), z.enum(['strong', 'capable', 'weak'])).optional(),
@@ -1653,6 +1655,8 @@ export interface SettingsUpdate {
   gatewayOwnHardware?: AppSettings['gatewayOwnHardware'];
   gatewayEffort?: AppSettings['gatewayEffort'];
   cacheWarming?: AppSettings['cacheWarming'];
+  escalationModel?: string | null;
+  escalationAllowPaid?: boolean;
   benchmarkNightly?: AppSettings['benchmarkNightly'];
   modelTierOverrides?: AppSettings['modelTierOverrides'];
   gatewayNoHelpers?: AppSettings['gatewayNoHelpers'];
