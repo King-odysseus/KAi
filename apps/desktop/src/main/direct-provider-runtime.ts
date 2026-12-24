@@ -569,6 +569,21 @@ const UNFINISHED_WORK_NUDGE = 'Your turn ended with no tool call, so the work is
  */
 const MAX_UNFINISHED_NUDGES = 20;
 
+/** How many stall nudges a model gets before the person is asked. */
+export function nudgeLimitFor(_profile: Pick<ModelProfile, 'maxNudges'>): number {
+  return MAX_UNFINISHED_NUDGES;
+}
+
+/**
+ * The next nudge count after a stall, or null when the run should stop. Out of nudges, the person is asked first, and
+ * Continue buys another stretch of the same nudging. Shared by all four provider loops so they cannot drift apart.
+ */
+export async function nextUnfinishedNudge(nudges: number, limit: number, ask: () => Promise<string>): Promise<number | null> {
+  let count = nudges;
+  if (count >= limit && (await ask()) === 'continue') count = 0;
+  return count < limit ? count + 1 : null;
+}
+
 /** Explains a run that ended because the model kept describing work instead of doing it, rather than stopping silently. */
 const UNFINISHED_STALL = 'The model kept describing what it would do instead of calling its tools, so the run ended with the task unfinished. Send "continue" to carry on, or switch to a model that uses tools more readily.';
 
@@ -601,8 +616,8 @@ const REASONING_ONLY = ' produced only reasoning and no reply: the model spent i
  * A reply that asks the person something is not a cue to proceed, however much the plan still lists. And the nudge
  * budget is shared, so a model that keeps stalling on an open item ends the run instead of looping.
  */
-async function planContinuation(projectRoot: string, request: AgentRunRequest, roundText: string, nudges: number): Promise<string | null> {
-  if (nudges >= MAX_UNFINISHED_NUDGES) return null;
+async function planContinuation(projectRoot: string, request: AgentRunRequest, roundText: string, nudges: number, limit: number): Promise<string | null> {
+  if (nudges >= limit) return null;
   if (awaitsTheUser(roundText)) return null;
   if (await splitLoopOwnsPlan(projectRoot, request)) return null;
   const plan = await readPlan(projectRoot, request.conversationId).catch(() => null);
@@ -1792,7 +1807,7 @@ export class DesktopDirectProviderRuntime {
           if (acceptsNaturalStop(completionProfile) && !isLeadRun(request) && !forceFinalAnswer) break;
           // The plan is consulted first, because it answers the question the prose can only guess at: open items mean
           // the work is not done, whatever the wording of the reply looked like.
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges, nudgeLimitFor(completionProfile)) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
             providerInput = planned;
@@ -1800,11 +1815,9 @@ export class DesktopDirectProviderRuntime {
           }
           if (!isLeadRun(request) && announcesUnfinishedWork(roundText)) {
             // Out of nudges: ask rather than end the run. Continue buys another stretch of the same nudging.
-            if (nudges >= MAX_UNFINISHED_NUDGES && (await askToContinue(approvals, TALK_ONLY_QUESTION)) === 'continue') {
-              nudges = 0;
-            }
-            if (nudges < MAX_UNFINISHED_NUDGES) {
-              nudges += 1;
+            const nextNudge = await nextUnfinishedNudge(nudges, nudgeLimitFor(completionProfile), () => askToContinue(approvals, TALK_ONLY_QUESTION));
+            if (nextNudge !== null) {
+              nudges = nextNudge;
               providerInput = UNFINISHED_WORK_NUDGE;
               continue;
             }
@@ -2354,7 +2367,7 @@ export class DesktopDirectProviderRuntime {
             continue;
           }
           if (acceptsNaturalStop(completionProfile) && !isLeadRun(request) && !forceFinalAnswer) break;
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges, nudgeLimitFor(completionProfile)) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (!forceFinalAnswer && planned) {
             nudges += 1;
             messages.push({ role: 'assistant', content: roundText });
@@ -2363,11 +2376,9 @@ export class DesktopDirectProviderRuntime {
           }
           if (!isLeadRun(request) && !forceFinalAnswer && announcesUnfinishedWork(roundText)) {
             // Out of nudges: ask rather than end the run. Continue buys another stretch of the same nudging.
-            if (nudges >= MAX_UNFINISHED_NUDGES && (await askToContinue(approvals, TALK_ONLY_QUESTION)) === 'continue') {
-              nudges = 0;
-            }
-            if (nudges < MAX_UNFINISHED_NUDGES) {
-              nudges += 1;
+            const nextNudge = await nextUnfinishedNudge(nudges, nudgeLimitFor(completionProfile), () => askToContinue(approvals, TALK_ONLY_QUESTION));
+            if (nextNudge !== null) {
+              nudges = nextNudge;
               messages.push({ role: 'assistant', content: roundText });
               messages.push({ role: 'user', content: UNFINISHED_WORK_NUDGE });
               continue;
@@ -2833,7 +2844,7 @@ ${describedToolPictureNote(told)}`;
             continue;
           }
           if (acceptsNaturalStop(completionProfile) && !isLeadRun(request) && !forceFinalAnswer) break;
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges, nudgeLimitFor(completionProfile)) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
             messages.push({ role: 'assistant', content: [{ type: 'text', text: roundText }] });
@@ -2842,11 +2853,9 @@ ${describedToolPictureNote(told)}`;
           }
           if (!isLeadRun(request) && announcesUnfinishedWork(roundText)) {
             // Out of nudges: ask rather than end the run. Continue buys another stretch of the same nudging.
-            if (nudges >= MAX_UNFINISHED_NUDGES && (await askToContinue(approvals, TALK_ONLY_QUESTION)) === 'continue') {
-              nudges = 0;
-            }
-            if (nudges < MAX_UNFINISHED_NUDGES) {
-              nudges += 1;
+            const nextNudge = await nextUnfinishedNudge(nudges, nudgeLimitFor(completionProfile), () => askToContinue(approvals, TALK_ONLY_QUESTION));
+            if (nextNudge !== null) {
+              nudges = nextNudge;
               messages.push({ role: 'assistant', content: [{ type: 'text', text: roundText }] });
               messages.push({ role: 'user', content: UNFINISHED_WORK_NUDGE });
               continue;
@@ -3080,7 +3089,7 @@ ${describedToolPictureNote(told)}`;
             continue;
           }
           if (acceptsNaturalStop(completionProfile) && !isLeadRun(request) && !forceFinalAnswer) break;
-          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges) ?? await checkBeforeDone(toolRuntime, request, roundText);
+          const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges, nudgeLimitFor(completionProfile)) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
             contents.push({ role: 'model', parts: [{ text: roundText }] });
@@ -3089,11 +3098,9 @@ ${describedToolPictureNote(told)}`;
           }
           if (!isLeadRun(request) && announcesUnfinishedWork(roundText)) {
             // Out of nudges: ask rather than end the run. Continue buys another stretch of the same nudging.
-            if (nudges >= MAX_UNFINISHED_NUDGES && (await askToContinue(approvals, TALK_ONLY_QUESTION)) === 'continue') {
-              nudges = 0;
-            }
-            if (nudges < MAX_UNFINISHED_NUDGES) {
-              nudges += 1;
+            const nextNudge = await nextUnfinishedNudge(nudges, nudgeLimitFor(completionProfile), () => askToContinue(approvals, TALK_ONLY_QUESTION));
+            if (nextNudge !== null) {
+              nudges = nextNudge;
               contents.push({ role: 'model', parts: [{ text: roundText }] });
               contents.push({ role: 'user', parts: [{ text: UNFINISHED_WORK_NUDGE }] });
               continue;
