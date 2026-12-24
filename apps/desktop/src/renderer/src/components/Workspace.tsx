@@ -54,6 +54,7 @@ import {
   Minimize2,
   ImagePlus,
   NotebookPen,
+  Library,
   Paperclip,
   Pause,
   Pencil,
@@ -171,7 +172,7 @@ import { GatewayFeedback } from './GatewayFeedback';
 import { parseComposerCommand, soundsLikeBigJob } from './composer-commands';
 import { enterAction, enterHint } from '../send-key';
 import { arrangeModelOptions, noteRecent, readModelPicks, saveModelPicks, toggleFavorite, type ModelPicks } from '../model-picks';
-import type { ModelLevel } from '@kai/contracts';
+import type { ModelLevel, ReferenceInfo } from '@kai/contracts';
 export interface WorkspaceSendOptions {
   goal?: NormalizedGoalInput;
   skills?: string[];
@@ -686,7 +687,7 @@ export function WorkspaceView({
     chip.type === 'selection' || chip.type === 'terminal' ? chip.content?.length ?? 0
       : chip.type === 'gitDiff' ? chip.stat.length
         : chip.type === 'memory' ? chip.query.length + chip.summary.length
-          : chip.type === 'image' ? chip.name.length : chip.path.length
+          : chip.type === 'image' || chip.type === 'reference' ? chip.name.length : chip.path.length
   ), 0) + (activeGoal ? JSON.stringify(activeGoal).length : 0) + selectedSkills.reduce((total, skill) => total + skill.name.length, 0);
   const estimatedInputTokens = estimateConversationTokens(activeConversation ?? { turns: [] })
     + Math.ceil((prompt.length + promptContextCharacters) / 4) + 1_200;
@@ -827,6 +828,21 @@ export function WorkspaceView({
       window.clearTimeout(timer);
     };
   }, [activeProject?.id, contextPickerOpen, fileQuery]);
+
+  // O6: references are offered beside project files after @. Listing them also clones a git reference not here yet.
+  const [references, setReferences] = useState<ReferenceInfo[]>([]);
+  useEffect(() => {
+    if (!contextPickerOpen) return;
+    let live = true;
+    void window.kaiDesktop.listReferences?.(activeProject?.id, true).then(unwrap).then((found) => { if (live) setReferences(found); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [activeProject?.id, contextPickerOpen]);
+  const referenceMatches = references.filter((reference) => !fileQuery.trim() || `${reference.name} ${reference.description}`.toLowerCase().includes(fileQuery.trim().toLowerCase()));
+  const attachReference = (reference: ReferenceInfo): void => {
+    setContextChips((current) => [...current.filter((chip) => chip.type !== 'reference' || chip.name !== reference.name), { type: 'reference', name: reference.name, ...(reference.description ? { description: reference.description } : {}) }]);
+    closeContextPicker();
+    setPrompt((current) => current.replace(/@[^\s]*$/, '').trimEnd());
+  };
 
   useEffect(() => {
     if (!presetsOpen) return;
@@ -2047,7 +2063,7 @@ export function WorkspaceView({
       <PageHeader
         title={activeConversation ? `${activeConversation.origin?.kind === 'autopilot' ? 'Autopilot' : activeConversation.origin?.kind === 'build' ? 'Build task' : activeConversation.guidedBuild?.enabled ? 'Builder' : 'Regular chat'} · ${activeConversation.title}` : 'Regular chat'}
         detail={activeConversation ? activeProject?.name ?? 'Conversation' : activeProject ? 'Workspace' : 'Open a project to begin'}
-        status={<div className="flex flex-wrap items-center gap-1.5" aria-label="Conversation summary">
+        status={<div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Conversation summary">
           {latestConversationChanges && <Pill tone={changeCheckTone} title={`${latestConversationChanges.files.length} files changed in the latest turn; verification reflects their current contents`}>
             {latestConversationChanges.files.length} changed · {changeCheckLabel}
           </Pill>}
@@ -2502,6 +2518,16 @@ export function WorkspaceView({
               {activeConversation && <UiButton type="button" onClick={() => { closeContextPicker(); setSideOpen(true); }}><MessageCircleQuestion size={14} /><span>Side question</span></UiButton>}
             </div>
             <label className="input-with-icon context-file-search"><FileSearch size={14} /><UiTextInput autoFocus value={fileQuery} onChange={(event) => setFileQuery(event.target.value)} placeholder="Search project files" /></label>
+            {referenceMatches.length > 0 && (
+              <div className="context-reference-results" role="group" aria-label="References">
+                <div className="context-results-heading">References</div>
+                {referenceMatches.slice(0, 6).map((reference) => (
+                  <UiButton type="button" key={reference.name} disabled={!reference.root} title={reference.problem ?? `${reference.location}${reference.description ? ` · ${reference.description}` : ''}`} onClick={() => attachReference(reference)}>
+                    <Library size={12} /><span className="truncate">@{reference.name}</span>{(reference.problem || reference.description) && <small className="truncate">{reference.problem ?? reference.description}</small>}
+                  </UiButton>
+                ))}
+              </div>
+            )}
             <div className="context-file-results">
               {fileResults.slice(0, 8).map((file) => (
                 <UiButton type="button" key={file} title={file} onClick={() => { setSelectedFiles((current) => [...new Set([...current, file])]); closeContextPicker(); setPrompt((current) => current.replace(/@[^\s]*$/, '').trimEnd()); }}>
@@ -2619,6 +2645,7 @@ export function WorkspaceView({
           ref={imageInputRef}
           className="visually-hidden"
           type="file"
+          aria-label="Attach files or images"
           multiple
           onChange={(event) => {
             const files = [...(event.target.files ?? [])];
@@ -3315,6 +3342,8 @@ function contextChipLabel(chip: ContextChip): string {
     case 'image':
     case 'attachment':
       return chip.name;
+    case 'reference':
+      return `@${chip.name}`;
   }
 }
 
@@ -3333,6 +3362,8 @@ function contextChipIcon(type: ContextChip['type']): ReactNode {
       return <ImagePlus size={11} />;
     case 'attachment':
       return <Paperclip size={11} />;
+    case 'reference':
+      return <Library size={11} />;
   }
 }
 

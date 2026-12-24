@@ -878,6 +878,8 @@ export interface DirectProviderRuntimeOptions {
   maxToolRounds?: number;
   /** User-owned allow/ask/deny rules for the project a run is about to work in. */
   loadPermissionRules?: (projectRoot: string) => Promise<readonly PermissionRule[]>;
+  /** The references a run in this project may read with @name/ paths (O6). */
+  loadReferences?: (projectRoot: string) => Promise<ReadonlyArray<{ name: string; root: string }>>;
   /** Runs the project's matching preTool/postTool hooks around a tool call. */
   runToolHook?: ToolHookRunner;
   /** False for a nested helper, so a subagent cannot start its own. */
@@ -1046,6 +1048,7 @@ export class DesktopDirectProviderRuntime {
       ? await this.options.loadPermissionRules(projectRoot).catch(() => [])
       : [];
     runtime.setPolicy({ permissionRules: [...permissionRules, ...(requestRules ?? [])], toolHook: this.options.runToolHook });
+    runtime.referenceRoots = this.options.loadReferences ? await this.options.loadReferences(projectRoot).catch(() => []) : [];
     runtime.toolFilter = this.options.allowedToolNames;
     // The environment variable wins so a script can loosen or tighten the limit without touching settings.
     const fromSettings = loaded?.usageBudget.perRunUsd;

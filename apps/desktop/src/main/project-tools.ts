@@ -733,6 +733,11 @@ export class DesktopProjectToolRuntime {
   readonly reads = new ReadLedger();
   /** Run the project's formatter on a file after an edit (O5). Set by the run from Settings; off for helpers and tests. */
   formatAfterEdit = false;
+  /**
+   * References the model may read but not change (O6): a path that starts with @name/ is read inside that folder
+   * instead of the project. Writes never reach them; resolveInsideProject refuses such a path.
+   */
+  referenceRoots: ReadonlyArray<{ name: string; root: string }> = [];
   /** Check an edited file for errors and report them with the edit (Y8). Set by the run from Settings. */
   checkAfterEdit = false;
   /** A check after an edit took too long once in this run, so it is not tried again. */
@@ -1107,7 +1112,7 @@ export class DesktopProjectToolRuntime {
   }
 
   private async readFile(input: z.infer<typeof readFileInputSchema>): Promise<ProjectToolExecution> {
-    const target = await this.resolveInsideProject(input.path, true);
+    const { target } = await this.resolveForRead(input.path);
     const stat = await fs.stat(target);
     if (!stat.isFile()) throw new Error(`${input.path} is not a file.`);
     if (stat.size > MAX_READ_BYTES) {
@@ -1157,7 +1162,7 @@ export class DesktopProjectToolRuntime {
   }
 
   private async searchFiles(input: z.infer<typeof searchFilesInputSchema>): Promise<ProjectToolExecution> {
-    const target = await this.resolveInsideProject(input.path ?? '.', true);
+    const { target, base: root, prefix } = await this.resolveForRead(input.path ?? '.');
     const stat = await fs.stat(target);
     const maxResults = input.max_results ?? 20;
     const needle = input.query.toLocaleLowerCase();
@@ -1170,7 +1175,6 @@ export class DesktopProjectToolRuntime {
       }
     }
     const globPattern = input.glob ? globToRegExp(input.glob) : undefined;
-    const root = await this.projectRoot();
     const walked = stat.isDirectory() ? await this.collectTextFiles(target, MAX_SEARCH_FILES) : { files: [target], stopped: false };
     const candidates = walked.files;
     const files = globPattern
@@ -1183,7 +1187,7 @@ export class DesktopProjectToolRuntime {
       if (matches.length >= maxResults) break;
       const fileStat = await fs.stat(file);
       if (fileStat.size > MAX_SEARCH_FILE_BYTES) {
-        skipped.push(normalizeRelative(path.relative(root, file)));
+        skipped.push(prefix + normalizeRelative(path.relative(root, file)));
         continue;
       }
       let content: string;
@@ -1197,7 +1201,7 @@ export class DesktopProjectToolRuntime {
       for (let index = 0; index < lines.length && matches.length < maxResults; index += 1) {
         if (pattern ? pattern.test(lines[index]) : lines[index].toLocaleLowerCase().includes(needle)) {
           matches.push({
-            path: normalizeRelative(path.relative(await this.projectRoot(), file)),
+            path: prefix + normalizeRelative(path.relative(root, file)),
             line: index + 1,
             text: lines[index].slice(0, 500),
           });
@@ -1295,8 +1299,7 @@ export class DesktopProjectToolRuntime {
   }
 
   private async listFiles(input: z.infer<typeof listFilesInputSchema>): Promise<ProjectToolExecution> {
-    const root = await this.projectRoot();
-    const target = await this.resolveInsideProject(input.path ?? '.', true);
+    const { target, base: root, prefix } = await this.resolveForRead(input.path ?? '.');
     if (!(await fs.stat(target)).isDirectory()) throw new Error(`${input.path} is not a directory.`);
     const pattern = input.pattern ? globToRegExp(input.pattern) : undefined;
     const limit = input.max_results ?? 200;
@@ -1306,7 +1309,8 @@ export class DesktopProjectToolRuntime {
     const all = walked.files
       .map((file) => normalizeRelative(path.relative(root, file)))
       .filter((file) => !pattern || pattern.test(file))
-      .sort();
+      .sort()
+      .map((file) => prefix + file);
     return {
       ok: true,
       output: {
@@ -1758,7 +1762,29 @@ export class DesktopProjectToolRuntime {
     return { files, stopped: false };
   }
 
+  /** The reference a path names with @name/, if any. */
+  private referenceFor(requestedPath: string): { name: string; root: string; rest: string } | undefined {
+    const match = /^@([A-Za-z0-9][A-Za-z0-9_.-]{0,39})(?:[\\/](.*))?$/.exec(requestedPath.trim());
+    if (!match) return undefined;
+    const reference = this.referenceRoots.find((item) => item.name.toLowerCase() === match[1]!.toLowerCase());
+    return reference ? { ...reference, rest: match[2] ?? '' } : undefined;
+  }
+
+  /** A path to read: inside a reference for @name/…, else inside the project. `prefix` puts @name/ back on results. */
+  private async resolveForRead(requestedPath: string): Promise<{ target: string; base: string; prefix: string }> {
+    const reference = this.referenceFor(requestedPath);
+    if (!reference) return { target: await this.resolveInsideProject(requestedPath, true), base: await this.projectRoot(), prefix: '' };
+    const base = await fs.realpath(reference.root);
+    const candidate = path.resolve(base, reference.rest || '.');
+    const resolved = await fs.realpath(candidate);
+    const relative = path.relative(base, resolved);
+    if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error(`Path escapes the reference @${reference.name}: ${requestedPath}.`);
+    return { target: resolved, base, prefix: `@${reference.name}/` };
+  }
+
   private async resolveInsideProject(requestedPath: string, mustExist: boolean): Promise<string> {
+    const named = this.referenceFor(requestedPath);
+    if (named) throw new Error(`@${named.name} is a reference: it can be read with read_file, search_files and list_files, but not changed. Make the change in the project instead.`);
     const root = await this.projectRoot();
     const candidate = path.resolve(root, requestedPath);
     assertInside(root, candidate, requestedPath);

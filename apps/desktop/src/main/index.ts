@@ -1,3 +1,4 @@
+import { referenceRoots, resolveReferences } from './references';
 import { configureGatewayIndex } from './gateway-index';
 import { spawn } from 'node:child_process';
 import * as path from 'node:path';
@@ -828,6 +829,11 @@ async function startApplication(): Promise<void> {
     // Rules and tool hooks are user-owned project preferences. A run only sees the project it is working in.
     // A build running in a separate copy of the project (a parallel crew task) works in a folder that matches no project,
     // so the copy is traced back to the project it was made from; otherwise it ran without the project's rules.
+    loadReferences: async (projectRoot: string) => referenceRoots(await resolveReferences({
+      settings: (await settings.load()).references,
+      projectRoot: projectPathForCopy(projectRoot) ?? projectRoot,
+      dataDir: paths.root,
+    })),
     loadPermissionRules: async (projectRoot: string) => {
       const owner = projectPathForCopy(projectRoot) ?? projectRoot;
       const project = (await projects.list()).find((candidate) => candidate.path === owner);

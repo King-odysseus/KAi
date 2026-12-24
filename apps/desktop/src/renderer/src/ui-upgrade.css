@@ -1017,7 +1017,7 @@ fieldset.bwm-options:not(.bwm-card) > legend { padding: 0 0 6px; font-size: var(
 .code-tabs button:not([role="switch"]),
 .learning-panel-head-actions button:not([role="switch"]),
 .workspace-notices .workbench-notice button { min-height: 28px; }
-.conversation-tab-strip > button { align-self: center; }
+.conversation-tab-strip > button, .conversation-tab-strip > [role="tablist"] > button { align-self: center; }
 .guided-review-nav { justify-content: flex-start; }
 .guided-review-ai .guided-review-actions .primary-button { width: auto; }
 .learning-memory button.learning-memory-done { width: auto; align-self: flex-start; }
@@ -1150,3 +1150,17 @@ div.composer > .plan-strip .plan-strip-head { justify-content: flex-start; text-
   line-height: 1.6;
 }
 .workspace-file-preview.full-width .workspace-file-preview-markdown > * { max-width: 72ch; margin-inline: auto; }
+
+/* O6: references in Settings and in the composer's @ picker. */
+.references-list { display: flex; flex-direction: column; gap: 2px; margin: 0 0 var(--space-3, 12px); padding: 0; list-style: none; }
+.references-list li { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2, 8px); min-height: 32px; padding: 2px var(--space-2, 8px); border-radius: var(--radius-sm, 6px); color: var(--text-muted); }
+.references-list li:hover { background: var(--bg-hover); }
+.references-list li small { grid-column: 2 / 4; color: var(--text-dim); font-size: var(--text-xs); }
+.references-name { color: var(--text); font-weight: 600; }
+.references-location { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); }
+.references-add { display: grid; grid-template-columns: minmax(7rem, 10rem) minmax(0, 2fr) minmax(0, 2fr) auto; align-items: end; gap: var(--space-2, 8px); }
+@media (max-width: 900px) { .references-add { grid-template-columns: 1fr; } }
+.references-problem { color: var(--needs-you, var(--red)); }
+.context-reference-results { display: flex; flex-direction: column; gap: 1px; padding: 0 0 var(--space-1, 4px); border-bottom: 1px solid var(--border-soft, var(--border)); margin-bottom: var(--space-1, 4px); }
+.context-results-heading { padding: 4px 10px 2px; color: var(--text-dim); font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
+.context-reference-results button small { margin-left: auto; max-width: 50%; color: var(--text-dim); font-size: 11px; }

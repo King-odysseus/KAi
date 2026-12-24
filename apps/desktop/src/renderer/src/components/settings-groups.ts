@@ -10,6 +10,7 @@ export const SETTINGS_GROUPS = {
   agentDefaults: ['defaultAgent', 'defaultRoute', 'defaultAutonomy', 'experienceLevel', 'theme', 'logRetentionEntries', 'checkTimeoutMinutes', 'formatAfterEdit', 'checkAfterEdit', 'diagnosticsEnabled', 'notifications', 'agentModels', 'cliApiKeys', 'autoModel', 'localFirst', 'cloudSupervision', 'fastMode', 'fastModel'],
   editor: ['editor'],
   shortcuts: ['shortcuts', 'sendKey'],
+  references: ['references'],
   learningTutor: ['learningTutor'],
   experienceCapture: ['experienceCapture'],
   promptGuide: ['promptGuide'],

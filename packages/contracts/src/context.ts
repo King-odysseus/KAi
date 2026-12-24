@@ -86,7 +86,53 @@ export const contextChipSchema = z.discriminatedUnion('type', [
       mimeType: z.string().min(1).max(200).optional(),
     })
     .strict(),
+  /** A named reference (another folder or a repository) the model may read but not change (O6). */
+  z
+    .object({
+      type: z.literal('reference'),
+      name: z.string().min(1).max(40),
+      description: z.string().max(300).optional(),
+    })
+    .strict(),
 ]);
+
+/** A reference's name doubles as its path prefix, as in @docs/README.md, so it is kept to path-safe letters. */
+export const REFERENCE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
+
+export const referenceEntrySchema = z
+  .object({
+    name: z.string().regex(REFERENCE_NAME, 'Use letters, digits, dots, dashes or underscores'),
+    /** A folder on this computer; a relative path is read from the project folder. */
+    path: z.string().trim().min(1).max(2_000).optional(),
+    /** A repository KAI clones (shallow) into its own data folder the first time it is listed. */
+    gitUrl: z.string().trim().regex(/^(?:https:\/\/|ssh:\/\/|git@)[^\s]+$/, 'Use an https://, ssh:// or git@ address').max(2_000).optional(),
+    description: z.string().trim().max(300).default(''),
+  })
+  .strict()
+  .refine((entry) => Boolean(entry.path) !== Boolean(entry.gitUrl), 'Give a folder or a git address, not both');
+export type ReferenceEntry = z.infer<typeof referenceEntrySchema>;
+
+export interface ReferenceInfo {
+  name: string;
+  description: string;
+  kind: 'folder' | 'git';
+  /** The folder or address as written. */
+  location: string;
+  /** Where the project's own .kai/references.json or your settings named it. */
+  source: 'project' | 'settings';
+  /** The folder the model reads, once it exists. */
+  root: string | null;
+  /** Why it cannot be read yet, such as a clone that failed. */
+  problem?: string;
+}
+
+export const referencesListInputSchema = z
+  .object({
+    projectId: z.string().min(1).optional(),
+    /** Clone git references that are not on this computer yet. */
+    prepare: z.boolean().optional(),
+  })
+  .strict();
 
 export const contextSearchInputSchema = z
   .object({

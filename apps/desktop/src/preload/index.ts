@@ -284,6 +284,7 @@ const bridge: KaiDesktopBridge = {
   benchmarkOverview: () => ipcRenderer.invoke('benchmark:overview', {}),
   runBenchmarkNight: () => ipcRenderer.invoke('benchmark:run-night', {}),
   modelLevels: () => ipcRenderer.invoke('models:levels', {}),
+  listReferences: (projectId?: string, prepare?: boolean) => ipcRenderer.invoke('references:list', { ...(projectId ? { projectId } : {}), ...(prepare ? { prepare } : {}) }),
   testModel: (input) => ipcRenderer.invoke('models:test', input),
   scorecards: () => ipcRenderer.invoke('scorecards:summary', {}),
   stopWorkflow: (workflowId) => ipcRenderer.invoke('workflows:stop', { workflowId }),

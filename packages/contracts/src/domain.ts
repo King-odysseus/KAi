@@ -19,6 +19,7 @@ import {
 } from './primitives';
 import { benchmarkNightlySettingsSchema, DEFAULT_BENCHMARK_NIGHTLY, projectAutomationSchema } from './automation';
 import { notificationSettingsSchema } from './notifications';
+import { referenceEntrySchema } from './context';
 import { autoModelSettingsSchema, createDefaultAutoModel } from './model-tiers';
 import { createDefaultPromptGuide, promptGuideSettingsSchema } from './prompt-guide';
 import { createDefaultRemoteAccess, remoteAccessSettingsSchema } from './remote';
@@ -403,6 +404,8 @@ export const appSettingsV1Schema = z
     formatAfterEdit: z.boolean().default(true),
     /** Which key sends a composer message; the other Enter combinations start a new line. */
     sendKey: z.enum(['enter', 'ctrl-enter', 'shift-enter']).default('enter'),
+    /** Folders and repositories a model may read but not change, offered after @ in the composer (O6). */
+    references: z.array(referenceEntrySchema).max(50).default([]),
     checkAfterEdit: z.boolean().default(true),
     diagnosticsEnabled: z.boolean(),
     installedFeatures: z.array(z.string().min(1).max(100)).max(200).default([]),
@@ -757,6 +760,7 @@ export function createDefaultSettings(): AppSettings {
     checkTimeoutMinutes: 10,
     formatAfterEdit: true,
     sendKey: 'enter',
+    references: [],
     checkAfterEdit: true,
     diagnosticsEnabled: true,
     localFirst: true,

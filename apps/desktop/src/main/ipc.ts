@@ -1,3 +1,5 @@
+import { referenceNote, resolveReferences } from './references';
+import type { ReferenceInfo } from '@kai/contracts';
 import { isWorkspaceConversation, scopeConversationRequest } from './conversation-scope';
 import { modelStream, type ModelStreamSink } from './model-stream';
 import { prepareLeadEdit, decideLeadEdit, type LeadEditStore } from './lead-edits';
@@ -731,6 +733,10 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     return probeModel(request, { ...gateway, provider: request.provider, model: request.model, host: modelHost, ...(apiKey ? { apiKey } : {}) }, fetchModel);
   });
   handle(context, 'models:levels', async () => modelLevels(context));
+  handle(context, 'references:list', async ({ projectId, prepare }) => {
+    const project = projectId ? await resolveProject(context, projectId, false).catch(() => null) : null;
+    return resolveReferences({ settings: (await context.settings.load()).references, ...(project ? { projectRoot: project.path } : {}), dataDir: context.paths.root, prepare: prepare === true });
+  });
   handle(context, 'models:test', async (input) => {
     const record = await probeAndRecord(input);
     if (!record) throw new Error('Model tests are not ready yet. Try again in a moment.');
@@ -2610,6 +2616,9 @@ export async function runConversationAgent(
     workRoot,
     context.paths.attachments,
     request.contextChips ?? [],
+    (request.contextChips ?? []).some((chip) => chip.type === 'reference')
+      ? await resolveReferences({ settings: (await context.settings.load()).references, projectRoot: workRoot, dataDir: context.paths.root }).catch(() => [])
+      : [],
   );
   const availableSkills = await discoverDesktopSkills(workRoot);
   const selectedSkills = availableSkills.filter((skill) => request.skills?.includes(skill.name));
@@ -3024,6 +3033,7 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
       if (chip.type === 'image') return `Image: ${chip.name}`;
       if (chip.type === 'memory') return `Memory attachment: ${chip.query}`;
       if (chip.type === 'gitDiff') return 'Git diff attachment';
+      if (chip.type === 'reference') return `Reference: @${chip.name}`;
       return 'Terminal selection attachment';
     }),
   ].slice(0, 120);
@@ -4165,12 +4175,18 @@ export async function renderContextChips(
   projectPath: string,
   attachmentsRoot: string,
   chips: readonly ContextChip[],
+  references: readonly ReferenceInfo[] = [],
 ): Promise<{ text: string; imagePaths: string[] }> {
   if (chips.length === 0) return { text: '', imagePaths: [] };
   const sections: string[] = [];
   const imagePaths: string[] = [];
   for (const chip of chips) {
     if (chip.type === 'file') continue;
+    if (chip.type === 'reference') {
+      const found = references.find((reference) => reference.name.toLowerCase() === chip.name.toLowerCase());
+      sections.push(referenceNote(chip.name, found?.description || chip.description, Boolean(found?.root), found?.root ?? undefined));
+      continue;
+    }
     if (chip.type === 'selection') {
       const selection = chip.content?.trim() || await readProjectSelection(projectPath, chip.path, chip.startLine, chip.endLine);
       if (selection) {

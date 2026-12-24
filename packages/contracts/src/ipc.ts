@@ -283,6 +283,9 @@ import {
   type ContextPreviewInput,
   type ContextSearchInput,
   type GitDiffStatResult,
+  referenceEntrySchema,
+  referencesListInputSchema,
+  type ReferenceInfo,
 } from './context';
 import {
   cliModelNameSchema,
@@ -746,6 +749,7 @@ export const ipcChannels = [
   'benchmark:overview',
   'benchmark:run-night',
   'models:levels',
+  'references:list',
   'models:test',
   'scorecards:summary',
   'proxy:overview',
@@ -930,6 +934,7 @@ export const ipcInputSchemas = {
       checkTimeoutMinutes: z.number().int().min(1).max(180).optional(),
       formatAfterEdit: z.boolean().optional(),
       sendKey: z.enum(['enter', 'ctrl-enter', 'shift-enter']).optional(),
+      references: z.array(referenceEntrySchema).max(50).optional(),
       checkAfterEdit: z.boolean().optional(),
       diagnosticsEnabled: z.boolean().optional(),
       fastMode: z.boolean().optional(),
@@ -1279,6 +1284,7 @@ export const ipcInputSchemas = {
   'benchmark:overview': emptyInputSchema,
   'benchmark:run-night': emptyInputSchema,
   'models:levels': emptyInputSchema,
+  'references:list': referencesListInputSchema,
   'models:test': modelTestInputSchema,
   'scorecards:summary': z.object({}).strict(),
   'proxy:overview': emptyInputSchema,
@@ -1650,6 +1656,7 @@ export interface SettingsUpdate {
   checkTimeoutMinutes?: number;
   formatAfterEdit?: boolean;
   sendKey?: AppSettings['sendKey'];
+  references?: AppSettings['references'];
   checkAfterEdit?: boolean;
   diagnosticsEnabled?: boolean;
   fastMode?: AppSettings['fastMode'];
@@ -2085,6 +2092,7 @@ export interface KaiDesktopBridge {
   runBenchmarkNight(): Promise<IpcResponse<BenchmarkOverview>>;
   /** Each known model's level and what it rests on (your choice, the benchmark, the quick test, or its name). */
   modelLevels(): Promise<IpcResponse<ModelLevel[]>>;
+  listReferences(projectId?: string, prepare?: boolean): Promise<IpcResponse<ReferenceInfo[]>>;
   /** Runs the quick capability test on a model now and returns every level again. */
   testModel(input: ModelTestInput): Promise<IpcResponse<ModelLevel[]>>;
   scorecards(): Promise<IpcResponse<AgentScorecard[]>>;
