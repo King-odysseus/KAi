@@ -1,6 +1,7 @@
 import { isLeadRun, toolsForLead, leadToolAllowed } from './lead-run-policy';
 import { type ModelProfile, type ModelTier } from './model-tier';
 import { chatEffortFields, isEffortRefusal, rememberEffortRefused, responsesEffortField } from './request-effort';
+import { forcesToolNext, isToolChoiceRefusal, rememberToolChoiceRefused, toolChoiceRefused } from './forced-tool';
 import { resolvedModelProfile } from './model-evidence';
 import { escalationNotice, shouldEscalateOnStall } from './escalation';
 import { salvageToolCallsFromText } from './tool-call-salvage';
@@ -1661,6 +1662,7 @@ export class DesktopDirectProviderRuntime {
     let aborted = false;
     let toolRounds = 0;
     let nudges = 0;
+    let forceTool = false;
     let forceFinalAnswer = false;
     let resumeAfterSteer = false;
     const toolRoundLimit = leadToolRoundLimit(request, request.toolRoundLimit ?? this.options.maxToolRounds ?? MAX_TOTAL_TOOL_ROUNDS);
@@ -1700,6 +1702,9 @@ export class DesktopDirectProviderRuntime {
 
         timeline.requestSentAt ??= nowIso();
         emit(lifecycleEvent(request, 'running', `Connecting to ${capability.displayName}.`, 'connecting'));
+        // Taken once: a forced tool call is for the one request after the nudge.
+        const forcing = forceTool;
+        forceTool = false;
         const response = await this.requestProviderResponse(
           request,
           capability,
@@ -1712,6 +1717,7 @@ export class DesktopDirectProviderRuntime {
           !forceFinalAnswer,
           availableBuiltinTools(toolRuntime, request),
           completionProfile.tier,
+          forcing,
         );
         timeline.httpResponseReceivedAt ??= nowIso();
         emit(lifecycleEvent(request, 'running', 'Connected; waiting for model output.', 'waiting'));
@@ -1818,6 +1824,7 @@ export class DesktopDirectProviderRuntime {
           const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges, nudgeLimitFor(completionProfile)) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
+            forceTool = forcesToolNext({ tier: completionProfile.tier, announcedWork: announcesUnfinishedWork(roundText), lead: isLeadRun(request), wrapUp: forceFinalAnswer });
             providerInput = planned;
             continue;
           }
@@ -1826,6 +1833,7 @@ export class DesktopDirectProviderRuntime {
             const nextNudge = await nextUnfinishedNudge(nudges, nudgeLimitFor(completionProfile), () => askToContinue(approvals, TALK_ONLY_QUESTION));
             if (nextNudge !== null) {
               nudges = nextNudge;
+              forceTool = forcesToolNext({ tier: completionProfile.tier, announcedWork: announcesUnfinishedWork(roundText), lead: isLeadRun(request), wrapUp: forceFinalAnswer });
               providerInput = UNFINISHED_WORK_NUDGE;
               continue;
             }
@@ -2048,6 +2056,7 @@ export class DesktopDirectProviderRuntime {
     let segmentStart = messages.length;
     let forceFinalAnswer = false;
     let nudges = 0;
+    let forceTool = false;
     let resumeAfterSteer = false;
     let continuations = 0;
     let reasoningOnly = false;
@@ -2153,6 +2162,9 @@ export class DesktopDirectProviderRuntime {
         emit(lifecycleEvent(request, 'running', `Connecting to ${capability.displayName}.`, 'connecting'));
         const imagesBeforeSend = hasImageParts(messages);
         if (ownGateway || toolRuntime.outputLimit) checkRequestPrefix(requestWatch, messages, `${request.conversationId} round ${providerRound + 1}`);
+        // Taken once: a forced tool call is for the one request after the nudge.
+        const forcing = forceTool;
+        forceTool = false;
         const response = await this.requestChatCompletionsResponse(
           request,
           capability,
@@ -2165,7 +2177,7 @@ export class DesktopDirectProviderRuntime {
           ownGateway || !forceFinalAnswer,
           builtinTools,
           toolRounds > 0 && !previousToolStepFailed && (request.reasoning === 'none' || request.reasoning === 'low') ? request.reasoning : undefined,
-          forceFinalAnswer ? 'none' : 'auto',
+          forceFinalAnswer ? 'none' : forcing ? 'required' : 'auto',
           completionProfile.tier,
         );
         timeline.httpResponseReceivedAt ??= nowIso();
@@ -2379,6 +2391,7 @@ export class DesktopDirectProviderRuntime {
           const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges, nudgeLimitFor(completionProfile)) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (!forceFinalAnswer && planned) {
             nudges += 1;
+            forceTool = forcesToolNext({ tier: completionProfile.tier, announcedWork: announcesUnfinishedWork(roundText), lead: isLeadRun(request), wrapUp: forceFinalAnswer });
             messages.push({ role: 'assistant', content: roundText });
             messages.push({ role: 'user', content: planned });
             continue;
@@ -2388,6 +2401,7 @@ export class DesktopDirectProviderRuntime {
             const nextNudge = await nextUnfinishedNudge(nudges, nudgeLimitFor(completionProfile), () => askToContinue(approvals, TALK_ONLY_QUESTION));
             if (nextNudge !== null) {
               nudges = nextNudge;
+              forceTool = forcesToolNext({ tier: completionProfile.tier, announcedWork: announcesUnfinishedWork(roundText), lead: isLeadRun(request), wrapUp: forceFinalAnswer });
               messages.push({ role: 'assistant', content: roundText });
               messages.push({ role: 'user', content: UNFINISHED_WORK_NUDGE });
               continue;
@@ -2681,6 +2695,7 @@ ${describedToolPictureNote(told)}`;
     let aborted = false;
     let toolRounds = 0;
     let nudges = 0;
+    let forceTool = false;
     let continuations = 0;
     let replyCutoffs = 0;
     let reasoningOnly = false;
@@ -2719,6 +2734,9 @@ ${describedToolPictureNote(told)}`;
         let roundThinking = false;
         let truncated = false;
         let roundProviderError: string | undefined;
+        // Taken once: a forced tool call is for the one request after the nudge.
+        const forcing = forceTool;
+        forceTool = false;
         const response = await this.requestAnthropicResponse(
           request,
           capability,
@@ -2731,6 +2749,7 @@ ${describedToolPictureNote(told)}`;
           maxTokens,
           !forceFinalAnswer,
           availableBuiltinTools(toolRuntime, request),
+          forcing,
         );
         if (!response.body) throw new Error('The provider returned no streaming response body.');
 
@@ -2856,6 +2875,7 @@ ${describedToolPictureNote(told)}`;
           const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges, nudgeLimitFor(completionProfile)) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
+            forceTool = forcesToolNext({ tier: completionProfile.tier, announcedWork: announcesUnfinishedWork(roundText), lead: isLeadRun(request), wrapUp: forceFinalAnswer });
             messages.push({ role: 'assistant', content: [{ type: 'text', text: roundText }] });
             messages.push({ role: 'user', content: planned });
             continue;
@@ -2865,6 +2885,7 @@ ${describedToolPictureNote(told)}`;
             const nextNudge = await nextUnfinishedNudge(nudges, nudgeLimitFor(completionProfile), () => askToContinue(approvals, TALK_ONLY_QUESTION));
             if (nextNudge !== null) {
               nudges = nextNudge;
+              forceTool = forcesToolNext({ tier: completionProfile.tier, announcedWork: announcesUnfinishedWork(roundText), lead: isLeadRun(request), wrapUp: forceFinalAnswer });
               messages.push({ role: 'assistant', content: [{ type: 'text', text: roundText }] });
               messages.push({ role: 'user', content: UNFINISHED_WORK_NUDGE });
               continue;
@@ -3004,6 +3025,7 @@ ${describedToolPictureNote(told)}`;
     let aborted = false;
     let toolRounds = 0;
     let nudges = 0;
+    let forceTool = false;
     let forceFinalAnswer = false;
     let resumeAfterSteer = false;
     const toolRoundLimit = leadToolRoundLimit(request, request.toolRoundLimit ?? this.options.maxToolRounds ?? MAX_TOTAL_TOOL_ROUNDS);
@@ -3031,6 +3053,9 @@ ${describedToolPictureNote(told)}`;
         const pendingToolCalls = new Map<string, PendingToolCall>();
         let roundText = '';
         let roundProviderError: string | undefined;
+        // Taken once: a forced tool call is for the one request after the nudge.
+        const forcing = forceTool;
+        forceTool = false;
         const response = await this.requestGoogleResponse(
           request,
           capability,
@@ -3042,6 +3067,7 @@ ${describedToolPictureNote(told)}`;
           emit,
           !forceFinalAnswer,
           availableBuiltinTools(toolRuntime, request),
+          forcing,
         );
         if (!response.body) throw new Error('The provider returned no streaming response body.');
 
@@ -3101,6 +3127,7 @@ ${describedToolPictureNote(told)}`;
           const planned = isLeadRun(request) ? null : await planContinuation(projectRoot, request, roundText, nudges, nudgeLimitFor(completionProfile)) ?? await checkBeforeDone(toolRuntime, request, roundText);
           if (planned) {
             nudges += 1;
+            forceTool = forcesToolNext({ tier: completionProfile.tier, announcedWork: announcesUnfinishedWork(roundText), lead: isLeadRun(request), wrapUp: forceFinalAnswer });
             contents.push({ role: 'model', parts: [{ text: roundText }] });
             contents.push({ role: 'user', parts: [{ text: planned }] });
             continue;
@@ -3110,6 +3137,7 @@ ${describedToolPictureNote(told)}`;
             const nextNudge = await nextUnfinishedNudge(nudges, nudgeLimitFor(completionProfile), () => askToContinue(approvals, TALK_ONLY_QUESTION));
             if (nextNudge !== null) {
               nudges = nextNudge;
+              forceTool = forcesToolNext({ tier: completionProfile.tier, announcedWork: announcesUnfinishedWork(roundText), lead: isLeadRun(request), wrapUp: forceFinalAnswer });
               contents.push({ role: 'model', parts: [{ text: roundText }] });
               contents.push({ role: 'user', parts: [{ text: UNFINISHED_WORK_NUDGE }] });
               continue;
@@ -3386,7 +3414,7 @@ ${describedToolPictureNote(told)}`;
     includeTools = true,
     builtinToolDefinitions: readonly unknown[] = projectToolDefinitions,
     routineReasoningEffort?: 'none' | 'low',
-    toolChoice: 'auto' | 'none' = 'auto',
+    toolChoice: 'auto' | 'none' | 'required' = 'auto',
     // The model's level, so the request carries an effort even when nobody chose one (Y3). Absent: the old behaviour.
     effortTier?: ModelTier,
   ): Promise<Response> {
@@ -3395,6 +3423,7 @@ ${describedToolPictureNote(told)}`;
 
     const throttle = { waits: 0 };
     let sendEffort = true;
+    let choice = toolChoice === 'required' && toolChoiceRefused(capability.provider, capability.model) ? 'auto' : toolChoice;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       if (this.blindRuns.has(signal) && hasImageParts(messages)) await this.readImagesForModel(request, capability, messages, signal, emit);
@@ -3420,7 +3449,7 @@ ${describedToolPictureNote(told)}`;
               })
               : routineReasoningEffort ? { reasoning_effort: routineReasoningEffort } : {}),
             ...(includeTools
-              ? { tools: chatToolDefinitions(providerToolsFor(request, [...builtinToolDefinitions, ...externalToolDefinitions])), tool_choice: toolChoice }
+              ? { tools: chatToolDefinitions(providerToolsFor(request, [...builtinToolDefinitions, ...externalToolDefinitions])), tool_choice: choice }
               : {}),
           }),
           signal,
@@ -3457,6 +3486,12 @@ ${describedToolPictureNote(told)}`;
         attempt -= 1;
         continue;
       }
+      if (choice === 'required' && isToolChoiceRefusal(response.status, detail)) {
+        choice = 'auto';
+        rememberToolChoiceRefused(capability.provider, capability.model);
+        attempt -= 1;
+        continue;
+      }
       if (await this.waitBeforeRetry(request, capability, response, detail, attempt, throttle, signal, emit)) attempt -= 1;
     }
 
@@ -3478,11 +3513,13 @@ ${describedToolPictureNote(told)}`;
     // Overridden by `runExploreQuery`, which must not offer the full project tool set (writes, commands, another
     // `explore`) to its read-only helper. Every ordinary caller takes the default, so this is additive.
     baseToolDefinitions: readonly unknown[] = projectToolDefinitions,
+    forceTool = false,
   ): Promise<Response> {
     const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
     const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
 
     const throttle = { waits: 0 };
+    let forcing = forceTool && !toolChoiceRefused(capability.provider, capability.model);
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       if (this.blindRuns.has(signal) && hasImageParts(messages)) await this.readImagesForModel(request, capability, messages, signal, emit);
@@ -3502,7 +3539,7 @@ ${describedToolPictureNote(told)}`;
             max_tokens: maxTokens,
             stream: true,
             ...withAnthropicPromptCaching(capability.baseUrl, { messages, system: system?.trim(), tools }),
-            ...(tools.length > 0 ? { tool_choice: { type: 'auto' } } : {}),
+            ...(tools.length > 0 ? { tool_choice: { type: forcing ? 'any' : 'auto' } } : {}),
           }),
           signal,
         }, capability, request, apiKey, emit);
@@ -3531,6 +3568,12 @@ ${describedToolPictureNote(told)}`;
         attempt -= 1;
         continue;
       }
+      if (forcing && isToolChoiceRefusal(response.status, detail)) {
+        forcing = false;
+        rememberToolChoiceRefused(capability.provider, capability.model);
+        attempt -= 1;
+        continue;
+      }
       if (await this.waitBeforeRetry(request, capability, response, detail, attempt, throttle, signal, emit)) attempt -= 1;
     }
 
@@ -3549,11 +3592,13 @@ ${describedToolPictureNote(told)}`;
     // Off only for the last round of a run that has hit its tool ceiling, so the model answers instead of calling more.
     toolsEnabled = true,
     builtinToolDefinitions: readonly unknown[] = projectToolDefinitions,
+    forceTool = false,
   ): Promise<Response> {
     const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
     const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
 
     const throttle = { waits: 0 };
+    let forcing = forceTool && !toolChoiceRefused(capability.provider, capability.model);
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       if (this.blindRuns.has(signal) && hasImageParts(contents)) await this.readImagesForModel(request, capability, contents, signal, emit);
@@ -3572,7 +3617,7 @@ ${describedToolPictureNote(told)}`;
             generationConfig: { maxOutputTokens: 8_192 },
             ...(system?.trim() ? { systemInstruction: { parts: [{ text: system.trim() }] } } : {}),
             ...(functionDeclarations.length > 0
-              ? { tools: [{ functionDeclarations }], toolConfig: { functionCallingConfig: { mode: 'AUTO' } } }
+              ? { tools: [{ functionDeclarations }], toolConfig: { functionCallingConfig: { mode: forcing ? 'ANY' : 'AUTO' } } }
               : {}),
           }),
           signal,
@@ -3602,6 +3647,12 @@ ${describedToolPictureNote(told)}`;
         attempt -= 1;
         continue;
       }
+      if (forcing && isToolChoiceRefusal(response.status, detail)) {
+        forcing = false;
+        rememberToolChoiceRefused(capability.provider, capability.model);
+        attempt -= 1;
+        continue;
+      }
       if (await this.waitBeforeRetry(request, capability, response, detail, attempt, throttle, signal, emit)) attempt -= 1;
     }
 
@@ -3621,12 +3672,14 @@ ${describedToolPictureNote(told)}`;
     toolsEnabled = true,
     builtinToolDefinitions: readonly unknown[] = projectToolDefinitions,
     effortTier?: ModelTier,
+    forceTool = false,
   ): Promise<Response> {
     const maxAttempts = Math.max(1, this.options.maxProviderAttempts ?? MAX_PROVIDER_ATTEMPTS);
     const baseDelayMs = Math.max(1, this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
 
     const throttle = { waits: 0 };
     let sendEffort = effortTier !== undefined;
+    let forcing = forceTool && !toolChoiceRefused(capability.provider, capability.model);
     // A plain string input has no room for an image.
     const items: object[] = Array.isArray(providerInput) ? providerInput as object[] : [];
 
@@ -3649,7 +3702,7 @@ ${describedToolPictureNote(told)}`;
               ...providerToolsFor(request, [...builtinToolDefinitions, ...externalToolDefinitions]),
               ...(!isLeadRun(request) && supportsImageGenerationTool(capability.provider, capability.model)
                 ? [{ type: 'image_generation', model: 'gpt-image-2.5-flare', output_format: 'png' }] : []),
-            ], tool_choice: 'auto' } : {}),
+            ], tool_choice: forcing ? 'required' : 'auto' } : {}),
             ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
             ...(sendEffort && effortTier ? responsesEffortField({
               provider: capability.provider,
@@ -3688,6 +3741,12 @@ ${describedToolPictureNote(told)}`;
       if (sendEffort && isEffortRefusal(response.status, detail)) {
         sendEffort = false;
         rememberEffortRefused(capability.provider, capability.model);
+        attempt -= 1;
+        continue;
+      }
+      if (forcing && isToolChoiceRefusal(response.status, detail)) {
+        forcing = false;
+        rememberToolChoiceRefused(capability.provider, capability.model);
         attempt -= 1;
         continue;
       }
