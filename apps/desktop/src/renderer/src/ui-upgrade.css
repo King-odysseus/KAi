@@ -1137,3 +1137,16 @@ div.composer > .plan-strip .plan-strip-head { justify-content: flex-start; text-
 .history-chip.active { color: var(--text); border-color: var(--border); background: var(--bg-raised); }
 .history-chip.tone-running.active { box-shadow: inset 3px 0 0 var(--running, var(--mint)); }
 .history-chip.tone-needs-you.active { box-shadow: inset 3px 0 0 var(--needs-you, var(--red)); }
+
+/* U4: a file preview that takes the whole work area, and a formatted Markdown view. */
+.workspace-file-preview.full-width { width: 100%; z-index: 5; border-left: 0; }
+.workspace-file-preview-markdown {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-4, 16px) var(--space-5, 20px);
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+.workspace-file-preview.full-width .workspace-file-preview-markdown > * { max-width: 72ch; margin-inline: auto; }

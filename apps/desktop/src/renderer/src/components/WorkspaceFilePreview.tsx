@@ -1,4 +1,4 @@
-import { AlignLeft, Eye, FileCode2, Pencil, RefreshCw, Save, X } from 'lucide-react';
+import { AlignLeft, Eye, FileCode2, Maximize2, Minimize2, Pencil, RefreshCw, Save, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type * as Monaco from 'monaco-editor';
 import type { OpenedFile } from '@kai/contracts';
@@ -6,6 +6,7 @@ import { loadMonaco, monacoThemeName } from '../monaco-loader';
 import { editorViewOptions, type EditorView } from '../editor-view';
 import { unwrap } from '../types';
 import { confirmDialog } from './AppDialog';
+import { AssistantMarkdown } from './AssistantMarkdown';
 import { MockupFrame } from './MockupFrame';
 import { UiButton } from './UiButton';
 import { changedLineRange } from './workspace-code-follow';
@@ -59,6 +60,9 @@ function WorkspaceCodePreview({ projectId, path, line, changedRange, refreshToke
   const [reload, setReload] = useState(0);
   const [live, setLive] = useState(false);
   const isHtml = /\.html?$/i.test(path);
+  const isMarkdown = /\.(md|markdown|mdx)$/i.test(path);
+  // U4: a preview can take the whole work area instead of sharing it with the conversation.
+  const [wide, setWide] = useState(false);
   const lineRef = useRef(line);
   lineRef.current = line;
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -224,12 +228,13 @@ function WorkspaceCodePreview({ projectId, path, line, changedRange, refreshToke
   saveRef.current = saveFile;
 
   return (
-    <aside className="workspace-file-preview" aria-label={`File preview: ${path}`}>
+    <aside className={`workspace-file-preview${wide ? ' full-width' : ''}`} aria-label={`File preview: ${path}`}>
       <header className="workspace-file-preview-head">
         <FileCode2 size={16} />
         <strong title={path}>{path}</strong>
         {dirty && <span className="workspace-file-preview-dirty">Unsaved</span>}
-        {isHtml && <UiButton type="button" className="secondary-button" aria-label={live ? 'Show code' : 'Show live preview'} onClick={() => setLive((value) => !value)}><Eye size={13} /><span>{live ? 'Code' : 'Preview'}</span></UiButton>}
+        {(isHtml || isMarkdown) && <UiButton type="button" className="secondary-button" aria-label={live ? 'Show code' : isHtml ? 'Show live preview' : 'Show formatted preview'} onClick={() => setLive((value) => !value)}><Eye size={13} /><span>{live ? 'Code' : 'Preview'}</span></UiButton>}
+        <UiButton type="button" className="icon-button compact" aria-label={wide ? 'Share the width with the conversation' : 'Full width'} title={wide ? 'Share the width with the conversation' : 'Full width'} aria-pressed={wide} onClick={() => setWide((value) => !value)}>{wide ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</UiButton>
         {opened && !live && <UiButton type="button" className="secondary-button" aria-label={editing ? 'View file' : 'Edit file'} onClick={() => setEditing((value) => !value)}><Pencil size={13} /><span>{editing ? 'View' : 'Edit'}</span></UiButton>}
         {editing && <UiButton type="button" className="secondary-button" aria-label="Format file" disabled={formatting || saving || !opened} onClick={() => void formatFile()}><AlignLeft size={13} /><span>{formatting ? 'Formatting…' : 'Format'}</span></UiButton>}
         {editing && <UiButton type="button" className="secondary-button" aria-label="Save file" disabled={!dirty || saving || formatting} onClick={() => void saveFile()}><Save size={13} /><span>{saving ? 'Saving…' : 'Save'}</span></UiButton>}
@@ -238,6 +243,7 @@ function WorkspaceCodePreview({ projectId, path, line, changedRange, refreshToke
       </header>
       {error && <div className="workspace-file-preview-status" role="alert">{error}</div>}
       {opened === null && !error && <div className="workspace-file-preview-status" role="status">Opening file…</div>}
+      {live && isMarkdown && opened && <div className="workspace-file-preview-markdown"><AssistantMarkdown text={draft} /></div>}
       {live && isHtml && <div className="workspace-file-preview-live"><MockupFrame key={`${path}:${reload}:${opened?.hash ?? ''}`} projectId={projectId} path={path} title={`Live preview of ${path}`} height="100%" /></div>}
       <div className="workspace-file-preview-monaco" ref={containerRef} hidden={live} aria-label={`${editing ? 'Edit' : 'View'} ${path}`} />
     </aside>
