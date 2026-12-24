@@ -38,6 +38,7 @@ export function PoliciesCard({ value, disabled, onChange }: { value: readonly Po
 
   return (
     <div className="policies-card">
+      <p className="settings-note">Command-line Claude follows these policies. The other command-line agents refuse to start while a tool or MCP policy is set, because they cannot switch tools off.</p>
       {value.length === 0 && <p className="settings-note">No policies yet.</p>}
       {value.length > 0 && (
         <ul className="policies-list" aria-label="Policies">

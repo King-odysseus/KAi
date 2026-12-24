@@ -2,12 +2,14 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AgentRunRequest } from '../packages/contracts/src';
+import type { AgentRunRequest, PolicySettings } from '../packages/contracts/src';
 import {
   agentInstallCommand,
   buildAgentArgs,
   claudeDisallowedTools,
+  cliPolicyCheck,
   cliProxyEnvironment,
+  CLI_VENDOR_PROVIDER,
   codexProxyProviderArgs,
   DesktopAgentRuntime,
   isMcpTransportNoise,
@@ -17,6 +19,8 @@ import {
   resolveWindowsExecutable,
   singleLinePrompt,
 } from '../apps/desktop/src/main/agent-runtime';
+
+const policiesOf = (deny: PolicySettings['deny']): PolicySettings => ({ deny });
 
 /** The line Codex prints on every run while a server in its config is down, taken verbatim from a real one. */
 const MCP_OUTAGE_LINE =
@@ -483,12 +487,15 @@ describe('desktop agent runtime', () => {
       { id: 'deny-trailing', effect: 'deny' as const, tools: [], commands: ['gh pr merge*'], paths: [] },
       { id: 'deny-paren', effect: 'deny' as const, tools: ['run_command'], commands: ['rm -rf $(pwd)'], paths: [] },
     ];
-    // A command ask rule is the person's to answer: it stays out while someone can answer it. Path rules and prefixes
-    // with parentheses have no flag equivalent and are skipped; a prefix already ending with * keeps one star.
-    expect(claudeDisallowedTools(rules)).toEqual(['Bash(git push*)', 'PowerShell(git push*)', 'Bash(gh pr merge*)', 'PowerShell(gh pr merge*)']);
+    // A command ask rule is the person's to answer: it stays out while someone can answer it. An edit-only path rule
+    // crosses as Edit/Write patterns; prefixes with parentheses have no flag equivalent and are skipped; a prefix
+    // already ending with * keeps one star.
+    expect(claudeDisallowedTools(rules)).toEqual([
+      'Edit(.env)', 'Write(.env)', 'Bash(git push*)', 'PowerShell(git push*)', 'Bash(gh pr merge*)', 'PowerShell(gh pr merge*)',
+    ]);
     // Unattended, the ask rule is enforced exactly like a deny, because nobody can answer it.
     expect(claudeDisallowedTools(rules, { unattended: true })).toEqual([
-      'Bash(docker*)', 'PowerShell(docker*)', 'Bash(git push*)', 'PowerShell(git push*)', 'Bash(gh pr merge*)', 'PowerShell(gh pr merge*)',
+      'Bash(docker*)', 'PowerShell(docker*)', 'Edit(.env)', 'Write(.env)', 'Bash(git push*)', 'PowerShell(git push*)', 'Bash(gh pr merge*)', 'PowerShell(gh pr merge*)',
     ]);
     // A command deny rule that also names paths or another tool stays KAI-side.
     expect(claudeDisallowedTools([{ id: 'mixed', effect: 'deny', tools: ['read_file'], commands: ['git push'], paths: [] }])).toEqual([]);
@@ -518,6 +525,139 @@ describe('desktop agent runtime', () => {
     }, 'C:/repo');
     expect(args).toContain('--dangerously-skip-permissions');
     expect(args).not.toContain('--disallowedTools');
+  });
+
+  it('carries edit-path rules as Edit and Write patterns, and skips the wider rules', () => {
+    const rules = [
+      { id: 'secret', effect: 'deny' as const, tools: [], commands: [], paths: ['.env'] },
+      { id: 'wider', effect: 'deny' as const, tools: ['read_file'], commands: [], paths: ['src/**'] },
+      { id: 'edit', effect: 'deny' as const, tools: ['write_file'], commands: [], paths: [' src/secrets/** '] },
+      { id: 'paren', effect: 'deny' as const, tools: [], commands: [], paths: ['a(b'] },
+      { id: 'ask-env', effect: 'ask' as const, tools: [], commands: [], paths: ['.npmrc'] },
+    ];
+    // A path rule that only guards edits crosses as the patterns Claude Code speaks: trimmed, parentheses skipped,
+    // and a rule that also guards a non-edit tool stays KAI-side because Edit/Write would be too narrow.
+    expect(claudeDisallowedTools(rules)).toEqual(['Edit(.env)', 'Write(.env)', 'Edit(src/secrets/**)', 'Write(src/secrets/**)']);
+    // Unattended, an ask path rule is enforced like a deny, because nobody can answer it.
+    expect(claudeDisallowedTools(rules, { unattended: true })).toEqual([
+      'Edit(.env)', 'Write(.env)', 'Edit(src/secrets/**)', 'Write(src/secrets/**)', 'Edit(.npmrc)', 'Write(.npmrc)',
+    ]);
+  });
+
+  it('passes policy denials into --disallowedTools for claude', () => {
+    const policies = policiesOf([
+      { kind: 'tool', name: 'web_*' },
+      { kind: 'tool', name: 'Bash' },
+      { kind: 'mcp', name: 'playwright' },
+    ]);
+    const args = buildAgentArgs({ prompt: 'Review', autonomy: 'ask', agent: 'claude' }, 'C:/repo', undefined, undefined, undefined, undefined, [], policies);
+    const index = args.indexOf('--disallowedTools');
+    expect(index).toBeGreaterThan(-1);
+    const denied = args.slice(index + 1);
+    expect(denied).toContain('WebSearch');
+    expect(denied).toContain('WebFetch');
+    expect(denied).toContain('Bash');
+    expect(denied).toContain('mcp__playwright');
+  });
+
+  it('passes policy denials through bypass permissions, because a policy overrides every access mode', () => {
+    const args = buildAgentArgs(
+      { prompt: 'Review', autonomy: 'full', agent: 'claude' },
+      'C:/repo',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      [],
+      policiesOf([{ kind: 'tool', name: 'Bash' }]),
+    );
+    expect(args).toContain('--dangerously-skip-permissions');
+    const index = args.indexOf('--disallowedTools');
+    expect(index).toBeGreaterThan(-1);
+    expect(args[index + 1]).toBe('Bash');
+  });
+
+  it('stops a run when a policy forbids the agent or the vendor it talks to', () => {
+    expect(cliPolicyCheck('codex', 'proxy', policiesOf([{ kind: 'provider', name: 'codex' }])).refuse).toBe('Your policies forbid codex.');
+    const noted = cliPolicyCheck('claude', 'direct', policiesOf([{ kind: 'provider', name: 'anthropic', note: 'We never send code there' }]));
+    expect(noted.refuse).toBe('Your policies forbid the provider claude uses (anthropic). We never send code there');
+    // The vendor only matters on a direct route: a proxied run talks to KAI's proxy, not to the vendor.
+    const kimi = policiesOf([{ kind: 'provider', name: 'moonshot' }]);
+    expect(cliPolicyCheck('kimi', 'direct', kimi).refuse).toMatch(/forbid the provider kimi uses \(moonshot\)/);
+    expect(cliPolicyCheck('kimi', 'proxy', kimi).refuse).toBeUndefined();
+  });
+
+  it('maps claude tool and MCP policies onto the names --disallowedTools takes', () => {
+    const check = cliPolicyCheck('claude', 'direct', policiesOf([
+      { kind: 'tool', name: 'web_*' },
+      { kind: 'tool', name: 'Bash' },
+      { kind: 'tool', name: 'browser_*' },
+      { kind: 'mcp', name: 'playwright' },
+    ]));
+    expect(check.refuse).toBeUndefined();
+    expect(check.claudeDenied).toContain('WebSearch');
+    expect(check.claudeDenied).toContain('WebFetch');
+    expect(check.claudeDenied).toContain('Bash');
+    expect(check.claudeDenied).toContain('mcp__playwright');
+    // An exact KAI tool name crosses through the map too, not only a wildcard.
+    expect(cliPolicyCheck('claude', 'direct', policiesOf([{ kind: 'tool', name: 'run_command' }])).claudeDenied).toEqual(['Bash']);
+    expect(cliPolicyCheck('claude', 'direct', policiesOf([{ kind: 'tool', name: 'web_fetch' }])).claudeDenied).toEqual(['WebFetch']);
+    // A wildcard that maps to no Claude tool adds nothing, and never refuses.
+    expect(cliPolicyCheck('claude', 'direct', policiesOf([{ kind: 'tool', name: 'browser_*' }])).claudeDenied).toEqual([]);
+    // A wildcard MCP server has no single name to switch off, so claude refuses it rather than start unarmed.
+    expect(cliPolicyCheck('claude', 'direct', policiesOf([{ kind: 'mcp', name: 'kai_*' }])).refuse).toMatch(/kai_\*/);
+  });
+
+  it('refuses the CLIs that cannot switch tools off, before they start', () => {
+    const names = { codex: 'Codex', qwen: 'Qwen Code', kimi: 'Kimi Code', gemini: 'Gemini CLI' } as const;
+    for (const agent of Object.keys(names) as Array<keyof typeof names>) {
+      const tool = cliPolicyCheck(agent, 'proxy', policiesOf([{ kind: 'tool', name: 'web_*' }]));
+      expect(tool.refuse, agent).toContain(`Your policies forbid the tool web_*, and ${names[agent]} cannot switch tools off one by one. Use an API run, or command-line Claude.`);
+      expect(tool.claudeDenied, agent).toEqual([]);
+      const server = cliPolicyCheck(agent, 'direct', policiesOf([{ kind: 'mcp', name: 'open-pencil' }]));
+      expect(server.refuse, agent).toContain(`Your policies forbid the MCP server open-pencil, and ${names[agent]} cannot switch tools off`);
+    }
+  });
+
+  it('leaves a run alone when there are no policies to apply', () => {
+    expect(cliPolicyCheck('claude', 'direct', undefined)).toEqual({ claudeDenied: [] });
+    expect(cliPolicyCheck('codex', 'direct', policiesOf([]))).toEqual({ claudeDenied: [] });
+    // A skill policy is not a command-line concern; skills are filtered before any run starts.
+    expect(cliPolicyCheck('qwen', 'proxy', policiesOf([{ kind: 'skill', name: 'deploy' }])).refuse).toBeUndefined();
+    // Only the CLIs with a vendor id in the provider list are in the map; qwen has none, so only its own id refuses.
+    expect(CLI_VENDOR_PROVIDER).toMatchObject({ claude: 'anthropic', codex: 'openai', kimi: 'moonshot' });
+    expect(CLI_VENDOR_PROVIDER.qwen).toBeUndefined();
+    expect(cliPolicyCheck('qwen', 'direct', policiesOf([{ kind: 'provider', name: 'qwen' }])).refuse).toBe('Your policies forbid qwen.');
+  });
+
+  it('stops the run before it starts when a policy forbids it, and reads policies once', async () => {
+    const root = await temporaryDirectory();
+    const command = await fakeAgent(root, { reply: 'this must never run' });
+    let loads = 0;
+    const runtime = new DesktopAgentRuntime({ codex: command }, undefined, {
+      loadPolicies: async () => {
+        loads += 1;
+        return policiesOf([{ kind: 'provider', name: 'openai', note: 'Vendor policy' }]);
+      },
+    });
+
+    const result = await runtime.run(runRequest(), root);
+
+    expect(result.status).toBe('failed');
+    expect(result.error).toBe('Your policies forbid the provider codex uses (openai). Vendor policy');
+    expect(loads).toBe(1);
+  });
+
+  it('treats a policy loader that fails as no policies, not as a refusal', async () => {
+    const root = await temporaryDirectory();
+    const command = await fakeAgent(root, {});
+    const runtime = new DesktopAgentRuntime({ codex: command }, undefined, {
+      loadPolicies: async () => { throw new Error('settings unreadable'); },
+    });
+
+    const result = await runtime.run(runRequest(), root);
+
+    expect(result.status).toBe('completed');
   });
 
   it('builds truthful non-interactive arguments for every supported CLI', () => {

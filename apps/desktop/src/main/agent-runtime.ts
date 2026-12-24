@@ -12,9 +12,10 @@ import type {
   PermissionKey,
   PermissionRule,
   PersistedEvent,
+  PolicySettings,
   ProviderRequestTimeline,
 } from '@kai/contracts';
-import { CLI_API_KEY_ENV, effortFitsAgent } from '@kai/contracts';
+import { CLI_API_KEY_ENV, effortFitsAgent, policyDenies } from '@kai/contracts';
 import { buildGuard } from './build-guard';
 import { pushBlockEnv } from './build-safety';
 import { claudeCrewPermissions } from './crew-cli-commands';
@@ -211,6 +212,8 @@ export interface DesktopAgentRuntimeOptions {
   suspendProcess?: (pid: number) => Promise<void>;
   resumeProcess?: (pid: number) => Promise<void>;
   installLauncher?: InstallLauncher;
+  /** The person's deny-only policies (O8) for this run. A loader that fails means no policies apply. */
+  loadPolicies?: () => Promise<PolicySettings | undefined>;
 }
 
 export interface CliProxyAccess {
@@ -553,6 +556,18 @@ export class DesktopAgentRuntime {
       return this.cancelledEarly(request);
     };
 
+    // The person's policies (O8) apply to this run before anything is spawned: a provider denial ends it, and what a
+    // CLI cannot express becomes either --disallowedTools (Claude) or the stop itself (every other CLI). A loader
+    // that fails means no policies apply, never that the run is refused for them.
+    let policies: PolicySettings | undefined;
+    try {
+      policies = await this.options.loadPolicies?.();
+    } catch {
+      policies = undefined;
+    }
+    const policyCheck = cliPolicyCheck(request.agent, request.route, policies);
+    if (policyCheck.refuse) return bailEarly(policyCheck.refuse);
+
     const capability = await this.cachedCapability(request.agent);
     const cancelledDuringCapability = checkCancelledEarly();
     if (cancelledDuringCapability) return cancelledDuringCapability;
@@ -602,7 +617,7 @@ export class DesktopAgentRuntime {
     if (proxyBaseUrl && request.agent === 'qwen') {
       environment = { ...environment, QWEN_CODE_SYSTEM_SETTINGS_PATH: writeQwenProxySettings(proxyBaseUrl, model) };
     }
-    const args = buildAgentArgs(request, cwd, resumeSessionId, customPermissions, model, proxyBaseUrl, imagePaths);
+    const args = buildAgentArgs(request, cwd, resumeSessionId, customPermissions, model, proxyBaseUrl, imagePaths, policies);
     // Its prompt is an argument. Behind a Windows .cmd shim only the first line would arrive, and Windows caps a
     // command line at a few thousand characters, so say so plainly instead of failing with "command line too long".
     if (request.agent === 'kimi' && process.platform === 'win32') {
@@ -977,16 +992,17 @@ const CLAUDE_TOOL_NAMES: Readonly<Record<string, readonly string[]>> = {
 /**
  * The Claude Code `--disallowedTools` values the project's rules can express. A whole-tool deny rule maps through
  * CLAUDE_TOOL_NAMES; a deny rule that matches commands maps to the `Bash(prefix*)` and `PowerShell(prefix*)` patterns
- * Claude Code understands, when it only matches those commands. Path rules stay KAI-side: Claude has no flag for them.
- * While a run is unattended, an ask rule is enforced exactly like a deny: nobody can answer it.
+ * Claude Code understands, when it only matches those commands. A path rule that only guards edits crosses as the
+ * `Edit(<glob>)` and `Write(<glob>)` patterns, which is the same guard in the form Claude Code speaks. While a run is
+ * unattended, an ask rule is enforced exactly like a deny: nobody can answer it.
  */
 export function claudeDisallowedTools(rules: readonly PermissionRule[] | undefined, options?: { unattended?: boolean }): string[] {
   if (!rules?.length) return [];
   const names = new Set<string>();
   for (const rule of rules) {
     if (rule.effect !== 'deny' && !(options?.unattended && rule.effect === 'ask')) continue;
-    if (rule.paths.length > 0) continue;
     if (rule.commands.length > 0) {
+      if (rule.paths.length > 0) continue;
       if (!(rule.tools.length === 0 || rule.tools.some((tool) => tool === 'run_command' || tool === '*'))) continue;
       for (const prefix of rule.commands) {
         const trimmed = prefix.trim();
@@ -997,6 +1013,17 @@ export function claudeDisallowedTools(rules: readonly PermissionRule[] | undefin
       }
       continue;
     }
+    if (rule.paths.length > 0) {
+      // A path rule that also guards a non-edit tool is a wider guard than Edit/Write can say, so it stays KAI-side.
+      if (!rule.tools.every((tool) => PATH_EDIT_TOOLS.has(tool))) continue;
+      for (const glob of rule.paths) {
+        const trimmed = glob.trim();
+        if (!trimmed || trimmed.includes('(') || trimmed.includes(')')) continue;
+        names.add(`Edit(${trimmed})`);
+        names.add(`Write(${trimmed})`);
+      }
+      continue;
+    }
     for (const tool of rule.tools) {
       for (const mapped of CLAUDE_TOOL_NAMES[tool] ?? []) names.add(mapped);
     }
@@ -1004,14 +1031,92 @@ export function claudeDisallowedTools(rules: readonly PermissionRule[] | undefin
   return [...names];
 }
 
+/** The project tool names a path rule means "file edits", the only rules the Edit and Write patterns can carry. */
+const PATH_EDIT_TOOLS: ReadonlySet<string> = new Set(['replace_in_file', 'multi_edit', 'write_file', 'create_file', 'apply_patch', '*']);
+
+/** The provider each command-line CLI actually talks to on a direct run. Only ids `providerIdSchema` has. */
+export const CLI_VENDOR_PROVIDER: Readonly<Partial<Record<AgentId, string>>> = {
+  claude: 'anthropic',
+  codex: 'openai',
+  kimi: 'moonshot',
+};
+
+/** The display names used when a policy refusal names the agent. */
+const CLI_DISPLAY_NAMES: Readonly<Partial<Record<AgentId, string>>> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  qwen: 'Qwen Code',
+  gemini: 'Gemini CLI',
+  kimi: 'Kimi Code',
+};
+
+/**
+ * What the person's policies (O8) mean for a command-line run, decided before anything is spawned.
+ *
+ * The provider policy ends the run by the agent's own id, and on a direct route by the vendor the CLI talks to.
+ * Claude Code can carry whole-tool and exact-MCP denials into `--disallowedTools` (`claudeDenied`), even in bypass
+ * mode, because a policy overrides every access mode. The other CLIs have no way to switch a tool or MCP server off
+ * one by one, so any tool or MCP policy stops them before they start, and a `mcp` wildcard has no single-name form
+ * even for Claude. `refuse` carries that stop's message; `claudeDenied` the flags Claude must get.
+ */
+export function cliPolicyCheck(
+  agent: AgentId,
+  route: 'direct' | 'proxy',
+  policies: PolicySettings | undefined,
+): { refuse?: string; claudeDenied: string[] } {
+  const claudeDenied: string[] = [];
+  if (!policies?.deny?.length) return { claudeDenied };
+  const denyNote = (denial: { note?: string } | null): string => (denial?.note ? ` ${denial.note}` : '');
+  const provider = policyDenies(policies, 'provider', agent);
+  if (provider) {
+    return { refuse: `Your policies forbid ${agent}.${denyNote(provider)}`, claudeDenied };
+  }
+  const vendor = CLI_VENDOR_PROVIDER[agent];
+  if (route !== 'proxy' && vendor) {
+    const vendorDenial = policyDenies(policies, 'provider', vendor);
+    if (vendorDenial) {
+      return { refuse: `Your policies forbid the provider ${agent} uses (${vendor}).${denyNote(vendorDenial)}`, claudeDenied };
+    }
+  }
+  const tools = policies.deny.filter((entry) => entry.kind === 'tool');
+  const servers = policies.deny.filter((entry) => entry.kind === 'mcp');
+  const advice = 'Use an API run, or command-line Claude.';
+  if (agent === 'claude') {
+    const wildcard = servers.find((entry) => entry.name.endsWith('*'));
+    if (wildcard) {
+      return { refuse: `Your policies forbid the MCP server ${wildcard.name}, and a wildcard has no single name Claude can switch off. ${advice}`, claudeDenied };
+    }
+    // KAI tool names, exact or with a trailing *, cross through the map; a name already in Claude's form goes as is.
+    for (const key of Object.keys(CLAUDE_TOOL_NAMES)) {
+      if (policyDenies(policies, 'tool', key)) {
+        for (const mapped of CLAUDE_TOOL_NAMES[key] ?? []) if (!claudeDenied.includes(mapped)) claudeDenied.push(mapped);
+      }
+    }
+    for (const entry of tools) {
+      if (/^[A-Z][A-Za-z]+$/.test(entry.name) && !claudeDenied.includes(entry.name)) claudeDenied.push(entry.name);
+    }
+    for (const entry of servers) claudeDenied.push(`mcp__${entry.name}`);
+    return { claudeDenied };
+  }
+  const blocking = tools[0] ?? servers[0];
+  if (blocking) {
+    return {
+      refuse: `Your policies forbid the ${blocking.kind === 'tool' ? 'tool' : 'MCP server'} ${blocking.name}, and ${CLI_DISPLAY_NAMES[agent] ?? agent} cannot switch tools off one by one. ${advice}`,
+      claudeDenied,
+    };
+  }
+  return { claudeDenied };
+}
+
 export function buildAgentArgs(
-  request: Pick<AgentRunRequest, 'agent' | 'prompt' | 'autonomy' | 'reasoning' | 'permissionRules' | 'crewCommands' | 'canCommit' | 'canPush'>,
+  request: Pick<AgentRunRequest, 'agent' | 'prompt' | 'autonomy' | 'reasoning' | 'permissionRules' | 'crewCommands' | 'canCommit' | 'canPush'> & { route?: 'direct' | 'proxy' },
   cwd: string,
   resumeSessionId?: string,
   customPermissions?: Partial<Record<PermissionKey, boolean>>,
   model?: string,
   proxyBaseUrl?: string,
   imagePaths: readonly string[] = [],
+  policies?: PolicySettings,
 ): string[] {
   // Every supported CLI takes the model as `--model <name>`; without one the CLI keeps its own default.
   const modelArgs = model ? ['--model', model] : [];
@@ -1054,11 +1159,21 @@ export function buildAgentArgs(
     // never reach the reply.
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permissionMode];
     if (permissionMode === 'bypassPermissions') args.push('--dangerously-skip-permissions');
-    // Denials the harness can express: whole tools and command prefixes. A crew run works with nobody able to answer,
-    // so an ask rule is enforced there like a deny. Path rules stay KAI-side: Claude has no flag for them.
+    // Denials the harness can express: whole tools, command prefixes and edit paths. A crew run works with nobody
+    // able to answer, so an ask rule is enforced there like a deny. The person's policies (O8) come on top, and a
+    // policy denial crosses into bypass mode too: a policy overrides every access mode, while a permission rule's
+    // denial keeps the current behaviour of staying out when the person chose bypass.
     const denied = [...claudeDisallowedTools(request.permissionRules, { unattended: Boolean(request.crewCommands) }), ...(crew?.denied ?? [])];
+    const policyDenied = cliPolicyCheck('claude', request.route === 'proxy' ? 'proxy' : 'direct', policies).claudeDenied;
+    for (const name of policyDenied) if (!denied.includes(name)) denied.push(name);
     if (crew) args.push('--allowedTools', ...crew.allowed);
-    if (denied.length > 0 && permissionMode !== 'bypassPermissions') args.push('--disallowedTools', ...denied);
+    const permissionDenied = denied.filter((name) => !policyDenied.includes(name));
+    const alwaysDenied = denied.filter((name) => policyDenied.includes(name));
+    if (permissionDenied.length + alwaysDenied.length > 0 && permissionMode !== 'bypassPermissions') {
+      args.push('--disallowedTools', ...denied);
+    } else if (alwaysDenied.length > 0) {
+      args.push('--disallowedTools', ...alwaysDenied);
+    }
     args.push(...modelArgs);
     if (effort) args.push('--effort', effort);
     if (resumeSessionId) args.push('--resume', resumeSessionId);
