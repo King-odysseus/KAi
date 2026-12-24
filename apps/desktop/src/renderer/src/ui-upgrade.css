@@ -1120,3 +1120,20 @@ div.composer > .plan-strip .plan-strip-head { justify-content: flex-start; text-
   transform: translateX(-50%);
 }
 .closed-tab-notice small { color: var(--text-faint, var(--text-dim)); font-size: var(--text-xs); }
+
+/* U3: one filter at a time on the History page, coloured like the run states they name. */
+.history-filter-chips { display: flex; flex-wrap: wrap; gap: var(--space-1, 4px); margin: 0 0 var(--space-2, 8px); }
+.history-chip {
+  height: var(--control-h-compact, 28px);
+  padding: 0 10px;
+  border: 1px solid var(--border-soft, var(--border));
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: transparent;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.history-chip:hover { color: var(--text); background: var(--bg-hover); }
+.history-chip.active { color: var(--text); border-color: var(--border); background: var(--bg-raised); }
+.history-chip.tone-running.active { box-shadow: inset 3px 0 0 var(--running, var(--mint)); }
+.history-chip.tone-needs-you.active { box-shadow: inset 3px 0 0 var(--needs-you, var(--red)); }

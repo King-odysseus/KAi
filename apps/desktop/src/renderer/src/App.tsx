@@ -3260,6 +3260,8 @@ export function App(): ReactNode {
             onArchive={(id, archived) => void archiveConversation(id, archived)}
             onFork={(id) => void forkConversation(id)}
             onDelete={(id) => void deleteConversation(id)}
+            runningIds={runningConversationIds}
+            needsYouIds={[...new Set([...pendingApprovals.map((item) => item.conversationId).filter((id): id is string => Boolean(id)), ...failedConversationIds])]}
           />
         );
       case 'usage':

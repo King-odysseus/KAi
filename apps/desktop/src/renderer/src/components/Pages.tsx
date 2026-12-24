@@ -1,3 +1,4 @@
+import { historyMatches, type HistoryFilter } from '../history-filter';
 import {
   Activity,
   AlertTriangle,
@@ -758,10 +759,16 @@ export function HistoryView({
   onArchive,
   onFork,
   onDelete,
+  runningIds = [],
+  needsYouIds = [],
 }: {
   conversations: ConversationRecord[];
   activeId: string | null;
   projects: ProjectRecord[];
+  /** Conversations with a run going now, for the Running chip. */
+  runningIds?: readonly string[];
+  /** Conversations waiting on an answer or stopped by a failure, for the Needs you chip. */
+  needsYouIds?: readonly string[];
   onOpen: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onArchive: (id: string, archived: boolean) => void;
@@ -772,22 +779,31 @@ export function HistoryView({
   const [showArchived, setShowArchived] = useState(false);
   const [page, setPage] = useState(1);
   const pageSize = 20;
-  const normalized = query.trim().toLowerCase();
-  const visible = conversations.filter((conversation) => {
-    if (!showArchived && conversation.archived) return false;
-    if (!normalized) return true;
-    return `${conversation.title} ${conversation.activeAgent ?? ''}`.toLowerCase().includes(normalized);
-  });
+  const [filter, setFilter] = useState<HistoryFilter>('all');
+  const projectName = (projectId: string | null | undefined) => projects.find((project) => project.id === projectId)?.name ?? '';
+  const filterContext = { projectName, running: new Set(runningIds), needsYou: new Set(needsYouIds) };
+  const visible = conversations.filter((conversation) => historyMatches(conversation, query, filter, showArchived, filterContext));
+  const chips: Array<{ id: HistoryFilter; label: string; tone?: string }> = [
+    { id: 'all', label: 'All' },
+    { id: 'running', label: `Running${runningIds.length ? ` ${runningIds.length}` : ''}`, tone: 'running' },
+    { id: 'needs-you', label: `Needs you${needsYouIds.length ? ` ${needsYouIds.length}` : ''}`, tone: 'needs-you' },
+    { id: 'recent', label: 'Recent' },
+  ];
   const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
   const pageItems = visible.slice((page - 1) * pageSize, page * pageSize);
   return (
     <div className="page-view">
       <PageHeader title="History" detail={`${conversations.length} conversations stored on this machine`}>
         <div className="history-header-tools">
-          <label className="input-with-icon history-search"><Search size={15} /><UiTextInput value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search conversations" /></label>
+          <label className="input-with-icon history-search"><Search size={15} /><UiTextInput value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search titles, projects and first messages" aria-label="Search conversations" /></label>
           <label className="toggle-row history-archive-filter"><span><strong>Show archived</strong><small>Include archived conversations</small></span><Switch checked={showArchived} onChange={(event) => { setShowArchived(event.target.checked); setPage(1); }} /></label>
         </div>
       </PageHeader>
+      <div className="history-filter-chips" role="group" aria-label="Show">
+        {chips.map((chip) => (
+          <button key={chip.id} type="button" aria-pressed={filter === chip.id} className={`history-chip${chip.tone ? ` tone-${chip.tone}` : ''}${filter === chip.id ? ' active' : ''}`} onClick={() => { setFilter(chip.id); setPage(1); }}>{chip.label}</button>
+        ))}
+      </div>
       <div className="history-table">
         <div className="history-head">
           <span>Thread</span>
