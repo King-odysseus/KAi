@@ -159,7 +159,6 @@
 /* ---------- Grids of short fields ---------- */
 
 /* Numbers and short names do not need half the page each. */
-.usage-grid .field-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 .team-role .field-grid { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
 
 /* ---------- Vertical rhythm ---------- */
@@ -222,16 +221,6 @@
 .prompt-guide-prompt-head input { min-height: 30px; font-weight: var(--weight-title); }
 .prompt-guide-prompts textarea { field-sizing: content; min-height: 54px; max-height: 260px; width: 100%; }
 .prompt-guide-paths { color: var(--text-dim); font-family: var(--mono, monospace); font-size: var(--text-xs); overflow-wrap: anywhere; }
-.team-role-chip {
-  padding: 2px 8px;
-  border: 1px solid color-mix(in srgb, var(--mint) 40%, var(--border));
-  border-radius: 999px;
-  color: var(--accent-text, var(--mint));
-  background: var(--mint-soft);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-title);
-  white-space: nowrap;
-}
 
 /* ---------- Switch (components/ui/Toggle.tsx) ----------
    A track that fades between "off" and the theme accent, with a thumb that slides. Sizes are in rem so the switch scales

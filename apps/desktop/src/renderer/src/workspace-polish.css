@@ -63,7 +63,6 @@ html[data-theme]:root .page-view .chip-button:hover:not(:disabled) { border-colo
 .guided-build-panel { color: var(--text); }
 .guided-build-field,
 .guided-build-title { display: grid; min-width: 0; gap: 5px; color: var(--text-muted); font-size: var(--text-sm); }
-.guided-build-title { min-width: min(280px, 100%); }
 html[data-theme]:root .guided-build-panel .guided-build-field-control {
   box-sizing: border-box;
   width: 100%;
@@ -79,7 +78,6 @@ html[data-theme]:root .guided-build-panel .guided-build-field-control {
 html[data-theme]:root .guided-build-panel textarea.guided-build-field-control { min-height: 56px; resize: vertical; }
 html[data-theme]:root .guided-build-panel .guided-build-field-control::placeholder { color: var(--text-dim); opacity: 1; }
 html[data-theme]:root .guided-build-panel .guided-build-field-control:focus { outline: 2px solid var(--mint-strong); outline-offset: 1px; }
-.guided-build-panel .guided-build-title .guided-build-field-control { min-height: 34px; }
 .guided-build-learn-panel { display: flex; min-height: 0; height: 100%; flex-direction: column; gap: 10px; overflow: auto; padding: 12px; color: var(--text); }
 .guided-build-learn-header,
 .guided-build-plan-heading,
@@ -97,21 +95,6 @@ html[data-theme]:root .guided-build-panel .guided-build-field-control:focus { ou
 .guided-build-active-step,
 .guided-build-empty,
 .guided-build-project-context { border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--bg-panel); padding: 11px; }
-.guided-build-step-heading > span { color: var(--accent); font-size: var(--text-xs); font-weight: var(--weight-title); letter-spacing: .04em; }
-.guided-build-step-heading h3 { margin-top: 3px; }
-.guided-build-active-step > p,
-.guided-build-empty p { margin: 7px 0 0; color: var(--text-muted); font-size: var(--text-sm); line-height: 1.5; }
-.guided-build-file-row { justify-content: space-between; margin-top: 8px; padding: 7px 8px; border-radius: 8px; background: var(--bg-inset); }
-.guided-build-file-row code { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-size: var(--text-xs); }
-.guided-build-instructions { margin-top: 9px; color: var(--text); font-size: var(--text-sm); }
-.guided-build-instructions p { margin: 4px 0 0; color: var(--text-muted); line-height: 1.5; white-space: pre-wrap; }
-.guided-build-instructions ul { margin: 5px 0 0; padding-left: 18px; color: var(--text-muted); }
-.guided-build-instructions li { margin: 2px 0; }
-.guided-build-step-footer { flex-wrap: wrap; justify-content: flex-end; margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
-.guided-build-step-footer > span { flex: 1 1 100%; color: var(--text-muted); font-size: var(--text-xs); }
-.guided-build-empty h3 { margin: 0; color: var(--text); font-size: var(--text-base); }
-.guided-build-builder-heading { align-items: flex-start; justify-content: space-between; }
-.guided-build-agent-pickers { display: flex; flex-wrap: wrap; gap: 5px; }
 .guided-build-chat { display: flex; min-height: 80px; max-height: 42vh; flex-direction: column; gap: 7px; overflow: auto; }
 .guided-build-chat-turn { max-width: 96%; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-panel); padding: 8px 10px; }
 .guided-build-chat-turn.user { align-self: flex-end; background: var(--bg-raised); }
@@ -119,7 +102,6 @@ html[data-theme]:root .guided-build-panel .guided-build-field-control:focus { ou
 .guided-build-chat-turn > :last-child { margin-top: 3px; color: var(--text); font-size: var(--text-sm); line-height: 1.5; }
 .guided-build-working { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: var(--text-sm); }
 .guided-build-mini-composer { margin-top: auto; }
-.guided-build-composer-hint { color: var(--text-dim); font-size: var(--text-xs); }
 .guided-build-project-context { color: var(--text-muted); font-size: var(--text-xs); }
 .guided-build-project-context summary { cursor: pointer; color: var(--text); font-weight: var(--weight-title); }
 .guided-build-project-context > p { line-height: 1.5; }
@@ -131,7 +113,6 @@ html[data-theme]:root .guided-build-panel .guided-build-field-control:focus { ou
 .project-grid { gap: 8px; }
 .project-card { gap: 9px; margin-bottom: 0; padding: 10px; border-color: var(--border); background: var(--bg-raised); }
 .project-card.active { border-color: var(--mint-strong); box-shadow: inset 2px 0 var(--mint); }
-.project-card-icon { width: 32px; height: 32px; border-radius: 4px; }
 .project-card-actions { gap: 4px; }
 .settings-sticky { gap: 6px; margin-bottom: 8px; padding: 6px 0; background: var(--bg-panel); }
 .settings-search { border-radius: 10px; background: var(--bg-raised); }
@@ -214,31 +195,7 @@ html[data-theme]:root .guided-build-panel .guided-build-field-control:focus { ou
   border-radius: 4px;
   font-size: var(--text-xs);
 }
-.recovery-banner,
-.compaction-banner {
-  min-height: 27px;
-  padding: 3px 7px;
-  border-width: 0 0 0 2px;
-  border-radius: 2px;
-  background: transparent;
-  font-size: var(--text-xs);
-}
-html[data-theme]:root .recovery-banner,
-html[data-theme]:root .compaction-banner {
-  border-width: 0 0 0 2px;
-  border-radius: 2px;
-  background: transparent;
-  font-size: var(--text-xs);
-}
-.recovery-banner { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
 .recovery-banner:not(:has(> button:nth-of-type(2))) { grid-template-columns: minmax(0, 1fr) auto; }
-.recovery-banner .secondary-button,
-.recovery-banner .primary-button {
-  min-height: 23px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: var(--text-xs);
-}
 .composer { gap: 5px; padding: 3px clamp(10px, 1.2vw, 18px) 8px; }
 
 /* Follow-up suggestion row above the composer. The label and the chips are plain
@@ -326,7 +283,6 @@ html[data-theme]:root .autopilot-panel .run-interrupted { display: grid; grid-te
 .git-header,
 .operations-header { min-height: 42px; }
 .graph-view { gap: 7px; padding: 12px 16px; background: var(--bg-panel); }
-.graph-head { align-items: center; gap: 7px; padding-bottom: 8px; border-bottom: 1px solid var(--border-soft); }
 .graph-controls { gap: 4px; }
 .graph-controls .secondary-button { min-height: 25px; padding: 3px 7px; border-radius: 4px; }
 .graph-legend { gap: 4px; }
@@ -349,8 +305,6 @@ html[data-theme]:root .autopilot-panel .run-interrupted { display: grid; grid-te
 @media (max-width: 900px) {
   .run-interrupted { grid-template-columns: 1fr; }
   .run-interrupted-actions { justify-content: flex-start; }
-  .recovery-banner { grid-template-columns: minmax(0, 1fr) auto; }
-  .recovery-banner > :last-child:nth-child(3) { grid-column: 2; }
   .workspace-status { max-width: 55%; }
   .status-pill { max-width: 120px; }
 }

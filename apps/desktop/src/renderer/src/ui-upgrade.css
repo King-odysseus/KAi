@@ -95,8 +95,6 @@ html[data-theme]:root .history-search input {
 
 .composer { background: var(--bg-shell); }
 
-.composer-advanced-options { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-
 .kai-select-list { display: flex; flex-direction: column; }
 .kai-select-list > .kai-select-option { flex: 0 0 auto; width: 100%; }
 .kai-select-list > .kai-select-option > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -244,7 +242,6 @@ html[data-theme]:root .history-search input {
 .learning-tabs::-webkit-scrollbar { display: none; }
 .learning-tabs button { flex: 0 0 auto; }
 /* Provider budgets need room for their labels; five 220px columns forced the longest names into an ellipsis. */
-.usage-grid .field-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 .nav-button > span { overflow: hidden; text-overflow: ellipsis; }
 
 /*
@@ -419,7 +416,6 @@ html[data-theme]:root .composer textarea {
 .project-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .project-card-actions button { font-size: var(--text-base); padding: 6px 14px; }
 .project-card-path { font-family: inherit; font-size: var(--text-base); }
-.project-card .project-card-icon { display: none; }
 @media (max-width: 900px) { .project-grid { grid-template-columns: minmax(0, 1fr); } }
 
 /* Project graph follows its board: the canvas on the left, Card details on the right, the legend under both. */
@@ -481,7 +477,6 @@ html[data-theme]:root .composer textarea {
 
 /* Operations follow their board: Recovery and Active work on the left, Checks and Diagnostics on the right. */
 .ops-board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; padding: 14px 20px 24px; }
-.ops-column { display: flex; min-width: 0; flex-direction: column; gap: 14px; }
 .ops-section { min-width: 0; scroll-margin-top: 12px; }
 @media (max-width: 1100px) { .ops-board { grid-template-columns: minmax(0, 1fr); } }
 
@@ -529,7 +524,6 @@ html[data-theme]:root .composer textarea {
 /* Tasks follow their board: the board on the left and the new-task form beside it; reviews, handoffs and decisions
    use the page's own width rather than being pushed into a fixed right column with the left one left empty. */
 .tasks-board { display: flex; flex-direction: column; gap: 14px; padding: 14px 20px 24px; }
-.tasks-lower { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }
 .tasks-section { min-width: 0; scroll-margin-top: 12px; }
 .tasks-tab-help { width: auto; margin: -2px 20px 12px; color: var(--text-dim); font-size: var(--text-sm); line-height: 1.5; }
 .tasks-board > .tasks-section > .ops-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
@@ -561,7 +555,6 @@ html[data-theme]:root .composer textarea {
 .ops-view .ops-section.current { display: block; min-width: 0; }
 @media (max-width: 720px) { .list-pagination { align-items: flex-start; flex-direction: column; } .tasks-board .kanban .kanban-column { max-height: 60vh; } }
 @media (max-width: 1100px) { .tasks-board > .tasks-section > .ops-panel > .settings-section { grid-column: 1; } }
-@media (max-width: 1200px) { .tasks-lower { grid-template-columns: minmax(0, 1fr); } }
 
 /* C1 Brain follows its board: the actions and a state pill in the header, one quiet line for the service state. */
 .service-state-card { margin: 4px 20px 24px; padding: 14px 18px; border: 1px solid var(--border-soft); border-radius: 14px; background: var(--bg-panel); }
