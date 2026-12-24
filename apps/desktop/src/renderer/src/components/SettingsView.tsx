@@ -1216,6 +1216,12 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
               <p className="settings-note span-two">Auto thinks fully on a new task, after a failed step or a loop, and lightly on routine steps. It is the recommended choice for agent runs. While this gateway is in use, the composer's effort choice is not sent to it.</p>
               <p className="settings-note span-two">Learning Tutor and Prompt Guide keep their own provider settings. To move a helper to this hardware, select OpenAI-compatible and gateway/general in that helper’s settings. Its cloud provider remains available to select again.</p>
             </>}
+            <NotificationToggle
+              label="Helpers can ask a helper"
+              hint="A helper may hand one read-only question to a helper of its own. Off by default; it never happens on a gateway that runs one job at a time."
+              checked={draft.nestedHelpers}
+              onChange={(nestedHelpers) => setDraft({ ...draft, nestedHelpers })}
+            />
             {cardSave('directApi', 'Save gateway settings', ['directApi'])}
         </section>
 

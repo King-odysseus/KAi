@@ -69,3 +69,10 @@ describe('Run on its own shared decisions', () => {
     expect(agentRunRequestSchema.safeParse({ conversationId: 'c', prompt: 'x', agent: 'codex', route: 'direct', autonomy: 'autoEdit', runOnItsOwn: true }).success).toBe(true);
   });
 });
+
+describe('notes to other conversations on its own', () => {
+  it('refuses a note to another conversation, which only the person may approve', () => {
+    const decision = decideItsOwnApproval({ requestId: 'n', tool: 'message_conversation', title: 'Leave a note in another conversation?', detail: '', risk: 'high' });
+    expect(decision.decision).toBe('refuse');
+  });
+});

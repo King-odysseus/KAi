@@ -950,6 +950,7 @@ export const ipcInputSchemas = {
       // The whole map is sent, so clearing a model's level removes it.
       modelTierOverrides: z.record(z.string().min(1).max(300), z.enum(['strong', 'capable', 'weak'])).optional(),
       gatewayNoHelpers: z.boolean().optional(),
+      nestedHelpers: z.boolean().optional(),
       // The whole map is sent, so clearing a name removes it.
       gatewayProjectNames: z.record(z.string().min(1).max(1_000), z.string().min(1).max(100)).optional(),
       localFirst: z.boolean().optional(),
@@ -1674,6 +1675,7 @@ export interface SettingsUpdate {
   benchmarkNightly?: AppSettings['benchmarkNightly'];
   modelTierOverrides?: AppSettings['modelTierOverrides'];
   gatewayNoHelpers?: AppSettings['gatewayNoHelpers'];
+  nestedHelpers?: AppSettings['nestedHelpers'];
   gatewayProjectNames?: AppSettings['gatewayProjectNames'];
   localFirst?: AppSettings['localFirst'];
   localFirstHelperChoices?: AppSettings['localFirstHelperChoices'];

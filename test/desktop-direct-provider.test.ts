@@ -7,6 +7,7 @@ import { createDefaultSettings, type AgentRunRequest, type AppSettings } from '.
 import {
   DesktopDirectProviderRuntime,
   appendUserInput,
+  nestedHelperAccess,
   outputBudgetRejected,
   type DirectApiApprovalRequest,
   type DirectApiSupervisorPort,
@@ -1839,6 +1840,101 @@ data: {"type":"message_stop"}
       await runtime.run({ ...runRequest(), autonomy: 'autoEdit', helpers: 'auto' }, isolatedProjectRoot);
 
       expect(peak()).toBe(5);
+    });
+  });
+
+  describe('helpers of helpers', () => {
+    const stop = '\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n';
+    const toolUse = (index: number, id: string, name: string, input: unknown): string =>
+      `event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index, content_block: { type: 'tool_use', id, name, input } })}\n\n`;
+    const text = (value: string): string =>
+      `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: value } })}${stop}`;
+
+    it('decides the one question from the setting, the depth and whether helpers are off', () => {
+      expect(nestedHelperAccess({ setting: false, depth: 1, helpersOff: false })).toBe(false);
+      // At most two levels: the main run itself never asks through a helper, and a helper's helper cannot recurse.
+      expect(nestedHelperAccess({ setting: true, depth: 0, helpersOff: false })).toBe(false);
+      expect(nestedHelperAccess({ setting: true, depth: 2, helpersOff: false })).toBe(false);
+      expect(nestedHelperAccess({ setting: true, depth: 1, helpersOff: true })).toBe(false);
+      expect(nestedHelperAccess({ setting: true, depth: 1, helpersOff: false })).toBe(true);
+    });
+
+    /**
+     * A provider that plays the main run, its helper, and the helper's helper. The requests arrive in a known order:
+     * the first is the main run asking for its helper; a later request that is a helper's first turn (no tool result
+     * yet) and is offered `task` beside the read-only tools is the helper asking for one of its own, as a writer;
+     * any other first turn is a read-only helper or a helper's helper answering; a request carrying a tool result is
+     * that generation's last turn, answering.
+     */
+    async function provider(): Promise<{ baseUrl: string; bodies: Array<{ tools?: Array<{ name: string }>; messages: unknown[] }> }> {
+      const bodies: Array<{ tools?: Array<{ name: string }>; messages: unknown[] }> = [];
+      const server = http.createServer((request, response) => {
+        let raw = '';
+        request.setEncoding('utf8');
+        request.on('data', (chunk) => { raw += chunk; });
+        request.on('end', () => {
+          const body = JSON.parse(raw) as { tools?: Array<{ name: string }>; messages: unknown[] };
+          bodies.push(body);
+          const names = (body.tools ?? []).map((tool) => tool.name);
+          const answered = JSON.stringify(body.messages).includes('tool_result');
+          response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          if (bodies.length === 1) {
+            response.end(toolUse(0, 'toolu_main', 'task', { prompt: 'Look into the project.' }) + stop.trimStart());
+            return;
+          }
+          if (!answered && names.includes('task') && names.includes('read_file')) {
+            // The depth-1 helper, offered `task`: it asks for a helper of its own.
+            response.end(toolUse(0, 'toolu_helper', 'task', { prompt: 'What is in the project?' }) + stop.trimStart());
+            return;
+          }
+          response.end(text(answered ? 'All done.' : 'Helper answered.'));
+        });
+      });
+      return { baseUrl: await listen(server), bodies };
+    }
+
+    it('offers a helper no `task` while the setting is off', async () => {
+      const { baseUrl, bodies } = await provider();
+      const settings = directProviderSettings(baseUrl, 'anthropic', 'claude-sonnet-5');
+      settings.nestedHelpers = false;
+      const runtime = new DesktopDirectProviderRuntime(settingsPort(settings), credentialPort('provider.anthropic', 'anthropic-secret'));
+
+      const result = await runtime.run({ ...runRequest(), autonomy: 'autoEdit' }, isolatedProjectRoot);
+
+      expect(result.status).toBe('completed');
+      // The helper was started and answered, but the whole job was three requests: main, helper, main. It was never
+      // offered `task`, so it could not ask another helper.
+      expect(bodies).toHaveLength(3);
+      const helper = bodies[1]!;
+      expect((helper.tools ?? []).map((tool) => tool.name)).toContain('read_file');
+      expect((helper.tools ?? []).map((tool) => tool.name)).not.toContain('task');
+      expect(result.events.filter((event) => event.type === 'tool.call' && event.name === 'task' && event.status === 'completed')).toHaveLength(1);
+    });
+
+    it('lets a depth-1 helper ask one read-only helper when the setting is on, and a depth-2 one cannot ask again', async () => {
+      const { baseUrl, bodies } = await provider();
+      const settings = directProviderSettings(baseUrl, 'anthropic', 'claude-sonnet-5');
+      settings.nestedHelpers = true;
+      const runtime = new DesktopDirectProviderRuntime(settingsPort(settings), credentialPort('provider.anthropic', 'anthropic-secret'));
+
+      const result = await runtime.run({ ...runRequest(), autonomy: 'autoEdit' }, isolatedProjectRoot);
+
+      expect(result.status).toBe('completed');
+      // Five requests: main, helper, grandchild, helper, main. The helper's helper was started and answered.
+      expect(bodies).toHaveLength(5);
+      const helper = bodies[1]!;
+      expect((helper.tools ?? []).map((tool) => tool.name)).toContain('task');
+      // The helper's helper saw the read-only set and no `task`: it cannot ask again, and it cannot write.
+      const grandchild = bodies[2]!;
+      const grandchildTools = (grandchild.tools ?? []).map((tool) => tool.name);
+      expect(grandchildTools).toContain('read_file');
+      for (const forbidden of ['task', 'create_file', 'run_command', 'ask_user']) expect(grandchildTools).not.toContain(forbidden);
+      // It is a read-only helper, not a writing one: no writing brief reached it.
+      expect(JSON.stringify(grandchild.messages)).not.toContain('You are a helper agent started by another agent');
+      // The main run's one helper call completed, and the helper's answer rolled up to it. The helper's own call to
+      // its helper happened inside the helper's run, so its events stay in that run's stream.
+      expect(result.events.filter((event) => event.type === 'tool.call' && event.name === 'task' && event.status === 'completed')).toHaveLength(1);
+      expect(JSON.stringify(bodies[4]!.messages)).toContain('All done.');
     });
   });
 

@@ -1,6 +1,7 @@
 import type { AgentRunRequest } from '@kai/contracts';
 import { buildCommandRisk, itsOwnGitPermission } from './build-safety';
 import type { DirectApiApprovalRequest } from './direct-provider-runtime';
+import { MESSAGE_CONVERSATION_TOOL } from './history-tools';
 
 export type ItsOwnApproval = { decision: 'allow' | 'ask' | 'refuse'; reason: string; command?: string };
 
@@ -17,6 +18,8 @@ export function decideItsOwnApproval(approval: DirectApiApprovalRequest, publish
   if (approval.runQuestion) return { decision: 'ask', reason: 'Run-health questions use the bounded continue rule.' };
   // The person's own rule asked to be asked, and a run on its own has no one to ask: the ask is refused, never answered.
   if (approval.rule) return { decision: 'refuse', reason: 'Refused: your project rule asks you before this, and the run is on its own.' };
+  // A note lands in another conversation as a message from the person's side: only the person may approve one.
+  if (approval.tool === MESSAGE_CONVERSATION_TOOL) return { decision: 'refuse', reason: 'Refused: a note to another conversation needs you, and the run is on its own.' };
   const args = parseApprovalArguments(approval.detail);
   const tool = approval.tool ?? '';
   if (/^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(tool)) {

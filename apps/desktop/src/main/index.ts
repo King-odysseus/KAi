@@ -2092,7 +2092,42 @@ async function startApplication(): Promise<void> {
   // Direct API runs read and write the project's memory in C1 through two tools of their own.
   directApi.setBrainAccess(projectBrainAccess(ipcContext));
   // Runs read earlier turns of their conversation on request, including turns already folded into a summary.
-  directApi.setHistoryAccess({ turns: async (conversationId) => (await ipcContext!.conversations.get(conversationId))?.turns ?? [] });
+  // They can also read the other conversations of the same project and leave a note in one, never in another
+  // project's: both refuse unless the two conversations carry the same project id.
+  directApi.setHistoryAccess({
+    turns: async (conversationId) => (await conversations.get(conversationId))?.turns ?? [],
+    siblings: async (conversationId) => {
+      const source = await conversations.get(conversationId).catch(() => null);
+      if (!source?.projectId) return [];
+      const found = await conversations.listSummaries().catch(() => []);
+      return found
+        .filter((entry) => entry.projectId === source.projectId && entry.id !== conversationId && !entry.id.startsWith('sub_'))
+        .slice(0, 20)
+        .map((entry) => ({ id: entry.id, title: entry.title, updatedAt: entry.updatedAt }));
+    },
+    post: async (fromConversationId, toConversationId, text) => {
+      const [source, target] = await Promise.all([
+        conversations.get(fromConversationId),
+        conversations.get(toConversationId),
+      ]);
+      if (!source || !target) throw new Error('That conversation no longer exists.');
+      if (!source.projectId || source.projectId !== target.projectId) {
+        throw new Error('A note can only be left in a conversation of the same project.');
+      }
+      if (target.id === fromConversationId) throw new Error('A note is for another conversation; this one is already reading itself.');
+      const at = new Date().toISOString();
+      target.turns.push({
+        id: `turn_${crypto.randomUUID()}`,
+        role: 'user',
+        displaySource: 'kai',
+        text: `[Note from "${source.title}":] ${text}`,
+        createdAt: at,
+      });
+      target.updatedAt = at;
+      await conversations.save(target);
+      desktopWindows.broadcast('app:conversation-changed', { conversationId: target.id });
+    },
+  });
   const registry = registerIpc(ipcContext);
   remote = new RemoteGateway({
     credentials,

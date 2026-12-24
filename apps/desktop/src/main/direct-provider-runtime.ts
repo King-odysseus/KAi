@@ -11,7 +11,7 @@ import { LEAD_FINAL_ANSWER, LEAD_OWN_TOOL_ROUND_LIMIT, leadToolProgress, leadToo
 import { randomUUID } from 'node:crypto';
 import { trimAnthropicToolResults, trimChatToolResults, trimGeminiToolResults } from './context-trimming';
 import { BRAIN_RECALL_TOOL, BRAIN_REMEMBER_TOOL, withBrainTools, type BrainAccess } from './brain-tools';
-import { READ_HISTORY_TOOL, withHistoryTools, type HistoryAccess } from './history-tools';
+import { MESSAGE_CONVERSATION_TOOL, READ_HISTORY_TOOL, withHistoryTools, type HistoryAccess } from './history-tools';
 import { compactThresholdFor, modelContextFor, directProviderPreset, helperLimitOf, isLocalProvider, LOCAL_PROVIDER_PLACEHOLDER_KEY, openPlanReminder, pickLocalModel, planIsUnfinished, policyDenies, modelHostOf, type ApiConnection, type ModelHost, type ProviderId } from '@kai/contracts';
 import { localServerHint, resolveApiConnection, withGatewayProfile } from './api-connection';
 import { resolveGatewayAddress } from './gateway-address';
@@ -884,8 +884,10 @@ export interface DirectProviderRuntimeOptions {
   loadReferences?: (projectRoot: string) => Promise<ReadonlyArray<{ name: string; root: string }>>;
   /** Runs the project's matching preTool/postTool hooks around a tool call. */
   runToolHook?: ToolHookRunner;
-  /** False for a nested helper, so a subagent cannot start its own. */
+  /** False for a nested helper that may not start helpers of its own. Kept for compatibility; see `helperDepth`. */
   allowSubagents?: boolean;
+  /** How nested this runtime is: 0 for the main run, 1 for a helper, 2 for a helper's helper. */
+  helperDepth?: number;
   /** When set, a nested helper is offered only these built-in tools. */
   allowedToolNames?: ReadonlySet<string>;
 }
@@ -1180,8 +1182,9 @@ export class DesktopDirectProviderRuntime {
 
   /**
    * The callback a run gives to the `task` tool. A nested helper gets a second runtime with the same settings but a
-   * read-only tool list and no `task` of its own, so it cannot recurse or widen its access. Only its answer and the
-   * cost of its calls come back; its intermediate reads stay in its own context.
+   * read-only tool list, and no `task` of its own unless the `nestedHelpers` setting lets a depth-1 helper ask one
+   * read-only helper (see `nestedHelperAccess`). Only its answer and the cost of its calls come back; its
+   * intermediate reads stay in its own context.
    */
   /**
    * The outside tools a run is offered. A run working in a copy of the project (a card or a writing helper beside
@@ -1245,6 +1248,8 @@ export class DesktopDirectProviderRuntime {
 
   private brain: BrainAccess | undefined;
   private history: HistoryAccess | undefined;
+  /** Orders the helpers of a helper so they run one at a time. Only ever set on a runtime at depth 1 or more. */
+  private nestedHelperTail: Promise<unknown> | undefined;
 
   /** Lets runs read earlier turns of their conversation with `read_history`. Set once conversations exist. */
   setHistoryAccess(access: HistoryAccess | undefined): void {
@@ -1266,6 +1271,20 @@ export class DesktopDirectProviderRuntime {
       return async (): Promise<TaskResult> => {
         throw new Error('A helper cannot start another helper.');
       };
+    }
+    // A helper of a helper runs one at a time: the gateway it asks is the one its own parent is already waiting on,
+    // and a helper has nobody to merge several copies of the project.
+    if ((this.options.helperDepth ?? 0) >= 1) {
+      const run: TaskRun = async (prompt, model, options) => {
+        const previous = this.nestedHelperTail ?? Promise.resolve();
+        const started = previous.then(
+          () => this.runTaskQuery(prompt, model, request, projectRoot, contextText, false, options ?? {}),
+          () => this.runTaskQuery(prompt, model, request, projectRoot, contextText, false, options ?? {}),
+        );
+        this.nestedHelperTail = started.catch(() => undefined);
+        return started;
+      };
+      return run;
     }
     const run: TaskRun = (prompt, model, options) => this.runTaskQuery(prompt, model, request, projectRoot, contextText, options?.write === true, options ?? {});
     // The project's check is found once per round, and run in each helper's copy before anything is merged.
@@ -1295,12 +1314,24 @@ export class DesktopDirectProviderRuntime {
     control: HelperControl = {},
   ): Promise<TaskResult> {
     if (control.signal?.aborted) throw new Error('Stopped: the run that started this helper was stopped.');
+    const childDepth = (this.options.helperDepth ?? 0) + 1;
+    // A helper may ask one read-only helper of its own only with the `nestedHelpers` setting on, only from a depth-1
+    // helper, and only when this run's own helpers are not switched off (the own single-slot gateway refuses them too).
+    const helpersOff = runHelpersDisabled(request);
+    const nestedAllowed = nestedHelperAccess({
+      setting: (await this.settings.load().catch(() => undefined))?.nestedHelpers === true,
+      depth: childDepth,
+      helpersOff,
+    });
     const nested = new DesktopDirectProviderRuntime(this.settings, this.credentials, this.externalTools, {
       ...this.options,
-      allowSubagents: false,
-      allowedToolNames: write
-        ? request.autonomy === 'full' ? SUBAGENT_FULL_WRITER_TOOLS : SUBAGENT_WRITER_TOOLS
-        : SUBAGENT_READ_ONLY_TOOLS,
+      allowSubagents: nestedAllowed,
+      helperDepth: childDepth,
+      allowedToolNames: nestedAllowed
+        ? new Set([...SUBAGENT_READ_ONLY_TOOLS, 'task'])
+        : write
+          ? request.autonomy === 'full' ? SUBAGENT_FULL_WRITER_TOOLS : SUBAGENT_WRITER_TOOLS
+          : SUBAGENT_READ_ONLY_TOOLS,
     });
     // A helper reads and writes the same project memory its parent does.
     nested.setBrainAccess(this.brain);
@@ -4541,8 +4572,26 @@ function settledRefusal(reason: string): string {
 /** Why no helper may be started in this run, or null when helpers are allowed. The composer's Agents choice of 1 means none. */
 function helpersOffRefusal(request: AgentRunRequest): string | null {
   if (soloGatewayRuns.has(request.conversationId)) return SOLO_GATEWAY_REFUSAL;
-  if (helperLimitOf(request.helpers) !== 0) return null;
-  return 'Helpers are switched off for this run (the composer\'s Agents choice is 1). Do the work yourself.';
+  if (helperLimitOf(request.helpers) === 0) return 'Helpers are switched off for this run (the composer\'s Agents choice is 1). Do the work yourself.';
+  return null;
+}
+
+/**
+ * Whether this run may not start helpers at all: the person's own single-slot gateway refuses them (Settings: "No
+ * helpers on this gateway", on by default), or the composer's Agents choice is 1. Helpers of a helper follow the
+ * parent's answer: if helpers are off here, they are off one level down too.
+ */
+export function runHelpersDisabled(request: AgentRunRequest): boolean {
+  return soloGatewayRuns.has(request.conversationId) || helperLimitOf(request.helpers) === 0;
+}
+
+/**
+ * Whether a helper this runtime starts may start one read-only helper of its own. Only at depth 1 (so at most two
+ * levels: main, helper, helper's helper), only with the `nestedHelpers` setting on, and only when the parent run's
+ * own helpers are not switched off. The helper's own helper is always read-only and runs one at a time.
+ */
+export function nestedHelperAccess({ setting, depth, helpersOff }: { setting: boolean; depth: number; helpersOff: boolean }): boolean {
+  return setting && depth === 1 && !helpersOff;
 }
 
 function helperNotice(request: AgentRunRequest, prompt: string, write: boolean): PersistedEvent {
@@ -5004,7 +5053,7 @@ async function executeToolCalls(
         detail: `${policy.detail}\n\n${truncate(JSON.stringify(argumentsValue, null, 2), MAX_APPROVAL_DETAIL)}`,
         risk: policy.risk,
         // Asked about every time, so access given to the rest of the run does not answer it.
-        ...(build?.decision === 'ask' || askFirst ? { always: true } : {}),
+        ...(build?.decision === 'ask' || askFirst || name === MESSAGE_CONVERSATION_TOOL ? { always: true } : {}),
         ...(policy.rule ? { rule: policy.rule, always: true } : {}),
       };
       const settled = await approvals?.settle?.(approvalRequest) ?? null;
