@@ -2,6 +2,26 @@
 
 ## 2026-12-24
 
+### The OpenCode round: smarter model handling, undo/redo, references and a calmer UI (1.3.80)
+
+- **One type scale and one chat column across the app.** The API setup banner is aligned, and buttons on the accent colour use the text colour you chose (white stays white). Accent-coloured words are lifted until they are readable on their panel.
+- **Each model's level comes from evidence, not its name.** Settings → Model levels shows each model's level and what it is based on (your choice, the nightly benchmark, a quick test, or a guess from its name). *Test* runs the quick check. The level then sets the request effort, which edit tool the model is shown first, and when a turn that only *said* what it would do must be followed by a tool call.
+- **Less re-sending and cheaper long runs.** A file the model already read and that has not changed comes back as a short "unchanged" note. Long local runs fold later and keep the latest steps word for word. The run line shows cache use and cost ("cache 82% · $0.04"). The own gateway's prompt cache can be kept warm while you are away (Settings → Direct API, *Keep the gateway's cache warm*, off by default).
+- **Format and check after each edit.** After a model changes a file, KAI runs the project's own formatter (Prettier, Biome, gofmt, ruff, rustfmt) and a quick type check, and reports any errors with the edit so the model fixes them at once. Two switches in Settings, *Format after each edit* and *Check after each edit*, both on.
+- **A stalled weak model hands off to a stronger one**, once, when you name one in Settings → Direct API (*Hand a stuck model's work to*); a paid model is used only if you switch on *Allow handing over to a paid model*.
+- **Undo a turn with its request back in the box, then redo it.** After *Undo turn*, a Redo button (Ctrl+Shift+Z) puts the changes back, as long as the files have not changed since.
+- **Reopen a closed conversation tab** with Ctrl+Shift+T, the Reopen button that shows for a few seconds, or *Reopen Closed Conversation* in the command palette.
+- **Model picker:** star your favourites, see your last five models first, type to filter, and see each model's level in quiet text.
+- **History search** looks at the project name and the first message too, with *Running*, *Needs you* and *Recent* chips.
+- **File preview:** Markdown files show formatted, and any preview can take the full width.
+- **Choose your send key:** Enter, Ctrl+Enter or Shift+Enter (Settings → Keyboard shortcuts). Every message box follows it and says which keys to use.
+- **References:** folders and repositories a model may read but never change, added in Settings → References or a project's `.kai/references.json`. Type @ in the composer to attach one. A git address is cloned, shallow, the first time it is listed.
+- **Accessibility:** a keyboard-only focus outline everywhere (a mouse click still shows none), and the problems an axe pass found are fixed.
+- **Not built yet:** O7/O8 (one set of permission rules and deny-only policies) wait for your decision. The phone gateway allowlist is unchanged.
+- **Why:** `docs/desktop/OPENCODE_ROUND_PLAN.md`, Phases 1–7.
+- **Key files:** `apps/desktop/src/main/model-evidence.ts`, `request-effort.ts`, `forced-tool.ts`, `read-ledger.ts`, `cache-warmer.ts`, `edit-aftercare.ts`, `escalation.ts`, `checkpoint-redo.ts`, `references.ts`; `apps/desktop/src/renderer/src/custom-colors.ts`, `closed-tabs.ts`, `history-filter.ts`, `model-picks.ts`, `send-key.ts`, `components/ui/OptionMenu.tsx`, `components/ReferencesCard.tsx`, `design-system.css`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### Nightly benchmark with kept scores (1.3.79)
 
 - **The model benchmark can now run every night.** Settings → Automation → Model benchmark has an *Every night* section: switch it on, pick a time (03:00 by default), and tick which models to test. While KAI is open it runs both task sets for each ticked model, one task at a time, and waits for any run of yours to finish first. Off by default, and a paid provider charges for these runs.
