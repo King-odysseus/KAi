@@ -392,6 +392,7 @@ const bridge: KaiDesktopBridge = {
   reviewCheckpoint: (conversationId, turnId) => ipcRenderer.invoke('checkpoints:review', { conversationId, turnId }),
   rejectCheckpointFile: (conversationId, turnId, filePath) => ipcRenderer.invoke('checkpoints:reject', { conversationId, turnId, filePath }),
   restoreCheckpoint: (conversationId, turnId) => ipcRenderer.invoke('checkpoints:restore', { conversationId, turnId }),
+  redoCheckpoint: (conversationId, turnId) => ipcRenderer.invoke('checkpoints:redo', { conversationId, turnId }),
   startCompare: (request) => ipcRenderer.invoke('compare:start', request),
   pickCompareWinner: (id, side) => ipcRenderer.invoke('compare:pick', { id, side }),
   discardCompare: (id) => ipcRenderer.invoke('compare:discard', { id }),

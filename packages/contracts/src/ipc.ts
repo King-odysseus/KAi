@@ -796,6 +796,7 @@ export const ipcChannels = [
   'checkpoints:review',
   'checkpoints:reject',
   'checkpoints:restore',
+  'checkpoints:redo',
   'compare:start',
   'compare:pick',
   'compare:discard',
@@ -1335,6 +1336,7 @@ export const ipcInputSchemas = {
   'checkpoints:review': checkpointTurnInputSchema,
   'checkpoints:reject': checkpointRejectInputSchema,
   'checkpoints:restore': checkpointTurnInputSchema,
+  'checkpoints:redo': checkpointTurnInputSchema,
   'compare:start': compareStartInputSchema,
   'compare:pick': comparePickInputSchema,
   'compare:discard': z.object({ id: z.string().min(1) }).strict(),
@@ -2184,6 +2186,8 @@ export interface KaiDesktopBridge {
   reviewCheckpoint(conversationId: string, turnId: string): Promise<IpcResponse<CheckpointReview>>;
   rejectCheckpointFile(conversationId: string, turnId: string, filePath: string): Promise<IpcResponse<CheckpointRestoreResult>>;
   restoreCheckpoint(conversationId: string, turnId: string): Promise<IpcResponse<CheckpointRestoreResult>>;
+  /** Puts back what undoing that turn replaced, unless a file changed since. */
+  redoCheckpoint(conversationId: string, turnId: string): Promise<IpcResponse<CheckpointRestoreResult>>;
   startCompare(request: CompareStartInput): Promise<IpcResponse<CompareRun>>;
   pickCompareWinner(id: string, side: 'left' | 'right'): Promise<IpcResponse<{ applied: boolean }>>;
   discardCompare(id: string): Promise<IpcResponse<{ discarded: boolean }>>;

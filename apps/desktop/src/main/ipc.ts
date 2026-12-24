@@ -256,6 +256,7 @@ import {
   restoreCheckpoint,
   restoreCheckpointFile,
 } from './checkpoints';
+import { CheckpointRedo } from './checkpoint-redo';
 import {
   applyWorktreePatch,
   createCompareWorktree,
@@ -1461,6 +1462,7 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'checkpoints:review', async ({ conversationId, turnId }) => reviewCheckpoint(context, conversationId, turnId));
   handle(context, 'checkpoints:reject', async ({ conversationId, turnId, filePath }) => rejectCheckpointFile(context, conversationId, turnId, filePath));
   handle(context, 'checkpoints:restore', async ({ conversationId, turnId }) => restoreConversationCheckpoint(context, conversationId, turnId));
+  handle(context, 'checkpoints:redo', async ({ conversationId, turnId }) => redoConversationCheckpoint(context, conversationId, turnId));
   handle(context, 'compare:start', async (request) => startCompare(context, request));
   handle(context, 'compare:pick', async ({ id, side }) => pickCompareWinner(context, id, side));
   handle(context, 'compare:discard', async ({ id }) => discardCompare(context, id));
@@ -4477,11 +4479,28 @@ async function restoreConversationCheckpoint(
 ): Promise<CheckpointRestoreResult> {
   const { conversation, turn, project } = await checkpointContext(context, conversationId, turnId);
   if (!turn.checkpoint) throw new Error('This turn has no Git checkpoint.');
+  // What the undo replaces is kept, so it can be redone (O2 + U7).
+  const touched = (await diffFromCheckpoint(project.path, turn.checkpoint).catch(() => [])).map((change) => change.path);
+  const saved = await checkpointRedo.before(project.path, touched).catch(() => []);
+  const fileChanges = turn.fileChanges;
   const result = await restoreCheckpoint(project.path, turn.checkpoint);
+  await checkpointRedo.undone(`${conversationId}\n${turnId}`, project.path, saved, fileChanges).catch(() => undefined);
   turn.fileChanges = [];
   conversation.updatedAt = new Date().toISOString();
   await context.conversations.save(conversation);
   return result;
+}
+
+/** One redo store for the app: a redo lasts until it is used or the app closes. */
+const checkpointRedo = new CheckpointRedo();
+
+async function redoConversationCheckpoint(context: IpcContext, conversationId: string, turnId: string): Promise<CheckpointRestoreResult> {
+  const { conversation, turn } = await checkpointContext(context, conversationId, turnId);
+  const { restored, deleted, extra } = await checkpointRedo.redo(`${conversationId}\n${turnId}`);
+  if (Array.isArray(extra)) turn.fileChanges = extra as typeof turn.fileChanges;
+  conversation.updatedAt = new Date().toISOString();
+  await context.conversations.save(conversation);
+  return { restored, deleted };
 }
 
 async function checkpointContext(context: IpcContext, conversationId: string, turnId: string) {

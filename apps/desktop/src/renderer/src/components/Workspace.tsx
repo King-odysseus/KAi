@@ -69,6 +69,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  Redo2,
   Undo2,
   Wand2,
   X,
@@ -1067,6 +1068,8 @@ export function WorkspaceView({
   };
 
   const send = (): void => {
+    // Sending moves on from an undo: the redo is no longer offered.
+    setRedoTurn(null);
     const typedText = prompt.trim();
     const parsedCommand = parseComposerCommand(typedText);
     if (parsedCommand) {
@@ -1747,11 +1750,38 @@ export function WorkspaceView({
     try {
       await onRestoreCheckpoint(activeConversation.id, turnId);
       setCheckpointReview(null);
-      setWorkbenchNotice('Restored every file changed during that turn.');
+      // Undo to here (U7): the request that led to it goes back in the message box, to edit and send again.
+      const asked = activeConversation.turns.find((turn) => turn.id === turnId)?.text?.trim();
+      if (asked) setPrompt((current) => (current.trim() ? current : asked));
+      setRedoTurn({ conversationId: activeConversation.id, turnId });
+      setWorkbenchNotice(asked ? 'Undid that turn\'s file changes and put its request back in the message box. Redo puts the files back (Ctrl+Shift+Z).' : 'Undid that turn\'s file changes. Redo puts them back (Ctrl+Shift+Z).');
     } catch (caught) {
       setWorkbenchNotice(messageOf(caught));
     }
   }, [activeConversation, onRestoreCheckpoint]);
+
+  const [redoTurn, setRedoTurn] = useState<{ conversationId: string; turnId: string } | null>(null);
+  const redoTurnChanges = useCallback(async (): Promise<void> => {
+    if (!redoTurn) return;
+    try {
+      unwrap(await window.kaiDesktop.redoCheckpoint(redoTurn.conversationId, redoTurn.turnId));
+      setRedoTurn(null);
+      setWorkbenchNotice('Put the files back as that turn left them.');
+    } catch (caught) {
+      setWorkbenchNotice(messageOf(caught));
+    }
+  }, [redoTurn]);
+  useEffect(() => {
+    if (!redoTurn) return undefined;
+    const onKey = (event: KeyboardEvent): void => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        void redoTurnChanges();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [redoTurn, redoTurnChanges]);
 
   async function saveGoal(start: boolean): Promise<void> {
     if (!goalEditor?.outcome.trim() || !activeProject) return;
@@ -2092,6 +2122,7 @@ export function WorkspaceView({
         {workbenchNotice && (
           <div className="workbench-notice" role="status">
             <span>{workbenchNotice}</span>
+            {redoTurn?.conversationId === activeConversation?.id && <UiButton type="button" className="secondary-button" onClick={() => void redoTurnChanges()}><Redo2 size={13} /><span>Redo</span></UiButton>}
             <UiButton type="button" className="icon-button compact" aria-label="Dismiss notice" onClick={() => setWorkbenchNotice(null)}><X size={13} /></UiButton>
           </div>
         )}
