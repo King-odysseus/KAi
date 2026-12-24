@@ -97,6 +97,7 @@ import { TourGuide } from './components/TourGuide';
 import { TOUR_STORAGE_KEY, parseTourProgress, type TourProgress } from './tour-lessons';
 import { clamp, unwrap, type ViewId } from './types';
 import { liveOpenTabs, readOpenTabs, writeOpenTabs } from './open-tabs';
+import { rememberClosedTab, takeClosedTab } from './closed-tabs';
 import { usePersistentChoice, usePersistentFlag } from './persistent-choice';
 import { confirmDialog, DialogHost, optionDialog } from './components/AppDialog';
 import { TooltipLayer } from './components/TooltipLayer';
@@ -317,6 +318,12 @@ export function App(): ReactNode {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   // The tabs that were open when KAI was last closed come back with it, not only the one that was active.
   const [openConversationIds, setOpenConversationIds] = useState<string[]>([]);
+  const [closedTabNotice, setClosedTabNotice] = useState<{ id: string; title: string } | null>(null);
+  useEffect(() => {
+    if (!closedTabNotice) return undefined;
+    const timer = window.setTimeout(() => setClosedTabNotice(null), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [closedTabNotice]);
   const [credentials, setCredentials] = useState<CredentialStatus>(emptyCredentials);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [agentCapabilities, setAgentCapabilities] = useState<AgentCapability[]>([]);
@@ -1504,6 +1511,12 @@ export function App(): ReactNode {
         }
       }
       if (event.defaultPrevented || shortcutSheetOpenRef.current) return;
+      // Ctrl+Shift+T brings back the last conversation tab that was closed, as in a browser.
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 't') {
+        event.preventDefault();
+        void reopenClosedTabRef.current();
+        return;
+      }
       const action = matchingShortcutAction(event, shortcutsRef.current);
       if (!action) return;
       const target = event.target;
@@ -1867,6 +1880,23 @@ export function App(): ReactNode {
     setSelectedRoute(chosen.route);
     setSelectedAutonomy(chosen.autonomy);
   }
+
+  /** Closes a conversation tab and remembers it, so Ctrl+Shift+T or the notice can bring it back (U6). */
+  function closeConversationTab(id: string, title: string): void {
+    setOpenConversationIds((current) => current.filter((open) => open !== id));
+    if (id === activeConversationId) setActiveConversationId(openConversations.find((item) => item.id !== id)?.id ?? null);
+    rememberClosedTab(window.localStorage, id);
+    setClosedTabNotice({ id, title });
+  }
+
+  async function reopenClosedTab(id?: string): Promise<void> {
+    const live = new Set(conversations.map((conversation) => conversation.id));
+    const target = id ?? takeClosedTab(window.localStorage, live, new Set(openConversationIds));
+    setClosedTabNotice(null);
+    if (target && live.has(target)) await openConversation(target);
+  }
+  const reopenClosedTabRef = useRef(reopenClosedTab);
+  reopenClosedTabRef.current = reopenClosedTab;
 
   async function openConversation(id: string): Promise<void> {
     const existing = conversations.find((conversation) => conversation.id === id);
@@ -3529,12 +3559,19 @@ export function App(): ReactNode {
               >
                 <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${dot}`} />
                 <span className="min-w-0 flex-1 truncate text-left">{conversation.title}</span>
-                <span className="ml-auto rounded px-1 text-sm leading-none text-[var(--text-dim)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]" aria-label={`Close ${conversation.title}`} onClick={(event) => { event.stopPropagation(); setOpenConversationIds((current) => current.filter((id) => id !== conversation.id)); if (conversation.id === activeConversationId) setActiveConversationId(openConversations.find((item) => item.id !== conversation.id)?.id ?? null); }}>×</span>
+                <span className="ml-auto rounded px-1 text-sm leading-none text-[var(--text-dim)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]" aria-label={`Close ${conversation.title}`} onClick={(event) => { event.stopPropagation(); closeConversationTab(conversation.id, conversation.title); }}>×</span>
               </button>
             );
           })}
           <UiButton type="button" className="conversation-tab-new" title="New conversation" aria-label="New conversation" onClick={() => void createEmptyConversation()}>+</UiButton>
         </nav>
+      )}
+      {closedTabNotice && (
+        <div className="closed-tab-notice" role="status">
+          <span>Closed “{closedTabNotice.title}”.</span>
+          <UiButton type="button" className="secondary-button compact" onClick={() => void reopenClosedTab(closedTabNotice.id)}>Reopen</UiButton>
+          <small>Ctrl+Shift+T</small>
+        </div>
       )}
       <UrgentBanner />
       <UpdateBanner onOpen={() => setView('settings')} />

@@ -1100,3 +1100,23 @@ div.composer > .plan-strip .plan-strip-head { justify-content: flex-start; text-
 /* U15: one quiet header row. Badges and labels in a header use the small size and never wrap onto a second line. */
 .kai-page-header :is(.badge, .pill, .status-pill, [role="status"]) { white-space: nowrap; }
 .kai-page-header h1 { font-size: var(--text-lg); line-height: var(--text-lg-lh); font-weight: var(--weight-title); }
+
+/* U6: the short notice after a conversation tab is closed, with the way back. */
+.closed-tab-notice {
+  position: fixed;
+  bottom: calc(var(--space-6, 24px) + 24px);
+  left: 50%;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--bg-raised);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  font-size: var(--text-sm);
+  transform: translateX(-50%);
+}
+.closed-tab-notice small { color: var(--text-faint, var(--text-dim)); font-size: var(--text-xs); }
