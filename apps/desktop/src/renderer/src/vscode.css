@@ -34,7 +34,7 @@ html[data-theme]:root .command-chip-row button {
 
 html[data-theme]:root .command-chip-row button:hover { color: var(--text); background: var(--bg-hover); }
 
-html[data-theme]:root .composer-footer { font-size: 10.5px; opacity: 0.7; }
+html[data-theme]:root .composer-footer { font-size: var(--text-xs); opacity: 0.7; }
 
 /* One outline, one surface. The older rules stack a glow ring, a tinted toolbar band and a line above it on top of the
    box's own border, which reads as a border inside a border; these replace them, at the specificity the generated
@@ -57,7 +57,7 @@ html[data-theme]:root .composer textarea {
   background: transparent;
 }
 
-.plan-strip-head { padding: 4px 6px; font-weight: 600; color: var(--text-muted); }
+.plan-strip-head { padding: 4px 6px; font-weight: var(--weight-title); color: var(--text-muted); }
 .plan-strip-head:hover { color: var(--text); }
 
 /* ---------- Commands and edits: one folded line each ---------- */
@@ -73,7 +73,7 @@ html[data-theme]:root .composer textarea {
 .tool-call-head {
   min-height: 24px;
   padding: 2px 6px;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
 }
 
 .tool-call-body { border-top: 1px solid var(--border-soft); }
@@ -81,7 +81,7 @@ html[data-theme]:root .composer textarea {
 .tool-call-card .tool-call-chevron { transition: transform 100ms ease; transform: rotate(-90deg); }
 .tool-call-card .tool-call-head[aria-expanded='true'] .tool-call-chevron { transform: rotate(0deg); }
 
-.run-event { padding-block: 2px; font-size: 11.5px; }
+.run-event { padding-block: 2px; font-size: var(--text-sm); }
 
 /* ---------- Terminal: a tab strip and the terminal, the way an editor draws it ---------- */
 
@@ -104,8 +104,8 @@ html[data-theme]:root .composer textarea {
 .terminal-head .terminal-title {
   margin-right: 8px;
   color: var(--text-dim);
-  font-size: 10.5px;
-  font-weight: 700;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-title);
   letter-spacing: 0.6px;
   text-transform: uppercase;
 }
@@ -120,7 +120,7 @@ html[data-theme]:root .composer textarea {
   border-radius: 0;
   color: var(--text-dim);
   background: transparent;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   cursor: pointer;
 }
 
@@ -130,7 +130,7 @@ html[data-theme]:root .composer textarea {
   outline: 0;
   border-bottom-color: var(--mint);
   color: var(--text);
-  font-weight: 500;
+  font-weight: var(--weight-label);
 }
 
 .terminal-head-actions { gap: 0; }
@@ -164,7 +164,7 @@ html[data-theme]:root .composer textarea {
   border-radius: 4px;
   color: var(--text);
   background: transparent;
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
 }
@@ -185,7 +185,7 @@ html[data-theme]:root .composer textarea {
   border-top: 1px solid var(--border);
   color: var(--text-muted);
   background: var(--bg-shell);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .status-bar-group { display: flex; min-width: 0; align-items: center; gap: 2px; }
@@ -224,8 +224,8 @@ html[data-theme]:root .composer textarea {
   border-radius: 8px;
   color: var(--bg-deep);
   background: var(--mint);
-  font-size: 9.5px;
-  font-weight: 700;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-title);
   line-height: 1;
 }
 
@@ -271,14 +271,14 @@ html[data-theme]:root .composer textarea {
   color: var(--text-muted);
   background: transparent;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-xs);
   cursor: pointer;
 }
 
 .status-stepper button:hover:not(:disabled),
 .status-segment button:hover { color: var(--text); background: var(--bg-hover); }
 .status-stepper button:disabled { opacity: 0.4; cursor: default; }
-.status-segment button.active { color: var(--text); background: var(--bg-hover); font-weight: 600; }
+.status-segment button.active { color: var(--text); background: var(--bg-hover); font-weight: var(--weight-title); }
 
 .status-reset {
   align-self: flex-start;
@@ -288,7 +288,7 @@ html[data-theme]:root .composer textarea {
   color: var(--text-muted);
   background: transparent;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-xs);
   cursor: pointer;
 }
 
@@ -306,10 +306,10 @@ html[data-theme]:root .composer textarea {
   min-height: 24px;
   padding: 3px 12px;
   border-radius: var(--radius-pill);
-  font-size: 11.5px;
+  font-size: var(--text-sm);
 }
 
-:root[data-density='compact'] .kai-select { min-height: 26px; border-radius: 10px; font-size: 12px; }
+:root[data-density='compact'] .kai-select { min-height: 26px; border-radius: 10px; font-size: var(--text-sm); }
 :root[data-density='compact'] .composer { padding: 6px clamp(8px, 1vw, 14px) 6px; gap: 4px; }
 
 :root[data-density='compact'] .composer textarea { min-height: 44px; padding: 7px 9px 2px; }
@@ -346,8 +346,8 @@ html[data-theme]:root .composer textarea {
 }
 
 .theme-color-name { display: flex; min-width: 0; flex-direction: column; }
-.theme-color-name small { color: var(--text-dim); font-size: 11px; }
-.theme-color-row code { color: var(--text-muted); font-size: 11px; }
+.theme-color-name small { color: var(--text-dim); font-size: var(--text-xs); }
+.theme-color-row code { color: var(--text-muted); font-size: var(--text-xs); }
 
 /* ---------- Text that has to wrap ---------- */
 
@@ -406,7 +406,7 @@ html[data-theme]:root .composer textarea {
 .kai-lens-text-warning { color: #cca700; }
 
 /* Todo highlight: TODO and friends stand out inside comments. */
-.kai-todo { font-weight: 600; border-radius: 3px; background: rgba(255, 204, 0, 0.18); color: #ffcc00; }
+.kai-todo { font-weight: var(--weight-title); border-radius: 3px; background: rgba(255, 204, 0, 0.18); color: #ffcc00; }
 .kai-todo-fixme,
 .kai-todo-bug { background: rgba(244, 71, 71, 0.18); color: #ff6b6b; }
 .kai-todo-note { background: rgba(86, 156, 214, 0.18); color: #6cb6ff; }

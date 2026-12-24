@@ -130,8 +130,8 @@ export function ActivityCard({ events, activity, running, paused, task, elapsedS
                   : <StepMark state={step.state} />}
                 <span className="shrink-0 text-[var(--text-muted)]">{verb}</span>
                 {canOpenFile
-                  ? <button type="button" title={`Open ${step.target} beside the conversation`} onClick={() => onOpenFile(step.target)} className="min-w-0 truncate border-0 bg-transparent p-0 text-left font-mono text-[12.5px] text-[var(--accent)] underline decoration-transparent underline-offset-2 hover:decoration-current focus:outline-none focus-visible:decoration-current">{target}</button>
-                  : <span className="min-w-0 truncate font-mono text-[12.5px] text-[var(--text)]" title={step.target}>{target}</span>}
+                  ? <button type="button" title={`Open ${step.target} beside the conversation`} onClick={() => onOpenFile(step.target)} className="min-w-0 truncate border-0 bg-transparent p-0 text-left font-mono text-[12px] text-[var(--accent)] underline decoration-transparent underline-offset-2 hover:decoration-current focus:outline-none focus-visible:decoration-current">{target}</button>
+                  : <span className="min-w-0 truncate font-mono text-[12px] text-[var(--text)]" title={step.target}>{target}</span>}
                 {step.state === 'active' && step.kind === 'edit' && <span className="text-[var(--text-dim)]">…</span>}
                 <Counts step={step} />
                 {canOpenFile && <button type="button" aria-label={`Open ${step.target}`} title="Open file beside conversation" onClick={() => onOpenFile(step.target)} className="ml-auto inline-flex shrink-0 cursor-pointer items-center border-0 bg-transparent p-1 text-[var(--text-dim)] hover:text-[var(--accent)] focus:outline-none focus-visible:text-[var(--accent)]"><FileCode2 size={13} /></button>}

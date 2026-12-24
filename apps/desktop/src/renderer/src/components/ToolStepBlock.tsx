@@ -85,15 +85,15 @@ export const ToolStepBlock = memo(function ToolStepBlock({ event, runActive }: {
         <ChevronDown size={12} className={`shrink-0 text-[var(--text-dim)] transition-transform ${shown ? '' : '-rotate-90'}`} />
         <strong className="shrink-0 font-semibold text-[var(--text)]">{toolPlainName(event.name)}</strong>
         {!shown && summary && <span className="min-w-0 truncate font-mono text-[11px] text-[var(--text-dim)]" title={input}>{summary}</span>}
-        <span className="ml-auto flex shrink-0 items-center gap-1 text-[10.5px] text-[var(--text-dim)]">{statusIcon(status.mark)}{status.word}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] text-[var(--text-dim)]">{statusIcon(status.mark)}{status.word}</span>
       </button>
       {shown && (
         <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-[var(--border-soft)] px-2.5 py-2 font-mono text-[11px] leading-relaxed">
           {input && <>
-            <span className="select-none text-[10px] font-semibold text-[var(--text-dim)]">IN</span>
+            <span className="select-none text-[11px] font-semibold text-[var(--text-dim)]">IN</span>
             <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[var(--text)]">{input}</pre>
           </>}
-          <span className="select-none text-[10px] font-semibold text-[var(--text-dim)]">OUT</span>
+          <span className="select-none text-[11px] font-semibold text-[var(--text-dim)]">OUT</span>
           <pre className={`m-0 max-h-64 overflow-auto whitespace-pre-wrap break-words ${failed ? 'text-[var(--red)]' : 'text-[var(--text-muted)]'}`}>
             {tail.hidden > 0 && <span className="text-[var(--text-dim)]">{`… ${tail.hidden} earlier line${tail.hidden === 1 ? '' : 's'}\n`}</span>}
             {tail.text || (status.mark === 'spin' ? 'Running…' : 'No output')}

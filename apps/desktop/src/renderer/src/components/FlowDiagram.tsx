@@ -109,7 +109,7 @@ function buildEdges(graph: FlowGraph, selected: string | null): Edge[] {
       markerEnd: { type: MarkerType.ArrowClosed },
       className: `flow-edge${hot ? ' hot' : ''}${edge.label ? ` labelled ${edge.label}` : ''}`,
       animated: hot,
-      ...(edge.label ? { label: edge.label, labelShowBg: true, labelStyle: { fontSize: 10 }, labelBgPadding: [5, 2] as [number, number], labelBgBorderRadius: 4 } : {}),
+      ...(edge.label ? { label: edge.label, labelShowBg: true, labelStyle: { fontSize: 11 }, labelBgPadding: [5, 2] as [number, number], labelBgBorderRadius: 4 } : {}),
     };
   });
 }

@@ -107,7 +107,7 @@ export function NavigationRail({ view, version, versionTitle, serviceStatus, sho
       aria-label="Primary navigation"
     >
       <div className={`nav-rail-top flex w-full shrink-0 items-center pb-1 ${expanded ? 'justify-between px-2' : 'justify-center'}`}>
-        {expanded && <span className="text-[10.5px] font-medium uppercase tracking-[0.07em] text-[var(--text-dim)]">Navigation</span>}
+        {expanded && <span className="text-[11px] font-medium uppercase tracking-[0.07em] text-[var(--text-dim)]">Navigation</span>}
         <button
           type="button"
           className="nav-rail-toggle inline-grid h-7 w-7 cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)] focus:outline-none focus-visible:bg-[var(--bg-hover)]"
@@ -128,7 +128,7 @@ export function NavigationRail({ view, version, versionTitle, serviceStatus, sho
           return (
             <Fragment key={item.id}>
               {startsGroup && (expanded
-                ? <div className={`nav-group-label px-2 pb-1 text-[10.5px] font-medium uppercase tracking-[0.07em] text-[var(--text-dim)] ${index === 0 ? 'pt-1' : 'pt-3.5'}`}>{item.group}</div>
+                ? <div className={`nav-group-label px-2 pb-1 text-[11px] font-medium uppercase tracking-[0.07em] text-[var(--text-dim)] ${index === 0 ? 'pt-1' : 'pt-3.5'}`}>{item.group}</div>
                 : <div className={`mx-auto h-px w-5 bg-[var(--border-soft)] ${index === 0 ? 'mb-1.5' : 'my-2'}`} aria-hidden="true" />)}
               <button
                 type="button"
@@ -140,18 +140,18 @@ export function NavigationRail({ view, version, versionTitle, serviceStatus, sho
               >
                 <Icon size={15} className={`shrink-0 ${active ? 'text-[var(--accent)]' : ''}`} aria-hidden="true" />
                 {expanded && <span className="min-w-0 flex-1 truncate">{item.label}</span>}
-                {expanded && shortcut && <kbd className="ml-auto shrink-0 font-sans text-[10.5px] text-[var(--text-dim)]">{shortcut}</kbd>}
+                {expanded && shortcut && <kbd className="ml-auto shrink-0 font-sans text-[11px] text-[var(--text-dim)]">{shortcut}</kbd>}
               </button>
             </Fragment>
           );
         })}
       </nav>
-      <div className="rail-footer mt-2 flex w-full items-center gap-2 border-t border-[color:var(--border-soft)] px-2 pt-2 text-[11.5px] text-[var(--text-dim)]">
+      <div className="rail-footer mt-2 flex w-full items-center gap-2 border-t border-[color:var(--border-soft)] px-2 pt-2 text-[12px] text-[var(--text-dim)]">
         <span className={`status-dot ${serviceStatus}`} aria-hidden="true" />
         {expanded && <span className="whitespace-nowrap" title={versionTitle ?? version}>{version}</span>}
         <button
           type="button"
-          className={`inline-flex cursor-pointer items-center gap-1 whitespace-nowrap border-0 bg-transparent p-0 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text)] focus:outline-none ${expanded ? 'ml-auto' : ''}`}
+          className={`inline-flex cursor-pointer items-center gap-1 whitespace-nowrap border-0 bg-transparent p-0 text-[12px] text-[var(--text-muted)] hover:text-[var(--text)] focus:outline-none ${expanded ? 'ml-auto' : ''}`}
           aria-label={expanded ? 'Collapse navigation labels' : 'Show navigation labels'}
           aria-expanded={expanded}
           title={expanded ? 'Collapse navigation labels' : 'Show navigation labels'}
@@ -363,12 +363,12 @@ function ProjectPicker({ projects, activeProject, onChoose, onOpen, onRemove, on
         className="project-picker-button flex h-8 min-w-0 max-w-[min(34rem,42vw)] cursor-pointer items-center gap-2.5 rounded-[10px] border border-[color:var(--border-soft)] bg-[var(--bg-raised)] px-2 text-left hover:border-[color:var(--border)] focus:outline-none"
       >
         <span className="project-glyph grid h-5 w-5 shrink-0 place-items-center rounded-md bg-[var(--selection)] text-[11px] font-bold text-[var(--accent)]">{activeProject ? activeProject.name.slice(0, 1).toUpperCase() : <FolderOpen size={12} />}</span>
-        <span className="min-w-0 truncate whitespace-nowrap text-[13px]"><strong className="font-semibold text-[var(--text)]">{activeProject?.name ?? 'No project'}</strong> <small className="text-[11.5px] text-[var(--text-dim)]">{activeProject?.path ?? 'Open a local repository'}</small></span>
+        <span className="min-w-0 truncate whitespace-nowrap text-[13px]"><strong className="font-semibold text-[var(--text)]">{activeProject?.name ?? 'No project'}</strong> <small className="text-[12px] text-[var(--text-dim)]">{activeProject?.path ?? 'Open a local repository'}</small></span>
         <ChevronDown size={13} className="shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
       </button>
       {open && (
         <div role="menu" className="absolute left-0 top-[calc(100%-2px)] z-40 w-[22rem] rounded-xl border border-[color:var(--border)] bg-[var(--bg-raised)] p-1.5 shadow-[0_18px_44px_rgba(0,0,0,0.45)]">
-          <div className="px-2 pb-1 pt-1 text-[10.5px] font-medium uppercase tracking-[0.07em] text-[var(--text-dim)]">Recent projects</div>
+          <div className="px-2 pb-1 pt-1 text-[11px] font-medium uppercase tracking-[0.07em] text-[var(--text-dim)]">Recent projects</div>
           {/* The row is the way in; the small control beside it is the way out, so a list that has collected a
               folder twice, or one renamed since, can be tidied without opening it first. */}
           {projects.map((project) => {
@@ -443,7 +443,7 @@ export function ConversationSidebar({ conversations, activeId, projectId, filesR
             const active = conversation.id === activeId;
             return (
               <div key={conversation.id} className={`group relative my-px flex items-center rounded-lg ${active ? 'bg-[var(--selection)]' : 'hover:bg-[var(--bg-hover)]'}`}>
-                <button type="button" onClick={() => onOpen(conversation.id)} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] focus:outline-none focus-visible:bg-[var(--bg-hover)]">
+                <button type="button" onClick={() => onOpen(conversation.id)} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-[12px] focus:outline-none focus-visible:bg-[var(--bg-hover)]">
                   <span className={`min-w-0 flex-1 truncate ${active ? 'text-[var(--text)]' : 'text-[var(--text-muted)]'}`}>{conversation.title}</span>
                   <span className="shrink-0 text-[11px] text-[var(--text-dim)]">{relativeTime(conversation.updatedAt)}</span>
                 </button>

@@ -14,7 +14,7 @@ export function OptionSection({ title, children, className = '' }: {
 }): ReactNode {
   return (
     <section className="flex flex-col gap-2" aria-label={title}>
-      <h4 className="m-0 text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--text-dim)]">{title}</h4>
+      <h4 className="m-0 text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--text-dim)]">{title}</h4>
       <div className={`flex flex-wrap items-center gap-1.5 ${className}`.trim()}>{children}</div>
     </section>
   );

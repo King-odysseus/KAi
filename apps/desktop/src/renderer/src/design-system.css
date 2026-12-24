@@ -50,7 +50,58 @@
   --radius-card: 0.875rem;
   --radius-pill: 999px;
   --radius-composer: 1.375rem;
-  --composer-max: 72rem;
+
+  /*
+   * Type scale (docs/desktop/OPENCODE_ROUND_PLAN.md, R1). Five sizes and a code size; nothing is smaller than 11px.
+   * A label that should step back uses --text-xs with the muted colour rather than a smaller size.
+   */
+  --text-xs: 11px;
+  --text-xs-lh: 16px;
+  --text-sm: 12px;
+  --text-sm-lh: 18px;
+  --text-base: 13px;
+  --text-base-lh: 20px;
+  --text-chat: 14px;
+  --text-chat-lh: 22px;
+  --text-lg: 16px;
+  --text-lg-lh: 24px;
+  --text-xl: 20px;
+  --text-xl-lh: 28px;
+  --text-code: 12.5px;
+  --text-code-lh: 18px;
+  --weight-body: 400;
+  --weight-label: 500;
+  --weight-title: 600;
+
+  /* Spacing on a 4px grid (R2), and one height for every button, field, select and tab strip. */
+  --space-0_5: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --control-h-compact: 28px;
+  --control-h: 32px;
+
+  /* The chat column (R3): messages and the message box share one readable width and one centre. */
+  --chat-column: 46rem;
+  --composer-max: var(--chat-column);
+
+  /* Motion (R6): two speeds only, both off when the system asks for less motion. */
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Text in three levels (R7). */
+  --text-primary: var(--text);
+  --text-faint: color-mix(in srgb, var(--text-muted) 70%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0ms; --motion-base: 0ms; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
 
 /* Light themes: the dark-theme green is too pale on white, and Sand's accent is amber, so its "waiting" moves to orange. */

@@ -176,7 +176,7 @@ export function OptionMenu<T extends string>({ ariaLabel, className = '', disabl
             const startsGroup = Boolean(option.group) && option.group !== options[index - 1]?.group;
             return (
               <div key={option.value} className="contents">
-                {startsGroup && <div role="presentation" className="px-2.5 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--text-dim)]">{option.group}</div>}
+                {startsGroup && <div role="presentation" className="px-2.5 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--text-dim)]">{option.group}</div>}
               <button
                 key={option.value}
                 ref={(element) => { optionRefs.current[index] = element; }}

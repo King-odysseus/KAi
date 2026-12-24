@@ -2005,13 +2005,12 @@ export function WorkspaceView({
         title={activeConversation ? `${activeConversation.origin?.kind === 'autopilot' ? 'Autopilot' : activeConversation.origin?.kind === 'build' ? 'Build task' : activeConversation.guidedBuild?.enabled ? 'Builder' : 'Regular chat'} · ${activeConversation.title}` : 'Regular chat'}
         detail={activeConversation ? activeProject?.name ?? 'Conversation' : activeProject ? 'Workspace' : 'Open a project to begin'}
         status={<div className="flex flex-wrap items-center gap-1.5" aria-label="Conversation summary">
-          <Pill className="max-w-[12rem] truncate" tone="info" title={`Model selected for the next run: ${visibleModelLabel}`}><span className="truncate">{visibleModelLabel}</span></Pill>
           {latestConversationChanges && <Pill tone={changeCheckTone} title={`${latestConversationChanges.files.length} files changed in the latest turn; verification reflects their current contents`}>
             {latestConversationChanges.files.length} changed · {changeCheckLabel}
           </Pill>}
         </div>}
         actions={<>
-          <Pill tone={ready ? 'success' : 'error'} role="status" aria-live="polite">
+          <Pill tone={ready ? 'success' : 'error'} role="status" aria-live="polite" title={`Model selected for the next run: ${visibleModelLabel}`}>
             <Circle size={7} fill="currentColor" />
             {apiRun ? selectedApiProvider?.label ?? directApiCapability?.displayName ?? 'API' : selectedCapability?.displayName ?? runAgent}
             {` · ${ready ? running ? 'running' : 'ready' : 'unavailable'}`}
@@ -3547,7 +3546,7 @@ function setupSuffix(capability: AgentCapability): string {
 }
 
 export function ContextPanel({ activeProject, conversation, services, contextPreview, contextPreviewLoading }: { activeProject: ProjectRecord | null; conversation: ConversationRecord | null; services: ServiceState[]; contextPreview: ContextPreview | null; contextPreviewLoading: boolean }): ReactNode {
-  const label = 'text-[10.5px] font-medium uppercase tracking-[0.07em] text-[var(--text-dim)]';
+  const label = 'text-[11px] font-medium uppercase tracking-[0.07em] text-[var(--text-dim)]';
   return (
     <div className="context-body kai-scroll-hidden flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3.5">
       <div>
