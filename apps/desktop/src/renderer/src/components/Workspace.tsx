@@ -169,6 +169,8 @@ import { Textarea } from 'flowbite-react';
 import { UiTextInput } from './UiTextInput';
 import { GatewayFeedback } from './GatewayFeedback';
 import { parseComposerCommand, soundsLikeBigJob } from './composer-commands';
+import { arrangeModelOptions, noteRecent, readModelPicks, saveModelPicks, toggleFavorite, type ModelPicks } from '../model-picks';
+import type { ModelLevel } from '@kai/contracts';
 export interface WorkspaceSendOptions {
   goal?: NormalizedGoalInput;
   skills?: string[];
@@ -603,6 +605,16 @@ export function WorkspaceView({
   const [pendingUser, setPendingUser] = useState<{ text: string; baseCount: number; images: Array<{ name: string; dataUrl: string }> } | null>(null);
   const [pendingSteers, setPendingSteers] = useState<PendingSteer[]>([]);
   const [followUps, setFollowUps] = useState<FollowUpSuggestion[]>([]);
+  // U1: starred and recent models lead the picker, and each model shows the level KAI has for it.
+  const [modelPicks, setModelPicks] = useState<ModelPicks>(() => readModelPicks());
+  const [modelLevels, setModelLevels] = useState<ModelLevel[]>([]);
+  useEffect(() => {
+    let live = true;
+    void window.kaiDesktop?.modelLevels?.().then((response) => { if (live && response.ok) setModelLevels(response.data); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [selectedModel]);
+  const updateModelPicks = (change: (picks: ModelPicks) => ModelPicks): void => setModelPicks((current) => { const next = change(current); saveModelPicks(next); return next; });
+  const chooseModel = (model: string): void => { onSelectModel(model); updateModelPicks((picks) => noteRecent(picks, model)); };
   const runAgent = selectedAgent;
   const runModel = selectedModel;
   const apiRun = executionMode === 'api';
@@ -2748,7 +2760,7 @@ export function WorkspaceView({
                 const isOwnedGateway = (item: LeadApiProviderChoice): boolean => item.provider === 'openai-compatible' && Boolean(item.baseUrl) && [settings.gatewayAwayUrl, settings.gatewayHomeUrl].includes(item.baseUrl ?? null);
                 return Number(isOwnedGateway(right)) - Number(isOwnedGateway(left)) || Number(right.tier === 'Local') - Number(left.tier === 'Local') || left.label.localeCompare(right.label);
               }).map((item) => ({ value: `${item.provider}:${item.credentialId}`, label: item.label, description: item.tier, disabled: !item.available }))} title="Provider for this conversation" value={selectedApiProviderKey} />}
-              {<OptionMenu ariaLabel="Model" disabled={busy} icon={<Cpu size={14} />} onChange={(value) => { if (value !== CUSTOM_MODEL) { onSelectModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) onSelectModel(typed); }); }} options={modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels, selectedApiProvider?.provider, selectedApiProvider?.defaultModel)} title="Model for this conversation" value={selectedModel} />}
+              {<OptionMenu ariaLabel="Model" disabled={busy} icon={<Cpu size={14} />} searchable starred={new Set(modelPicks.favorites)} onToggleStar={(model) => updateModelPicks((picks) => toggleFavorite(picks, model))} onChange={(value) => { if (value !== CUSTOM_MODEL) { chooseModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) chooseModel(typed); }); }} options={arrangeModelOptions(modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels, selectedApiProvider?.provider, selectedApiProvider?.defaultModel), modelPicks, modelTiers(modelLevels, apiRun ? selectedApiProvider?.provider : undefined), (value) => value !== '' && value !== CUSTOM_MODEL)} title="Model for this conversation" value={selectedModel} />}
               <IconButton data-tour="composer-advanced" aria-label="More run options" title="More run options" aria-expanded={advancedComposerOpen} active={advancedComposerOpen} disabled={busy} onClick={() => setAdvancedComposerOpen((open) => !open)} icon={<Settings2 size={14} />} />
             </>}
             actions={<>
@@ -3504,6 +3516,13 @@ function useProviderModels(capability: DirectApiCapability | null, remembered: r
     return () => { alive = false; window.removeEventListener('focus', load); };
   }, [provider, baseUrl, credentialId, credentialStored, rememberedKey]);
   return models;
+}
+
+/** Each model's level, preferring the one measured on the provider in use. */
+function modelTiers(levels: readonly ModelLevel[], provider: string | undefined): Map<string, ModelLevel['tier']> {
+  const tiers = new Map<string, ModelLevel['tier']>();
+  for (const level of levels) if (!tiers.has(level.model) || level.provider === provider) tiers.set(level.model, level.tier);
+  return tiers;
 }
 
 function modelOptions(
