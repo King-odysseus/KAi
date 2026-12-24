@@ -91,6 +91,19 @@ export function composerRunLine(autopilot: AutopilotStatus | null, auto: AutoSta
   return null;
 }
 
+/**
+ * The run's cache share and cost, as one short muted segment ("cache 82% · $0.04"), from the latest usage report.
+ * Null when there is nothing to show: no report yet, or one with neither a cache share nor a price.
+ */
+export function runUsageText(events: ReadonlyArray<{ type: string; inputTokens?: number; cachedInputTokens?: number; amountUsd?: number }>): string | null {
+  const usage = [...events].reverse().find((event) => event.type === 'cost.update' && ((event.inputTokens ?? 0) > 0 || event.amountUsd != null));
+  if (!usage) return null;
+  const parts: string[] = [];
+  if (usage.cachedInputTokens && usage.inputTokens) parts.push(`cache ${Math.min(100, Math.round((usage.cachedInputTokens / usage.inputTokens) * 100))}%`);
+  if (usage.amountUsd != null) parts.push(`$${usage.amountUsd.toFixed(2)}`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 export interface ComposerRun {
   line: ComposerRunLineState;
   /** The run's own log, shown behind the line rather than beside the composer. */
@@ -127,6 +140,8 @@ interface LineProps {
   step?: string | null;
   /** The plan's own count, which says more than a turn counter does. */
   progress?: { done: number; total: number } | null;
+  /** The cache share and cost so far, from `runUsageText`. */
+  usage?: string | null;
 }
 
 /**
@@ -134,7 +149,7 @@ interface LineProps {
  * The step comes from the live activity so the sentence is said once; the run's own message is only the fallback when
  * there is no step yet. It never repeats the activity card's header or a raw command.
  */
-export function ComposerRunLine({ state, busy, onStop, onOpenDetails, step, progress }: LineProps): ReactNode {
+export function ComposerRunLine({ state, busy, onStop, onOpenDetails, step, progress, usage }: LineProps): ReactNode {
   const tone = state.state === 'waiting' ? 'text-[var(--waiting)]' : state.state === 'failed' ? 'text-[var(--failed)]' : 'text-[var(--needs-you)]';
   const count = progress && progress.total > 0 ? `${progress.done} of ${progress.total}` : state.meta;
   return (
@@ -147,6 +162,7 @@ export function ComposerRunLine({ state, busy, onStop, onOpenDetails, step, prog
         <strong className="font-semibold">{state.lead}</strong>
         <span className="text-[var(--text-dim)]">· {count}</span>
       </button>
+      {usage && <span className="composer-run-usage shrink-0 whitespace-nowrap text-[length:var(--text-xs)] text-[var(--text-faint)]" title="Share of the prompt served from the cache, and the cost so far">{usage}</span>}
       <span className="sr-only">{state.lead}. {state.detail}. {state.meta}.</span>
       {state.canStop && (
         <UiButton type="button" variant="secondary" className="!min-h-6 !px-2 !text-xs" onClick={onStop} disabled={busy}>

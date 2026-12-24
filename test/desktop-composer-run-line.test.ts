@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AutoStatus, AutopilotStatus } from '@kai/contracts';
-import { composerRunLine } from '../apps/desktop/src/renderer/src/components/ComposerRunLine';
+import { composerRunLine, runUsageText } from '../apps/desktop/src/renderer/src/components/ComposerRunLine';
 
 /**
  * The composer's one line about the run that owns it.
@@ -84,5 +84,19 @@ describe('composer run line', () => {
   it('speaks for Autopilot when a conversation has both, since the Auto session beside it is about other work', () => {
     const line = composerRunLine(autopilot(), auto(), NOW)!;
     expect(line.who).toBe('autopilot');
+  });
+});
+
+describe('the cache and cost segment', () => {
+  it('shows the latest cache share and cost, and nothing without a report', () => {
+    expect(runUsageText([])).toBeNull();
+    expect(runUsageText([{ type: 'cost.update', contextTokens: 900 } as never])).toBeNull();
+    expect(runUsageText([
+      { type: 'cost.update', inputTokens: 1000, cachedInputTokens: 100, amountUsd: 0.01 },
+      { type: 'text.delta' },
+      { type: 'cost.update', inputTokens: 1000, cachedInputTokens: 820, amountUsd: 0.04 },
+    ])).toBe('cache 82% · $0.04');
+    expect(runUsageText([{ type: 'cost.update', inputTokens: 500 }])).toBeNull();
+    expect(runUsageText([{ type: 'cost.update', inputTokens: 500, amountUsd: 0 }])).toBe('$0.00');
   });
 });

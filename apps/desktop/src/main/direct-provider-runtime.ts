@@ -1634,6 +1634,7 @@ export class DesktopDirectProviderRuntime {
 
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
     toolRuntime.preferredEditStyle = completionProfile.editStyle;
+    toolRuntime.reads.enabled = !isLeadRun(request);
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     const cancelledDuringToolRuntime = checkCancelledEarly();
     if (cancelledDuringToolRuntime) return cancelledDuringToolRuntime;
@@ -1970,6 +1971,7 @@ export class DesktopDirectProviderRuntime {
   ): Promise<AgentExecutionResult> {
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
     toolRuntime.preferredEditStyle = completionProfile.editStyle;
+    toolRuntime.reads.enabled = !isLeadRun(request);
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     toolRuntime.smallWindow = (capability as DirectApiCapability & ModelRoute).smallWindow ?? false;
     if (controller.signal.aborted) return cancelledEarly(request);
@@ -2498,6 +2500,7 @@ ${describedToolPictureNote(told)}`;
             const summary = compactChatToolHistory(messages.slice(segmentStart));
             messages.length = segmentStart;
             messages.push({ role: 'user', content: continuationMessage(summary, request) });
+            toolRuntime.reads.forget();
             segmentStart = messages.length;
             segmentRounds = 0;
             emit(lifecycleEvent(request, 'starting', `${capability.displayName} reached its per-request tool limit; continuing in a fresh request.`));
@@ -2541,6 +2544,7 @@ ${describedToolPictureNote(told)}`;
             requestWatch.cause = 'the working-memory fold at the model\'s window: the steps so far became one continuation message';
             messages.length = baseLength;
             messages.push({ role: 'user', content: continuationMessage(`${summary}${planNote}`, request) });
+            toolRuntime.reads.forget();
             // What the fold did not carry may be read again without counting as repeating itself.
             if (isLeadRun(request)) leadToolProgress(toolRuntime).forget();
             emit(noticeEvent(request, `Compacted this run (${beforeFold.toLocaleString('en-US')} to about ${heldTokens().toLocaleString('en-US')} tokens): it was close to the model\'s window, so the earlier steps became a working memory with the files in use, and it carried on.`));
@@ -2549,6 +2553,7 @@ ${describedToolPictureNote(told)}`;
             const summary = compactChatToolHistory(messages.slice(segmentStart)) + planNote;
             messages.length = segmentStart;
             messages.push({ role: 'user', content: continuationMessage(summary, request) });
+            toolRuntime.reads.forget();
             emit(noticeEvent(request, `Compacted this run (${beforeFold.toLocaleString('en-US')} to about ${heldTokens().toLocaleString('en-US')} tokens): its conversation reached the ${compactAt.toLocaleString()} tokens you set, so its earlier steps became a summary and it carried on.`));
           }
           segmentStart = messages.length;
@@ -2669,6 +2674,7 @@ ${describedToolPictureNote(told)}`;
   ): Promise<AgentExecutionResult> {
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
     toolRuntime.preferredEditStyle = completionProfile.editStyle;
+    toolRuntime.reads.enabled = !isLeadRun(request);
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
@@ -2943,6 +2949,7 @@ ${describedToolPictureNote(told)}`;
           const summary = compactAnthropicToolHistory(messages.slice(segmentStart)) + await foldPlanNote(projectRoot, request.conversationId, request);
           messages.length = segmentStart;
           pushUserText(messages, continuationMessage(summary, request));
+          toolRuntime.reads.forget();
           segmentStart = messages.length;
           emit(noticeEvent(request, `Compacted this run: its conversation reached the ${compactAt.toLocaleString()} tokens you set, so its earlier steps became a summary and it carried on.`));
         }
@@ -3003,6 +3010,7 @@ ${describedToolPictureNote(told)}`;
   ): Promise<AgentExecutionResult> {
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
     toolRuntime.preferredEditStyle = completionProfile.editStyle;
+    toolRuntime.reads.enabled = !isLeadRun(request);
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
@@ -3856,6 +3864,17 @@ function providerToolsFor(request: AgentRunRequest, definitions: readonly unknow
 const SMALL_WINDOW_TOKENS = 16_384;
 /** Each of these can be done with a tool that stays: reading, searching, running a command or writing the file. */
 const CONVENIENCE_TOOLS: ReadonlySet<string> = new Set(['list_project_checks', 'find_related_tests', 'review_task_changes', 'preview_file_edit', 'apply_previewed_edit']);
+
+/**
+ * What the repeat guard compares for a call. A read of unchanged lines is the same read whether the ledger sent the text
+ * or a note saying it was already sent, so it is compared by file version and range, not by what came back.
+ */
+function guardedOutput(runtime: DesktopProjectToolRuntime, name: string, output: unknown): unknown {
+  if (name !== 'read_file' || !output || typeof output !== 'object') return output;
+  const read = output as { path?: unknown; startLine?: unknown; endLine?: unknown };
+  const version = typeof read.path === 'string' ? runtime.reads.versionOf(read.path) : undefined;
+  return version ? { path: read.path, startLine: read.startLine, endLine: read.endLine, version } : output;
+}
 
 function availableBuiltinTools(runtime: DesktopProjectToolRuntime, request: AgentRunRequest, scoped = true): readonly unknown[] {
   return runtime.toolDefinitionsForScope(scoped ? request.taskScope?.allowedFiles : undefined).filter((definition) => {
@@ -4910,7 +4929,7 @@ async function executeToolCalls(
         emit(noticeEvent(request, 'Lead was rereading unchanged evidence; preparing the answer instead of repeating inspection.'));
       }
     }
-    const repeat = isLeadRun(request) ? 'ok' : toolRuntime.guard.recordToolCall(name, argumentsValue, execution.output);
+    const repeat = isLeadRun(request) ? 'ok' : toolRuntime.guard.recordToolCall(name, argumentsValue, guardedOutput(toolRuntime, name, execution.output));
     if (repeat === 'stop') {
       // In an Architect / Implementer run, repeating the same tool result is a build turn going in circles. Hand that
       // turn back to the Architect instead of opening a Continue / Finish question while the Implementer stays active.

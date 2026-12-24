@@ -4,7 +4,7 @@ import { BuilderOutcome } from './BuilderOutcome';
 
 import { Switch } from './ui/Switch';
 import { AutoSettings } from './AutoSettings';
-import { ComposerRunDetails, ComposerRunLine, useComposerRun } from './ComposerRunLine';
+import { ComposerRunDetails, ComposerRunLine, runUsageText, useComposerRun } from './ComposerRunLine';
 import { autoAccessNote, buildAutoStartRequest, readAutoSettings, taskScopeForFiles } from './auto-settings';
 import { kaiNote } from './kai-note';
 import { speakerOf } from './speaker';
@@ -2623,6 +2623,7 @@ export function WorkspaceView({
               state={composerRun.line.who === 'auto' && (running || paused || awaitingApproval) ? { ...composerRun.line, canStop: false } : composerRun.line}
               step={liveStep}
               progress={planProgress}
+              usage={runUsageText(activeConversation?.events ?? [])}
               busy={stoppingRun || busy}
               onStop={() => void (composerRun.line.who === 'autopilot' ? stopAutopilot() : onCancel())}
               onOpenDetails={() => setRunDetailsOpen(true)}

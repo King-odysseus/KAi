@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { contentHash, ReadLedger, repeatedReadNote } from './read-ledger';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -727,6 +728,8 @@ export class DesktopProjectToolRuntime {
   smallWindow = false;
   /** The edit style this model does best with (Y7): its tool is listed first and named as the one to use. Both stay offered. */
   preferredEditStyle: 'replace' | 'patch' | undefined;
+  /** What this run has read, so an unchanged repeat gets a note instead of the same text (Y5). */
+  readonly reads = new ReadLedger();
   /** Set on a run on the person's own gateway: the gateway runs web search, page reading and project search, in place of the web tools below. */
   gateway: GatewayClient | undefined;
   private readonly largeWriteCounts = new Map<string, number>();
@@ -1108,6 +1111,13 @@ export class DesktopProjectToolRuntime {
     if (start > lines.length) {
       return { ok: true, output: { path: normalizeRelative(input.path), startLine: start, endLine: start - 1, totalLines: lines.length, text: '' } };
     }
+    const relative = normalizeRelative(input.path);
+    const hash = contentHash(content);
+    const repeat = this.reads.repeatOf(relative, hash, start, end);
+    if (repeat) {
+      return { ok: true, output: { path: relative, startLine: start, endLine: end, totalLines: lines.length, text: '', unchanged: true, note: repeatedReadNote(relative, repeat) } };
+    }
+    this.reads.record(relative, hash, start, end);
     const clipLine = (line: string): string => (this.outputLimit && line.length > OWN_MODEL_LINE_CHARS ? `${line.slice(0, OWN_MODEL_LINE_CHARS)}... [line cut, ${line.length} characters]` : line);
     const selected = lines.slice(start - 1, end).map((line, index) => `${start + index}: ${clipLine(line)}`).join('\n');
     // A model on its own hardware is told how to read less next time, where it can see the file is bigger than the reply.
