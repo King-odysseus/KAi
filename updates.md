@@ -2,6 +2,18 @@
 
 ## 2026-12-24
 
+### Keep going until it passes, helpers of helpers, and policies on command-line runs (1.3.83)
+
+- **Command-line agents follow your policies.** Command-line Claude gets your tool and MCP policies as blocks it understands, even in bypass mode, and your path rules as edit blocks. A provider policy stops any command-line run before it starts. Codex, Qwen, Kimi and Gemini cannot switch tools off one by one, so while a tool or MCP policy is set they refuse to start and say why.
+- **Keep going until it passes** (Settings → Run automation, under the automatic check). Fixes continue past the round count, which becomes how often KAI reports progress. A run ends on a pass or Stop, or when it stops making progress: a fix that changed nothing with the same failure, two fixes in a row that changed nothing, or three rounds whose failure never changed.
+- **Helpers can ask a helper** (Settings → Direct API, off by default). A helper may hand one read-only question to a helper of its own, one at a time and never deeper, and never on a gateway that runs one job at a time.
+- **Runs can read the project's other conversations** and ask to leave a note in one. A note never starts a run there, is always put to you, and is refused while a run is on its own.
+- **Accessibility:** one heading per page, no skipped heading levels, labelled side panels, and copy buttons whose names match their words.
+- **Lighter styles:** 433 style rules that could never match are gone (about 3,250 lines), with every page checked by eye.
+- **Why:** the "what's left" list after the OpenCode round: O3, O9 and U14 in `docs/desktop/OPENCODE_ROUND_PLAN.md`, plus the CLI gaps in O7/O8.
+- **Key files:** `apps/desktop/src/main/agent-runtime.ts`, `automation.ts`, `history-tools.ts`, `direct-provider-runtime.ts`, `run-on-its-own-policy.ts`; `apps/desktop/src/renderer/src/components/AutomationSettings.tsx`, `SettingsView.tsx`; the renderer CSS files
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### Your ask rules are never answered for you (1.3.82)
 
 - **A project rule that says *ask* now always reaches you.** Before, a run on its own approved such a call as an "ordinary command", and the safe-command, Auto and build allowances could relax it. Now no later step relaxes your ask, and it is put to you even with Full access.
