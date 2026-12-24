@@ -1,7 +1,7 @@
 import { reconcileSettingsDraft } from './settings-draft';
 
 import { Switch } from './ui/Switch';
-import { Archive, ArchiveRestore, Check, ChevronDown, Cloud, Code2, Cpu, Database, FolderInput, Gauge, GraduationCap, KeyRound, Keyboard, Library, PenTool, Play, Plug, Plus, RefreshCw, RotateCcw, Save, Search, ServerCog, ShieldCheck, Trash2, Users, Wand2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, Check, ChevronDown, Cloud, Code2, Cpu, Database, FolderInput, Gauge, GraduationCap, KeyRound, Keyboard, Library, PenTool, Play, Plug, Plus, RefreshCw, RotateCcw, Save, Search, ServerCog, ShieldBan, ShieldCheck, Trash2, Users, Wand2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { UpdatesPanel } from './UpdatesPanel';
 import { OpenPencilCard } from './OpenPencilCard';
@@ -19,6 +19,7 @@ import { ModelField } from './ModelField';
 import { ShortcutEditor } from './ShortcutSheet';
 import { SEND_KEY_CHOICES } from '../send-key';
 import { ReferencesCard } from './ReferencesCard';
+import { PoliciesCard } from './PoliciesCard';
 import { shortcutConflicts } from '../shortcuts';
 import { unwrap } from '../types';
 
@@ -54,6 +55,7 @@ const GROUP_LABELS: Record<SettingsGroup, string> = {
   editor: 'Code editor',
   shortcuts: 'Keyboard shortcuts',
   references: 'References',
+  policies: 'Policies',
   learningTutor: 'Learning Tutor API',
   experienceCapture: 'Agent experience capture',
   promptGuide: 'Prompt Guide',
@@ -983,6 +985,13 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
           <p className="settings-note">Folders and repositories a model may read but never change, such as shared docs or a library you build on. Type @ in the composer to attach one. A git address is cloned, shallow, the first time it is listed. A project can add its own in .kai/references.json.</p>
           <ReferencesCard value={draft.references} disabled={busy} onChange={(references) => setDraft((current) => ({ ...current, references }))} />
           {cardSave('references', 'Save references', ['references'])}
+        </section>
+
+        <section className="settings-section">
+          <div className="section-title"><ShieldBan size={17} /><span>Policies</span></div>
+          <p className="settings-note">Things KAI must never use. A policy never asks; it overrides every access mode. Names may end in * to match a prefix.</p>
+          <PoliciesCard value={draft.policies.deny} disabled={busy} onChange={(deny) => setDraft((current) => ({ ...current, policies: { ...current.policies, deny } }))} />
+          {cardSave('policies', 'Save policies', ['policies'])}
         </section>
 
       </div>

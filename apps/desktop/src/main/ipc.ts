@@ -140,7 +140,7 @@ import { BRAIN_TOOLS_GUIDANCE, type BrainAccess } from './brain-tools';
 import { windowedHistory } from './history-tools';
 import { renderConversationHandoff } from './conversation-handoff';
 import { brainMemoryReviewPrompt, type BrainMemoryReviewInput, type BrainMemoryReviewResult } from '@kai/contracts';
-import { compactThresholdFor, modelContextFor, modelHostOf, estimateConversationTokens, isLocalProvider, providerModelCatalogSchema } from '@kai/contracts';
+import { compactThresholdFor, modelContextFor, modelHostOf, estimateConversationTokens, isLocalProvider, policyDenies, providerModelCatalogSchema } from '@kai/contracts';
 import type { UpdateController } from './updater';
 import { buildDiagnosticsReport } from './diagnostics-report';
 import { gitCheckout, gitCloneTeamRepository, gitCommit, gitCreateBranch, gitCreatePullRequest, gitCreateRepository, gitBlameFile, gitChangedHunks, gitDiffAgainstHead, scanTodos, gitDiffFile, githubCliStatus, gitInit, gitOverview, gitPullTeamBranch, gitStage, gitSync } from './git-tools';
@@ -2620,7 +2620,8 @@ export async function runConversationAgent(
       ? await resolveReferences({ settings: (await context.settings.load()).references, projectRoot: workRoot, dataDir: context.paths.root }).catch(() => [])
       : [],
   );
-  const availableSkills = await discoverDesktopSkills(workRoot);
+  // A skill the person's policies forbid (O8) is never discovered into this run, so it cannot reach the prompt.
+  const availableSkills = (await discoverDesktopSkills(workRoot)).filter((skill) => !policyDenies(settings.policies, 'skill', skill.name));
   const selectedSkills = availableSkills.filter((skill) => request.skills?.includes(skill.name));
   const activeGoal = goalForRequest(request.goal, conversation.goal ?? null);
   const previousAgent = conversation.activeAgent;

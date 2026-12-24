@@ -31,7 +31,7 @@ describe('per-card settings saves', () => {
     expect(Object.keys(updateForGroups(draft, ['proxy', 'editor'])).sort()).toEqual(['editor', 'proxy']);
     expect(Object.keys(updateForGroups(draft, SETTINGS_GROUP_NAMES)).sort()).toEqual([
       'agentModels', 'agentTeam', 'autoModel', 'cacheWarming', 'checkAfterEdit', 'checkTimeoutMinutes', 'cliApiKeys', 'cloudSupervision', 'cognitive1', 'defaultAgent', 'defaultAutonomy', 'defaultRoute', 'diagnosticsEnabled',
-      'directApi', 'editor', 'escalationAllowPaid', 'escalationModel', 'experienceCapture', 'experienceLevel', 'fastMode', 'fastModel', 'formatAfterEdit', 'gatewayAwayUrl', 'gatewayCredentialId', 'gatewayEffort', 'gatewayHomeUrl', 'gatewayNoHelpers', 'gatewayOwnHardware', 'gatewayProjectNames', 'learningTutor', 'localFirst', 'logRetentionEntries', 'mcpServers', 'modelContextOverride', 'modelTierOverrides', 'notifications', 'promptGuide', 'proxy', 'references', 'sendKey',
+      'directApi', 'editor', 'escalationAllowPaid', 'escalationModel', 'experienceCapture', 'experienceLevel', 'fastMode', 'fastModel', 'formatAfterEdit', 'gatewayAwayUrl', 'gatewayCredentialId', 'gatewayEffort', 'gatewayHomeUrl', 'gatewayNoHelpers', 'gatewayOwnHardware', 'gatewayProjectNames', 'learningTutor', 'localFirst', 'logRetentionEntries', 'mcpServers', 'modelContextOverride', 'modelTierOverrides', 'notifications', 'policies', 'promptGuide', 'proxy', 'references', 'sendKey',
       'shortcuts', 'theme', 'webSearch',
     ]);
   });

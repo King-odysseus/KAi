@@ -11,6 +11,7 @@ export const SETTINGS_GROUPS = {
   editor: ['editor'],
   shortcuts: ['shortcuts', 'sendKey'],
   references: ['references'],
+  policies: ['policies'],
   learningTutor: ['learningTutor'],
   experienceCapture: ['experienceCapture'],
   promptGuide: ['promptGuide'],

@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
-import { diffHunks, planItemStateSchema, type AutonomyMode, type PermissionKey, type PermissionRule } from '@kai/contracts';
+import { diffHunks, planItemStateSchema, policyDenies, type AppSettings, type AutonomyMode, type PermissionKey, type PermissionRule } from '@kai/contracts';
 import type { ToolHookRunner } from './automation';
 import { FileConflictError, readProjectFile, writeProjectFile } from './project-files';
 import { RunGuard } from './run-guard';
@@ -740,6 +740,8 @@ export class DesktopProjectToolRuntime {
   referenceRoots: ReadonlyArray<{ name: string; root: string }> = [];
   /** Check an edited file for errors and report them with the edit (Y8). Set by the run from Settings. */
   checkAfterEdit = false;
+  /** The person's deny-only policies (O8). Checked before every other rule; a denied tool is never offered either. */
+  policies: AppSettings['policies'] = { deny: [] };
   /** A check after an edit took too long once in this run, so it is not tried again. */
   private checkTooSlow = false;
   /** Set on a run on the person's own gateway: the gateway runs web search, page reading and project search, in place of the web tools below. */
@@ -779,7 +781,9 @@ export class DesktopProjectToolRuntime {
   toolDefinitions(): readonly unknown[] {
     // On the gateway the three tools are always in the list, in one place with one wording, so the list never changes with Settings.
     const all = [...projectToolDefinitions, ...(this.gateway ? GATEWAY_TOOL_DEFINITIONS : webToolDefinitionsFor(this.web?.availability() ?? { search: false, fetch: false }))];
-    const offered = this.toolFilter ? all.filter((definition) => this.toolFilter!.has((definition as { name: string }).name)) : all;
+    const scoped = this.toolFilter ? all.filter((definition) => this.toolFilter!.has((definition as { name: string }).name)) : all;
+    // A denied tool is left out of the list too, so the model is never shown a tool its own policies forbid (O8).
+    const offered = scoped.filter((definition) => !policyDenies(this.policies, 'tool', (definition as { name: string }).name));
     // A model that is not told the shell writes Windows commands into Git Bash, and reads their failures as its own.
     const shell = shellNote();
     const described = shell ? offered.map((definition) => ((definition as { name: string }).name === 'run_command' ? { ...(definition as object), description: `${(definition as { description: string }).description} ${shell}` } : definition)) : offered;
@@ -806,6 +810,9 @@ export class DesktopProjectToolRuntime {
   }
 
   policy(name: string, autonomy: AutonomyMode): ProjectToolPolicy {
+    // A policy only ever forbids (O8): checked before every other rule, so it overrides every access mode.
+    const denied = policyDenies(this.policies, 'tool', name);
+    if (denied) return { decision: 'deny', reason: `Your policies forbid the tool ${name}${denied.note ? `: ${denied.note}` : ''}.` };
     // `diagnostics` runs the project's TypeScript compiler without a shell and with --noEmit, so it only reads.
     if (name === 'view_image' || name === 'read_file' || name === 'outline_file' || name === 'search_files' || name === 'find_definition' || name === 'find_usages' || name === 'list_files' || name === 'diagnostics' || name === 'list_project_checks' || name === 'find_related_tests' || name === 'review_task_changes' || name === 'preview_file_edit') return { decision: 'allow' };
     // The plan is the model's own note about where the task has got to, and KAI reads it to decide whether a task

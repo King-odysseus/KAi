@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { trimAnthropicToolResults, trimChatToolResults, trimGeminiToolResults } from './context-trimming';
 import { BRAIN_RECALL_TOOL, BRAIN_REMEMBER_TOOL, withBrainTools, type BrainAccess } from './brain-tools';
 import { READ_HISTORY_TOOL, withHistoryTools, type HistoryAccess } from './history-tools';
-import { compactThresholdFor, modelContextFor, directProviderPreset, helperLimitOf, isLocalProvider, LOCAL_PROVIDER_PLACEHOLDER_KEY, openPlanReminder, pickLocalModel, planIsUnfinished, modelHostOf, type ApiConnection, type ModelHost, type ProviderId } from '@kai/contracts';
+import { compactThresholdFor, modelContextFor, directProviderPreset, helperLimitOf, isLocalProvider, LOCAL_PROVIDER_PLACEHOLDER_KEY, openPlanReminder, pickLocalModel, planIsUnfinished, policyDenies, modelHostOf, type ApiConnection, type ModelHost, type ProviderId } from '@kai/contracts';
 import { localServerHint, resolveApiConnection, withGatewayProfile } from './api-connection';
 import { resolveGatewayAddress } from './gateway-address';
 import { fetchWithHeaderTimeout, modelFetch, ModelHostError, type ModelTiming, type ModelWaitStatus } from './model-transport';
@@ -1044,6 +1044,8 @@ export class DesktopDirectProviderRuntime {
       : undefined;
     const runtime = new DesktopProjectToolRuntime(projectRoot, customPermissions, web);
     runtime.conversationId = conversationId;
+    // The person's deny-only policies (O8) apply to every built-in tool of this run.
+    runtime.policies = loaded?.policies ?? { deny: [] };
     const permissionRules = this.options.loadPermissionRules
       ? await this.options.loadPermissionRules(projectRoot).catch(() => [])
       : [];
@@ -1522,6 +1524,11 @@ export class DesktopDirectProviderRuntime {
     let capability = await this.capability(request.apiConnection);
     const cancelledDuringCapability = checkCancelledEarly();
     if (cancelledDuringCapability) return cancelledDuringCapability;
+    // A deny policy on the provider ends the run before any request is sent (O8).
+    const policySettings = await this.settings.load().catch(() => undefined);
+    if (policyDenies(policySettings?.policies ?? { deny: [] }, 'provider', capability.provider)) {
+      return bailEarly(`Your policies forbid the provider ${capability.provider}.`);
+    }
     // A model chosen in the composer applies to this run only. A role's own connection already carries its model.
     if (request.model && !request.apiConnection?.model) capability = { ...capability, model: request.model };
     let apiKey: string;

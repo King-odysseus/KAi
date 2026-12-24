@@ -308,6 +308,7 @@ import {
   experienceCaptureSettingsSchema,
   GATEWAY_EFFORTS,
 } from './domain';
+import { policySettingsSchema } from './policies';
 import { webSearchSettingsSchema, webSearchSourceSchema, webSearchTestResultSchema, type WebSearchSource, type WebSearchTestResult } from './web-search';
 import { connectorCatalogEntrySchema, connectorInstallInputSchema, type ConnectorCatalogEntry } from './catalog';
 import { providerModelCatalogSchema, type ProviderModelCatalog } from './direct-providers';
@@ -935,6 +936,7 @@ export const ipcInputSchemas = {
       formatAfterEdit: z.boolean().optional(),
       sendKey: z.enum(['enter', 'ctrl-enter', 'shift-enter']).optional(),
       references: z.array(referenceEntrySchema).max(50).optional(),
+      policies: policySettingsSchema.optional(),
       checkAfterEdit: z.boolean().optional(),
       diagnosticsEnabled: z.boolean().optional(),
       fastMode: z.boolean().optional(),
@@ -1657,6 +1659,7 @@ export interface SettingsUpdate {
   formatAfterEdit?: boolean;
   sendKey?: AppSettings['sendKey'];
   references?: AppSettings['references'];
+  policies?: AppSettings['policies'];
   checkAfterEdit?: boolean;
   diagnosticsEnabled?: boolean;
   fastMode?: AppSettings['fastMode'];

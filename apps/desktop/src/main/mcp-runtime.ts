@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { KAI_TERMINAL_MCP_SERVER_ID, type AppSettings, type AutonomyMode, type McpServerSettings } from '@kai/contracts';
+import { KAI_TERMINAL_MCP_SERVER_ID, policyDenies, type AppSettings, type AutonomyMode, type McpServerSettings } from '@kai/contracts';
 import type { RedactedLogger } from '@kai/runtime';
 import type { ExternalToolPort, ProjectToolExecution, ProjectToolPolicy } from './project-tools';
 
@@ -64,6 +64,8 @@ interface McpConnection {
 export class DesktopMcpRuntime implements ExternalToolPort {
   private connection: McpConnection | undefined;
   private connecting: Promise<McpConnection> | undefined;
+  /** The person's deny-only policies (O8) as of the last connect, so the synchronous policy check can use them. */
+  private policies: AppSettings['policies'] = { deny: [] };
 
   constructor(
     private readonly settings: McpSettingsPort,
@@ -106,6 +108,10 @@ export class DesktopMcpRuntime implements ExternalToolPort {
   policy(name: string, autonomy: AutonomyMode): ProjectToolPolicy | undefined {
     const tool = this.connection?.tools.get(name);
     if (!tool) return undefined;
+    // A deny policy on a tool name applies to MCP tools too, checked before every other rule (O8). The exposed
+    // name is `mcp_<server>_<tool>`, so a trailing * on either part works.
+    const denied = policyDenies(this.policies, 'tool', name);
+    if (denied) return { decision: 'deny', reason: `Your policies forbid the tool ${name}${denied.note ? `: ${denied.note}` : ''}.` };
     if (autonomy === 'full') return { decision: 'allow' };
     // Closing a session runs no command, so there is nothing for a person (or a cloud approver) to review.
     if (tool.serverId === KAI_TERMINAL_MCP_SERVER_ID && tool.toolName === 'terminal_stop') return { decision: 'allow' };
@@ -210,7 +216,10 @@ export class DesktopMcpRuntime implements ExternalToolPort {
     if (!client) {
       // Enabled but not connected means it was down when KAI last tried (open-pencil not open yet, say). Try once
       // more now rather than answering "not connected" for as long as the settings stay the same.
-      const configured = (await this.settings.load()).mcpServers.some((server) => server.id === serverId && server.enabled);
+      const loaded = await this.settings.load();
+      const configured = loaded.mcpServers.some((server) => server.id === serverId && server.enabled
+        // A server the policies forbid (O8) is never retried, even from here.
+        && !policyDenies(loaded.policies, 'mcp', server.id) && !policyDenies(loaded.policies, 'mcp', server.name));
       if (!configured) return undefined;
       this.invalidate(serverId);
       client = (await this.ensureConnected()).clients.get(serverId);
@@ -236,7 +245,8 @@ export class DesktopMcpRuntime implements ExternalToolPort {
 
   private async ensureConnected(): Promise<McpConnection> {
     const settings = await this.settings.load();
-    const fingerprint = JSON.stringify(settings.mcpServers);
+    this.policies = settings.policies ?? { deny: [] };
+    const fingerprint = JSON.stringify({ servers: settings.mcpServers, deny: (settings.policies?.deny ?? []).filter((entry) => entry.kind === 'mcp') });
     if (this.connection?.fingerprint === fingerprint && !this.retryDue(this.connection)) return this.connection;
     if (this.connecting) return this.connecting;
     this.connecting = this.connect(settings, fingerprint).finally(() => {
@@ -265,7 +275,10 @@ export class DesktopMcpRuntime implements ExternalToolPort {
     const tools = new Map<string, McpToolDescriptor>();
     const serverFingerprints = new Map<string, string>();
     const failedAt = new Map<string, number>();
-    const enabledServers = settings.mcpServers.filter((server) => server.enabled);
+    this.policies = settings.policies ?? { deny: [] };
+    // A server the person's policies forbid (O8) is never connected, so none of its tools are offered.
+    const enabledServers = settings.mcpServers.filter((server) => server.enabled
+      && !policyDenies(settings.policies, 'mcp', server.id) && !policyDenies(settings.policies, 'mcp', server.name));
     for (const server of enabledServers) {
       const serverFingerprint = JSON.stringify(server);
       // A server whose own settings did not change keeps its live client and tools, so one server's change never

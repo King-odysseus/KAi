@@ -45,6 +45,7 @@ export * from './request-timeline';
 export * from './prompt-guide';
 export * from './prompt-presets';
 export * from './plan';
+export * from './policies';
 export * from './preview';
 export * from './proxy';
 export * from './security-findings';
