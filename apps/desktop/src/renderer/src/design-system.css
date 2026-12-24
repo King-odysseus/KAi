@@ -85,8 +85,9 @@
   --control-h-compact: 28px;
   --control-h: 32px;
 
-  /* The chat column (R3): messages and the message box share one readable width and one centre. */
-  --chat-column: 46rem;
+  /* The chat column (R3): messages and the message box share one width and one centre. It grows with the window,
+     so a wide screen gets a wide column (as Claude's panel in VS Code does), and never shrinks below 46rem. */
+  --chat-column: clamp(46rem, 62vw, 80rem);
   --composer-max: var(--chat-column);
 
   /* Motion (R6): two speeds only, both off when the system asks for less motion. */
