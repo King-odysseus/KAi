@@ -80,7 +80,7 @@ export function CoordinationPanel(): ReactNode {
         <p className="settings-note">Agents claim a project while they work, so others can avoid the same files. KAI claims and releases automatically around each CLI run.</p>
         {overview.claims.length === 0 ? <div className="empty-list">No active work right now</div> : (
           <table className="ops-table">
-            <thead><tr><th>Agent</th><th>Project</th><th>Doing</th><th>Files</th><th /></tr></thead>
+            <thead><tr><th>Agent</th><th>Project</th><th>Doing</th><th>Files</th><th><span className="visually-hidden">Actions</span></th></tr></thead>
             <tbody>
               {claims.items.map((claim) => (
                 <tr key={`${claim.agent}-${claim.project}-${claim.time}`}>

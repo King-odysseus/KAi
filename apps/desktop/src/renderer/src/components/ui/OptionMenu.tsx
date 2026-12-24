@@ -175,7 +175,8 @@ export function OptionMenu<T extends string>({ ariaLabel, className = '', disabl
         type="button"
         variant="secondary"
         className={`!min-h-6 !gap-1 !rounded-full !px-2 !text-[11px] ${tone === 'unavailable' ? '!border-[color:var(--waiting)] !text-[var(--waiting)]' : ''}`}
-        aria-label={ariaLabel}
+        // The name carries the chosen value too, so a voice user can say what they see on the button (label in name).
+        aria-label={`${ariaLabel}: ${labelPrefix ? `${labelPrefix}: ` : ''}${selectedOption?.triggerLabel ?? selectedOption?.label ?? value}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}

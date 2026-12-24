@@ -2108,7 +2108,7 @@ export function CodeView({
         type="button"
         className={`code-tree-item ${activePath === path ? 'active' : ''} ${selectedTree?.kind === 'file' && selectedTree.path === path ? 'selected' : ''} ${change ? `git-${change.kind}` : ''}`}
         style={{ paddingLeft: 8 + depth * 12 }}
-        aria-selected={selectedTree?.kind === 'file' && selectedTree.path === path}
+        aria-current={selectedTree?.kind === 'file' && selectedTree.path === path ? 'true' : undefined}
         onClick={() => {
           setSelectedTree({ kind: 'file', path });
           void openFile(path);
@@ -2141,7 +2141,7 @@ export function CodeView({
             className={`code-tree-item folder ${selectedTree?.kind === 'folder' && selectedTree.path === child.path ? 'selected' : ''} ${changedInside > 0 ? 'has-changes' : ''}`}
             style={{ paddingLeft: 8 + depth * 12 }}
             aria-expanded={open}
-            aria-selected={selectedTree?.kind === 'folder' && selectedTree.path === child.path}
+            aria-current={selectedTree?.kind === 'folder' && selectedTree.path === child.path ? 'true' : undefined}
             onClick={() => {
               setSelectedTree({ kind: 'folder', path: child.path });
               setExpanded((current) => {
@@ -2293,7 +2293,7 @@ export function CodeView({
       </>
       )}
       <section className="code-main">
-        <div className="code-tabs" role="tablist" aria-label="Open files">
+        <div className="code-tabs" {...(openPaths.length > 0 ? { role: 'tablist' } : {})} aria-label="Open files">
           {openPaths.map((path) => (
             <div
               key={path}
@@ -2338,7 +2338,7 @@ export function CodeView({
           </div>
         )}
         {notice && <div className="workbench-notice" role="status"><span>{notice}</span>{!editorReady && <UiButton type="button" className="secondary-button" onClick={retryEditor} title="Load the code editor again">{editorError ? 'Try again' : 'Start the editor again'}</UiButton>}{offerInstallRuff && <UiButton type="button" className="secondary-button" disabled={formatting} onClick={() => void installRuff()}>{formatting ? 'Installing…' : 'Install Ruff'}</UiButton>}<UiButton type="button" className="icon-button compact" aria-label="Dismiss" onClick={() => { setNotice(null); setOfferInstallRuff(false); }}><X size={12} /></UiButton></div>}
-        <div className="code-editor-host" ref={containerRef} aria-label="Code editor" />
+        <div className="code-editor-host" ref={containerRef} role="group" aria-label="Code editor" />
         {editorReady && openPaths.length === 0 && <div className="code-empty"><Sparkles size={18} /><span>Choose a file from the list to edit it</span></div>}
       </section>
       {tutorOpen && (

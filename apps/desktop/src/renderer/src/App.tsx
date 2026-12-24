@@ -3546,7 +3546,9 @@ export function App(): ReactNode {
         tourListOpen={tourListOpen}
       />
       {view === 'workspace' && (openConversations.length > 0 || activeProject) && (
-        <nav className="conversation-tab-strip" role="tablist" aria-label="Open conversations">
+        <nav className="conversation-tab-strip" aria-label="Open conversations">
+          {/* The tabs sit in their own list: the New button beside them is not a tab, and an empty list has none. */}
+          <div className="contents" {...(openConversations.length > 0 ? { role: 'tablist', 'aria-label': 'Open conversations' } : {})}>
           {openConversations.map((conversation) => {
             const running = runningConversationIds.includes(conversation.id);
             const approval = pendingApprovals.some((item) => item.conversationId === conversation.id);
@@ -3569,6 +3571,7 @@ export function App(): ReactNode {
               </button>
             );
           })}
+          </div>
           <UiButton type="button" className="conversation-tab-new" title="New conversation" aria-label="New conversation" onClick={() => void createEmptyConversation()}>+</UiButton>
         </nav>
       )}

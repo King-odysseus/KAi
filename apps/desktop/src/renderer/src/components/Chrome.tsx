@@ -140,7 +140,7 @@ export function NavigationRail({ view, version, versionTitle, serviceStatus, sho
               >
                 <Icon size={15} className={`shrink-0 ${active ? 'text-[var(--accent)]' : ''}`} aria-hidden="true" />
                 {expanded && <span className="min-w-0 flex-1 truncate">{item.label}</span>}
-                {expanded && shortcut && <kbd className="ml-auto shrink-0 font-sans text-[11px] text-[var(--text-dim)]">{shortcut}</kbd>}
+                {expanded && shortcut && <kbd aria-hidden="true" className="ml-auto shrink-0 font-sans text-[11px] text-[var(--text-dim)]">{shortcut}</kbd>}
               </button>
             </Fragment>
           );

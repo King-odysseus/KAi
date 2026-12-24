@@ -128,3 +128,14 @@
   }
   button:focus-visible, [role="tab"]:focus-visible, [role="option"]:focus-visible { background-color: var(--bg-hover); }
 }
+
+/*
+ * U16: a keyboard user must see where focus is. The reset above leaves only a tint, which is too faint to follow on
+ * its own, so focus reached by the keyboard also gets an outline set slightly off the control. A mouse click does not
+ * match :focus-visible on a button, so clicking still shows no box, as the reset intends.
+ */
+:where(button, a, [role="tab"], [role="option"], [role="menuitem"], [role="button"], [role="link"], summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 2px;
+}
+:where([role="option"], [role="menuitem"]):focus-visible { outline-offset: -2px; }

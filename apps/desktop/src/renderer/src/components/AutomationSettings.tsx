@@ -551,7 +551,7 @@ function ScorecardsCard(): ReactNode {
       </p>
       {cards === null ? null : cards.length === 0 ? <p className="settings-note">Nothing recorded yet. Scores appear as you run agents.</p> : (
         <table className="automation-table">
-          <thead><tr><th>Model</th><th>Work</th><th>Runs</th><th>Check passed</th><th>Clean</th><th>Median time</th><th>Cost</th><th /></tr></thead>
+          <thead><tr><th>Model</th><th>Work</th><th>Runs</th><th>Check passed</th><th>Clean</th><th>Median time</th><th>Cost</th><th><span className="visually-hidden">Actions</span></th></tr></thead>
           <tbody>
             {cards.slice((page - 1) * pageSize, page * pageSize).map((card) => (
               <tr key={`${card.agent}-${card.execution}-${card.model ?? ''}-${card.level}`}>

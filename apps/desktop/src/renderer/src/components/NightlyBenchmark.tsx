@@ -107,7 +107,7 @@ export function NightlyBenchmark({ choices }: { choices: readonly Runner[] }): R
       </fieldset>}
       {config.enabled && config.targets.length === 0 && <p className="settings-note">Tick at least one model for the nightly run to do anything.</p>}
       {rows.length > 0 && <table className="automation-table">
-        <thead><tr><th>Model</th><th>Last night</th><th>Trend</th><th /></tr></thead>
+        <thead><tr><th>Model</th><th>Last night</th><th>Trend</th><th><span className="visually-hidden">Actions</span></th></tr></thead>
         <tbody>{rows.map((row) => <tr key={row.key}>
           <td>{row.label}</td>
           <td>{row.latest.passed} of {row.latest.total}</td>

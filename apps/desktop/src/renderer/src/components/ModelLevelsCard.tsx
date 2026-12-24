@@ -57,7 +57,7 @@ export function ModelLevelsCard({ overrides, onChange, saveSlot }: {
       {error && <p className="settings-feedback error" role="alert">{error}</p>}
       {levels.length === 0 ? <p className="settings-note">No models yet. Run something, or set up a provider above.</p> : (
         <table className="automation-table model-levels">
-          <thead><tr><th>Model</th><th>Level</th><th>Based on</th><th /></tr></thead>
+          <thead><tr><th>Model</th><th>Level</th><th>Based on</th><th><span className="visually-hidden">Actions</span></th></tr></thead>
           <tbody>{levels.map((level) => {
             const chosen = overrides[level.key];
             return <tr key={level.key}>

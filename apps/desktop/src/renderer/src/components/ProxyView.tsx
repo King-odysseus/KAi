@@ -1028,7 +1028,7 @@ function CostPanel({ period, overview, summary, loading }: {
       <div className="scroll-box">
         {!loading && breakdown.length === 0 ? <span className="empty">No period buckets recorded.</span> : (
           <table className="cost-table">
-            <thead><tr><th>Period</th><th className="num-cell">Calls</th><th className="num-cell">Cost</th><th /></tr></thead>
+            <thead><tr><th>Period</th><th className="num-cell">Calls</th><th className="num-cell">Cost</th><th><span className="visually-hidden">Actions</span></th></tr></thead>
             <tbody>
               {breakdown.map((row) => (
                 <tr key={row.period}>
