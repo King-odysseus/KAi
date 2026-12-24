@@ -2,6 +2,13 @@
 
 ## 2026-12-24
 
+### Policies: things KAI must never use (1.3.81)
+
+- **Settings → Policies** lists providers, MCP servers, tools and skills KAI must never use. A policy never asks and overrides every access mode, Full access included. A name ending in * matches a prefix (for example `web_*`).
+- A forbidden tool is never shown to the model and is always refused; a forbidden MCP server is never connected; a forbidden skill never reaches a run; a run on a forbidden provider stops before any request is sent. Runs through a CLI agent (Codex, Claude, Qwen) are not covered yet.
+- **Key files:** `packages/contracts/src/policies.ts`, `apps/desktop/src/main/project-tools.ts`, `apps/desktop/src/main/mcp-runtime.ts`, `apps/desktop/src/main/direct-provider-runtime.ts`, `apps/desktop/src/renderer/src/components/PoliciesCard.tsx`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### The OpenCode round: smarter model handling, undo/redo, references and a calmer UI (1.3.80)
 
 - **One type scale and one chat column across the app.** The API setup banner is aligned, and buttons on the accent colour use the text colour you chose (white stays white). Accent-coloured words are lifted until they are readable on their panel.
@@ -17,7 +24,7 @@
 - **Choose your send key:** Enter, Ctrl+Enter or Shift+Enter (Settings → Keyboard shortcuts). Every message box follows it and says which keys to use.
 - **References:** folders and repositories a model may read but never change, added in Settings → References or a project's `.kai/references.json`. Type @ in the composer to attach one. A git address is cloned, shallow, the first time it is listed.
 - **Accessibility:** a keyboard-only focus outline everywhere (a mouse click still shows none), and the problems an axe pass found are fixed.
-- **Not built yet:** O7/O8 (one set of permission rules and deny-only policies) wait for your decision. The phone gateway allowlist is unchanged.
+- **Not built yet:** O7 (folding the separate allowlists into the permission rules). O8 followed in 1.3.81. The phone gateway allowlist is unchanged.
 - **Why:** `docs/desktop/OPENCODE_ROUND_PLAN.md`, Phases 1–7.
 - **Key files:** `apps/desktop/src/main/model-evidence.ts`, `request-effort.ts`, `forced-tool.ts`, `read-ledger.ts`, `cache-warmer.ts`, `edit-aftercare.ts`, `escalation.ts`, `checkpoint-redo.ts`, `references.ts`; `apps/desktop/src/renderer/src/custom-colors.ts`, `closed-tabs.ts`, `history-filter.ts`, `model-picks.ts`, `send-key.ts`, `components/ui/OptionMenu.tsx`, `components/ReferencesCard.tsx`, `design-system.css`
 - **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
