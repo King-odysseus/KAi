@@ -465,13 +465,48 @@ describe('desktop agent runtime', () => {
       { id: 'ask-web', effect: 'ask' as const, tools: ['web_fetch'], commands: [], paths: [] },
       { id: 'no-fetch', effect: 'deny' as const, tools: ['web_fetch'], commands: [], paths: [] },
     ];
-    // A command or path rule cannot cross into Claude's own loop, and a glob has no flag equivalent.
-    expect(claudeDisallowedTools(rules)).toEqual(['Bash', 'WebFetch']);
+    // A command deny rule crosses as Bash/PowerShell prefix patterns, a path rule cannot cross at all, and a glob has
+    // no flag equivalent.
+    expect(claudeDisallowedTools(rules)).toEqual(['Bash', 'Bash(git push*)', 'PowerShell(git push*)', 'WebFetch']);
 
     const args = buildAgentArgs({ prompt: 'Review', autonomy: 'ask', agent: 'claude', permissionRules: rules }, 'C:/repo');
     const index = args.indexOf('--disallowedTools');
     expect(index).toBeGreaterThan(-1);
-    expect(args.slice(index + 1)).toEqual(['Bash', 'WebFetch']);
+    expect(args.slice(index + 1)).toEqual(['Bash', 'Bash(git push*)', 'PowerShell(git push*)', 'WebFetch']);
+  });
+
+  it('maps command deny rules to shell prefixes and enforces ask rules only while unattended', () => {
+    const rules = [
+      { id: 'ask-docker', effect: 'ask' as const, tools: ['run_command'], commands: ['docker'], paths: [] },
+      { id: 'deny-env', effect: 'deny' as const, tools: [], commands: [], paths: ['.env'] },
+      { id: 'deny-any', effect: 'deny' as const, tools: ['*'], commands: [' git push '], paths: [] },
+      { id: 'deny-trailing', effect: 'deny' as const, tools: [], commands: ['gh pr merge*'], paths: [] },
+      { id: 'deny-paren', effect: 'deny' as const, tools: ['run_command'], commands: ['rm -rf $(pwd)'], paths: [] },
+    ];
+    // A command ask rule is the person's to answer: it stays out while someone can answer it. Path rules and prefixes
+    // with parentheses have no flag equivalent and are skipped; a prefix already ending with * keeps one star.
+    expect(claudeDisallowedTools(rules)).toEqual(['Bash(git push*)', 'PowerShell(git push*)', 'Bash(gh pr merge*)', 'PowerShell(gh pr merge*)']);
+    // Unattended, the ask rule is enforced exactly like a deny, because nobody can answer it.
+    expect(claudeDisallowedTools(rules, { unattended: true })).toEqual([
+      'Bash(docker*)', 'PowerShell(docker*)', 'Bash(git push*)', 'PowerShell(git push*)', 'Bash(gh pr merge*)', 'PowerShell(gh pr merge*)',
+    ]);
+    // A command deny rule that also names paths or another tool stays KAI-side.
+    expect(claudeDisallowedTools([{ id: 'mixed', effect: 'deny', tools: ['read_file'], commands: ['git push'], paths: [] }])).toEqual([]);
+    expect(claudeDisallowedTools([{ id: 'mixed', effect: 'deny', tools: [], commands: ['git push'], paths: ['.env'] }])).toEqual([]);
+  });
+
+  it('enforces a command ask rule in an unattended crew run through --disallowedTools', () => {
+    const args = buildAgentArgs({
+      prompt: 'x',
+      agent: 'claude',
+      autonomy: 'ask',
+      permissionRules: [{ id: 'ask-docker', effect: 'ask', tools: ['run_command'], commands: ['docker'], paths: [] }],
+      crewCommands: 'check',
+    }, '/p');
+    const index = args.indexOf('--disallowedTools');
+    expect(index).toBeGreaterThan(-1);
+    expect(args.slice(index + 1)).toContain('Bash(docker*)');
+    expect(args.slice(index + 1)).toContain('PowerShell(docker*)');
   });
 
   it('does not pass tool denials when the user chose bypass permissions', () => {

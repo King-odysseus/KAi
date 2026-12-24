@@ -777,6 +777,8 @@ export interface DirectApiApprovalRequest {
   allowFreeText?: boolean;
   /** Put to the person even when they gave the run full access. */
   always?: boolean;
+  /** Set when the person's own project rule asked about this call: nobody may answer it for them. */
+  rule?: string;
 }
 
 export interface DirectApiApprovalPort {
@@ -4831,10 +4833,13 @@ async function executeToolCalls(
     let policy = externalTools?.policy(name, request.autonomy) ?? toolRuntime.policy(name, request.autonomy);
     // User-written project rules sit on top of the mode's own decision. A base deny is never relaxed.
     policy = applyPermissionRules(policy, toolRuntime.permissionRules, { tool: name, input: argumentsValue });
+    // The person's own rule asked about this call. Its ask is sticky: nothing below may relax it into an allow, and
+    // any later ask keeps the rule's id so an unattended decider refuses it instead of answering for the person.
+    const userRule = policy.decision === 'ask' ? policy.rule : undefined;
     // A command that only reads, or runs the project's own typecheck, lint or test, is not asked about at the levels
     // that ask for every command. Anything else, and anything the build rules or publishing checks below stop, still is.
     const carriesItselfOn = request.askBeforePublish === true && (request.autonomy === 'ask' || request.autonomy === 'autoEdit');
-    if (policy.decision === 'ask' && /^(?:run_command|mcp_kai[-_]terminal_terminal_run)$/.test(name)) {
+    if (!userRule && policy.decision === 'ask' && /^(?:run_command|mcp_kai[-_]terminal_terminal_run)$/.test(name)) {
       const given = argumentsValue as { command?: unknown } | null;
       if (typeof given?.command === 'string' && isSafeCommand(given.command)) policy = { decision: 'allow' };
       // Destructive commands and publishing are still asked about below.
@@ -4843,7 +4848,7 @@ async function executeToolCalls(
     // A run that carries itself on (Auto, the Architect loop) edits and runs ordinary commands at "Ask first" and
     // "Edit files" too, as Claude's own auto mode does: there is nobody to answer a question about each step. Deleting a
     // file, destructive commands and publishing still ask, and Plan only still changes nothing.
-    if (policy.decision === 'ask' && carriesItselfOn && AUTO_EDIT_TOOLS.has(name)) policy = { decision: 'allow' };
+    if (!userRule && policy.decision === 'ask' && carriesItselfOn && AUTO_EDIT_TOOLS.has(name)) policy = { decision: 'allow' };
     // The git a run on its own may do in a project it may publish to: the plain commit and the plain push, and only
     // the ones the person's toggle and the project's repository admit (canCommit/canPush, set from both in ipc.ts).
     const terminalCommand = /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(name)
@@ -4870,20 +4875,22 @@ async function executeToolCalls(
         title: 'Publish work off this machine?',
         detail: 'This command pushes commits or changes a shared service such as GitHub or a package registry. Approve it to continue.',
         risk: 'high',
+        // A re-ask replaces the wording, never the person's rule: the id rides along so no one answers it for them.
+        ...(userRule ? { rule: userRule } : {}),
       };
     }
     // A build's own answer: something destructive is asked about even with full access, and ordinary commands in an
     // unattended build do not wait for someone who is not there.
     if (build?.decision === 'ask' && policy.decision !== 'deny') {
-      policy = { decision: 'ask', title: 'This could destroy something. Allow it once?', detail: build.reason, risk: 'high' };
-    } else if (build?.decision === 'allow' && policy.decision === 'ask') {
+      policy = { decision: 'ask', title: 'This could destroy something. Allow it once?', detail: build.reason, risk: 'high', ...(userRule ? { rule: userRule } : {}) };
+    } else if (build?.decision === 'allow' && policy.decision === 'ask' && !userRule) {
       policy = { decision: 'allow' };
     }
     if (request.runOnItsOwn && policy.decision !== 'deny' && terminalCommand && /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(name)) {
       const risk = buildCommandRisk(terminalCommand);
       // The plain commit and push a run on its own may do in a project it may publish to are not refusals: the
       // person admitted them by turning the run on, so they run instead of asking and being refused.
-      if (risk && !ownCommitAllowed && !ownPushAllowed) policy = { decision: 'ask', title: 'This command is refused while the run is on its own', detail: `Refused: ${risk.reason}`, risk: 'high' };
+      if (risk && !ownCommitAllowed && !ownPushAllowed) policy = { decision: 'ask', title: 'This command is refused while the run is on its own', detail: `Refused: ${risk.reason}`, risk: 'high', ...(userRule ? { rule: userRule } : {}) };
     }
     if (policy.decision === 'deny') {
       // The access level refused this, which is the one refusal that means "the run could not work", as opposed to
@@ -4986,7 +4993,7 @@ async function executeToolCalls(
     }
     // A Crew card's explicit file list is permission for ordinary edits to those files in every autonomy mode.
     // High-risk build decisions and publish approvals keep their own person-facing stop.
-    if (request.crewRunId && guard?.changesAreInScope(name, argumentsValue) && policy.decision === 'ask' && !askFirst && build?.decision !== 'ask') {
+    if (request.crewRunId && guard?.changesAreInScope(name, argumentsValue) && policy.decision === 'ask' && !userRule && !askFirst && build?.decision !== 'ask') {
       policy = { decision: 'allow' };
     }
     if (policy.decision === 'ask') {
@@ -4998,6 +5005,7 @@ async function executeToolCalls(
         risk: policy.risk,
         // Asked about every time, so access given to the rest of the run does not answer it.
         ...(build?.decision === 'ask' || askFirst ? { always: true } : {}),
+        ...(policy.rule ? { rule: policy.rule, always: true } : {}),
       };
       const settled = await approvals?.settle?.(approvalRequest) ?? null;
       if (!settled) emit({

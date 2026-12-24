@@ -236,6 +236,9 @@ function RunAutomationCard({ project, automation, onSave, busy }: {
           ))}
         </div>
       )}
+      <p className="settings-note">
+        Your rules are checked first. Deny always wins, then ask. An ask rule is never answered for you: while a run is on its own or a crew works while you are away, it is refused. KAI's own rules stay on whatever you write: destructive commands and publishing are asked about, and a run on its own may only make the plain git commit and push.
+      </p>
       <div className="button-row align-start">
         <UiButton type="button" className="secondary-button" onClick={() => { setRules((current) => [...current, { id: crypto.randomUUID(), effect: 'ask', kind: 'command', pattern: '', note: '' }]); setSaved(null); }}><Plus size={15} /><span>Add rule</span></UiButton>
         <UiButton type="button" className="secondary-button" disabled={suggesting} title="Reads this project's own test, lint and build scripts and proposes an allow rule for each" onClick={() => void suggestRules()}><Wand2 size={15} /><span>{suggesting ? 'Looking at the project…' : 'Suggest rules from this project'}</span></UiButton>

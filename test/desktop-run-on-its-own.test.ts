@@ -37,6 +37,18 @@ describe('Run on its own shared decisions', () => {
     expect(decideItsOwnApproval(approval('git -c alias.own=!git push push'), { push: true }).decision).toBe('refuse');
   });
 
+  it('refuses an approval carrying the person ask rule, whatever the command', () => {
+    const approval = (command: string, rule?: string) => ({ requestId: 'a', tool: 'run_command', title: 'Run a command', detail: `Run this.\n\n{"command":${JSON.stringify(command)}}`, risk: 'medium' as const, ...(rule ? { rule } : {}) });
+    // An ordinary command is refused once the person rule asked, not allowed as an ordinary development command.
+    const ordinary = decideItsOwnApproval(approval('npm test', 'ask-tests'));
+    expect(ordinary.decision).toBe('refuse');
+    expect(ordinary.reason).toBe('Refused: your project rule asks you before this, and the run is on its own.');
+    // Nor is the git a run on its own may do: the rule asks first, even with publishing.commit admitted.
+    const commit = decideItsOwnApproval(approval('git commit -m "Ledger page"', 'ask-commit'), { commit: true });
+    expect(commit.decision).toBe('refuse');
+    expect(commit.reason).toBe('Refused: your project rule asks you before this, and the run is on its own.');
+  });
+
   it('never doubles the full stop in a refusal reason', () => {
     // The risk reason already ends with a full stop, so the refusal text must not add a second one.
     for (const command of ['git push', 'git restore lint/plugin.js', 'git reset --hard', 'rm -rf src', 'gh pr create']) {

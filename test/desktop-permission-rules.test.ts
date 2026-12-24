@@ -31,7 +31,7 @@ describe('permission rule precedence', () => {
     const ask = applyPermissionRules({ decision: 'allow' }, [
       { id: 'ask-push', effect: 'ask', tools: ['run_command'], commands: ['git push'], paths: [], note: 'Publishing needs a look.' },
     ], { tool: 'run_command', input: { command: 'git push origin main' } });
-    expect(ask).toEqual({ decision: 'ask', title: 'Allow run_command?', detail: 'Publishing needs a look.', risk: 'medium' });
+    expect(ask).toEqual({ decision: 'ask', title: 'Allow run_command?', detail: 'Publishing needs a look.', risk: 'medium', rule: 'ask-push' });
 
     const allow = applyPermissionRules({ decision: 'ask', title: 'Run?', detail: '', risk: 'high' }, [
       { id: 'allow-tests', effect: 'allow', tools: ['run_command'], commands: ['npm test'], paths: [] },
@@ -58,6 +58,24 @@ describe('permission rule precedence', () => {
       { id: 'no-migrations', effect: 'deny', tools: [], commands: [], paths: ['db/migrations/**'] },
     ], { tool: 'read_file', input: { path: 'src/app.ts' } });
     expect(untouched).toEqual({ decision: 'allow' });
+  });
+
+  it('carries the asking rule id on an ask, keeps deny above ask, and never relaxes a base deny', () => {
+    const ask = applyPermissionRules({ decision: 'allow' }, [
+      { id: 'ask-docker', effect: 'ask', tools: ['run_command'], commands: ['docker'], paths: [] },
+    ], { tool: 'run_command', input: { command: 'docker ps' } });
+    expect(ask).toMatchObject({ decision: 'ask', rule: 'ask-docker' });
+
+    const denyWins = applyPermissionRules({ decision: 'allow' }, [
+      { id: 'ask-docker', effect: 'ask', tools: ['run_command'], commands: ['docker'], paths: [] },
+      { id: 'deny-rm', effect: 'deny', tools: ['run_command'], commands: ['docker rm'], paths: [], note: 'No container removal.' },
+    ], { tool: 'run_command', input: { command: 'docker rm web' } });
+    expect(denyWins).toEqual({ decision: 'deny', reason: 'No container removal.' });
+
+    const base = applyPermissionRules({ decision: 'deny', reason: 'Plan mode.' }, [
+      { id: 'allow-docker', effect: 'allow', tools: ['run_command'], commands: ['docker'], paths: [] },
+    ], { tool: 'run_command', input: { command: 'docker ps' } });
+    expect(base).toEqual({ decision: 'deny', reason: 'Plan mode.' });
   });
 
   it('requires every matcher group in a rule to match', () => {

@@ -974,12 +974,29 @@ const CLAUDE_TOOL_NAMES: Readonly<Record<string, readonly string[]>> = {
   web_fetch: ['WebFetch'],
 };
 
-/** The Claude Code `--disallowedTools` values the project's whole-tool deny rules can express. */
-export function claudeDisallowedTools(rules: readonly PermissionRule[] | undefined): string[] {
+/**
+ * The Claude Code `--disallowedTools` values the project's rules can express. A whole-tool deny rule maps through
+ * CLAUDE_TOOL_NAMES; a deny rule that matches commands maps to the `Bash(prefix*)` and `PowerShell(prefix*)` patterns
+ * Claude Code understands, when it only matches those commands. Path rules stay KAI-side: Claude has no flag for them.
+ * While a run is unattended, an ask rule is enforced exactly like a deny: nobody can answer it.
+ */
+export function claudeDisallowedTools(rules: readonly PermissionRule[] | undefined, options?: { unattended?: boolean }): string[] {
   if (!rules?.length) return [];
   const names = new Set<string>();
   for (const rule of rules) {
-    if (rule.effect !== 'deny' || rule.commands.length > 0 || rule.paths.length > 0) continue;
+    if (rule.effect !== 'deny' && !(options?.unattended && rule.effect === 'ask')) continue;
+    if (rule.paths.length > 0) continue;
+    if (rule.commands.length > 0) {
+      if (!(rule.tools.length === 0 || rule.tools.some((tool) => tool === 'run_command' || tool === '*'))) continue;
+      for (const prefix of rule.commands) {
+        const trimmed = prefix.trim();
+        if (!trimmed || trimmed.includes('(') || trimmed.includes(')')) continue;
+        const pattern = trimmed.endsWith('*') ? trimmed : `${trimmed}*`;
+        names.add(`Bash(${pattern})`);
+        names.add(`PowerShell(${pattern})`);
+      }
+      continue;
+    }
     for (const tool of rule.tools) {
       for (const mapped of CLAUDE_TOOL_NAMES[tool] ?? []) names.add(mapped);
     }
@@ -1037,8 +1054,9 @@ export function buildAgentArgs(
     // never reach the reply.
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permissionMode];
     if (permissionMode === 'bypassPermissions') args.push('--dangerously-skip-permissions');
-    // Whole-tool denials the harness can express. Command and path rules stay KAI-side: Claude has no flag for them.
-    const denied = [...claudeDisallowedTools(request.permissionRules), ...(crew?.denied ?? [])];
+    // Denials the harness can express: whole tools and command prefixes. A crew run works with nobody able to answer,
+    // so an ask rule is enforced there like a deny. Path rules stay KAI-side: Claude has no flag for them.
+    const denied = [...claudeDisallowedTools(request.permissionRules, { unattended: Boolean(request.crewCommands) }), ...(crew?.denied ?? [])];
     if (crew) args.push('--allowedTools', ...crew.allowed);
     if (denied.length > 0 && permissionMode !== 'bypassPermissions') args.push('--disallowedTools', ...denied);
     args.push(...modelArgs);

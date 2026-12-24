@@ -15,6 +15,8 @@ export function decideRunHealthQuestion(continues: number): { continue: boolean;
 /** Shared, side-effect-free approval rules for Crew and other unattended runs. */
 export function decideItsOwnApproval(approval: DirectApiApprovalRequest, publishing: ItsOwnPublishing = {}): ItsOwnApproval {
   if (approval.runQuestion) return { decision: 'ask', reason: 'Run-health questions use the bounded continue rule.' };
+  // The person's own rule asked to be asked, and a run on its own has no one to ask: the ask is refused, never answered.
+  if (approval.rule) return { decision: 'refuse', reason: 'Refused: your project rule asks you before this, and the run is on its own.' };
   const args = parseApprovalArguments(approval.detail);
   const tool = approval.tool ?? '';
   if (/^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(tool)) {

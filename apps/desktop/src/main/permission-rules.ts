@@ -15,6 +15,10 @@ export interface PermissionRuleCall {
  *
  * A base `deny` is a hard floor: a rule can never open a tool the mode forbids. Otherwise `deny` beats `ask`, and
  * `ask` beats `allow`. A rule that matches nothing leaves the base decision untouched.
+ *
+ * An ask this function returns carries `rule`, the id of the person's rule that asked. That ask is sticky: no later
+ * KAI step may relax it into an allow, and an unattended decider (a run on its own, a crew while the person is away)
+ * must refuse it rather than answer for the person.
  */
 export function applyPermissionRules(
   base: ProjectToolPolicy,
@@ -35,6 +39,7 @@ export function applyPermissionRules(
       title: `Allow ${call.tool}?`,
       detail: ask.note || 'A project rule asks for a decision before this action.',
       risk: 'medium',
+      rule: ask.id,
     };
   }
 

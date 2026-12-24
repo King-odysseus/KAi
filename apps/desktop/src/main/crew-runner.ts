@@ -1711,6 +1711,15 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
   private async decideToolApproval(active: ActiveRun, approval: DirectApiApprovalRequest, taskId?: string, canAskLead = true): Promise<boolean | 'ask' | null | { approved: false; reason: string }> {
     const live = (await this.get(active.run.id)) ?? active.run;
     if (active.cancelled) return false;
+    // The person's own rule asked about this call, and the crew never answers it for them: while they are away it is
+    // refused and recorded like any other refusal; while they are here it goes to them like a high-risk request.
+    if (approval.rule) {
+      if (!live.away.enabled) return 'ask';
+      const reason = 'Refused: your project rule asks you before this, and the run is on its own.';
+      const sentence = `KAI automatically refused tool approval for ${approval.tool ?? 'a project change'} on ${live.tasks.find((item) => item.id === taskId)?.title ?? 'a crew card'}: ${reason}`.replace(/\s+/g, ' ').slice(0, 500);
+      await this.commit(active, this.info(active.run, sentence));
+      return { approved: false, reason };
+    }
     if (approval.runQuestion) {
       if (!live.away.enabled) return null;
       const key = taskId ?? 'unassigned-card';

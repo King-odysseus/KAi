@@ -644,9 +644,11 @@ function unifiedDiff(filePath: string, before: string, after: string): string {
   return lines.join('\n');
 }
 
+// An ask carrying `rule` is the id of the user's own project rule that asked about the call. It is sticky: no later
+// step may relax it into an allow, and an unattended decider must refuse it rather than answer for the person.
 export type ProjectToolPolicy =
   | { decision: 'allow' }
-  | { decision: 'ask'; title: string; detail: string; risk: 'low' | 'medium' | 'high' }
+  | { decision: 'ask'; title: string; detail: string; risk: 'low' | 'medium' | 'high'; rule?: string }
   | { decision: 'deny'; reason: string };
 
 export interface ExternalToolPort {
