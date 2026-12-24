@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { aftercare, editedPaths, withAftercare } from './edit-aftercare';
 import { contentHash, ReadLedger, repeatedReadNote } from './read-ledger';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -730,6 +731,12 @@ export class DesktopProjectToolRuntime {
   preferredEditStyle: 'replace' | 'patch' | undefined;
   /** What this run has read, so an unchanged repeat gets a note instead of the same text (Y5). */
   readonly reads = new ReadLedger();
+  /** Run the project's formatter on a file after an edit (O5). Set by the run from Settings; off for helpers and tests. */
+  formatAfterEdit = false;
+  /** Check an edited file for errors and report them with the edit (Y8). Set by the run from Settings. */
+  checkAfterEdit = false;
+  /** A check after an edit took too long once in this run, so it is not tried again. */
+  private checkTooSlow = false;
   /** Set on a run on the person's own gateway: the gateway runs web search, page reading and project search, in place of the web tools below. */
   gateway: GatewayClient | undefined;
   private readonly largeWriteCounts = new Map<string, number>();
@@ -884,9 +891,20 @@ export class DesktopProjectToolRuntime {
   }
 
   async execute(name: string, rawInput: unknown, signal?: AbortSignal): Promise<ProjectToolExecution> {
-    const result = await this.executeTool(name, rawInput, signal);
+    let result = await this.executeTool(name, rawInput, signal);
     if (result.ok && (EDIT_TOOLS.has(name) || name === 'run_command')) this.editsMade += 1;
     if (result.ok && EDIT_TOOLS.has(name)) this.uncheckedEdits = true;
+    if (result.ok && (this.formatAfterEdit || this.checkAfterEdit)) {
+      const files = editedPaths(name, rawInput, result.output);
+      if (files.length > 0) {
+        const care = await aftercare(await this.projectRoot(), files, { format: this.formatAfterEdit, check: this.checkAfterEdit, checkTooSlow: this.checkTooSlow, ...(signal ? { signal } : {}) });
+        if (care.tooSlow) this.checkTooSlow = true;
+        // A clean check is a check: the model need not be reminded to run one for these edits.
+        if (care.checked && care.errors.length === 0) this.uncheckedEdits = false;
+        result = { ...result, output: withAftercare(result.output, care) };
+        return result;
+      }
+    }
     // A check that ran and failed was still run: the model has its answer.
     if (name === 'run_command' || name === 'diagnostics') this.uncheckedEdits = false;
     return result;

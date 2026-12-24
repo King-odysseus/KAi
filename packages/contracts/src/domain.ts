@@ -399,6 +399,9 @@ export const appSettingsV1Schema = z
     // How long a project check may run before KAI stops it. A check that is cut off is reported as cut off, never as
     // a failing test: a suite longer than this can otherwise never pass the gate.
     checkTimeoutMinutes: z.number().int().min(1).max(180).default(10),
+    // After a model edits a file: run the project's own formatter on it, then check it and report its errors with the edit.
+    formatAfterEdit: z.boolean().default(true),
+    checkAfterEdit: z.boolean().default(true),
     diagnosticsEnabled: z.boolean(),
     installedFeatures: z.array(z.string().min(1).max(100)).max(200).default([]),
     // Local models KAI has seen, per local provider. A refresh adds to this list and never replaces it, so a model
@@ -744,6 +747,8 @@ export function createDefaultSettings(): AppSettings {
     windowBounds: null,
     logRetentionEntries: 2000,
     checkTimeoutMinutes: 10,
+    formatAfterEdit: true,
+    checkAfterEdit: true,
     diagnosticsEnabled: true,
     localFirst: true,
     installedFeatures: [],

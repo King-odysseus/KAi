@@ -728,6 +728,8 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
               <NumberField label="Most looks per task" value={draft.cloudSupervision.mostLooksPerTask} min={1} max={30} onChange={(value) => setDraft({ ...draft, cloudSupervision: { ...draft.cloudSupervision, mostLooksPerTask: value } })} />
             </div>
           </div>
+          <label className="toggle-row"><span><strong>Format after each edit</strong><small>Runs the project's own formatter (Prettier, Biome, gofmt, ruff, rustfmt) on a file the model just changed, when the project has one set up</small></span><Switch checked={draft.formatAfterEdit} onChange={(event) => setDraft({ ...draft, formatAfterEdit: event.target.checked })} /></label>
+          <label className="toggle-row"><span><strong>Check after each edit</strong><small>Checks a changed file for errors and shows them to the model with the edit, so it fixes them straight away. Skipped for the rest of a run if a check takes over 8 seconds</small></span><Switch checked={draft.checkAfterEdit} onChange={(event) => setDraft({ ...draft, checkAfterEdit: event.target.checked })} /></label>
           <label className="toggle-row"><span><strong>Diagnostics</strong><small>Store redacted local diagnostics</small></span><Switch checked={draft.diagnosticsEnabled} onChange={(event) => setDraft({ ...draft, diagnosticsEnabled: event.target.checked })} /></label>
           <div className="settings-subsection">
             <div className="settings-subsection-title"><span>Colours</span></div>

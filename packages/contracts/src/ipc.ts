@@ -927,6 +927,8 @@ export const ipcInputSchemas = {
       theme: themeModeSchema.optional(),
       logRetentionEntries: z.number().int().min(100).max(100_000).optional(),
       checkTimeoutMinutes: z.number().int().min(1).max(180).optional(),
+      formatAfterEdit: z.boolean().optional(),
+      checkAfterEdit: z.boolean().optional(),
       diagnosticsEnabled: z.boolean().optional(),
       fastMode: z.boolean().optional(),
       fastModel: z.string().min(1).max(300).nullable().optional(),
@@ -1641,6 +1643,8 @@ export interface SettingsUpdate {
   theme?: AppSettings['theme'];
   logRetentionEntries?: number;
   checkTimeoutMinutes?: number;
+  formatAfterEdit?: boolean;
+  checkAfterEdit?: boolean;
   diagnosticsEnabled?: boolean;
   fastMode?: AppSettings['fastMode'];
   fastModel?: AppSettings['fastModel'];

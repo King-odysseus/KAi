@@ -7,7 +7,7 @@ import type { AppSettings, SettingsUpdate } from '@kai/contracts';
  */
 export const SETTINGS_GROUPS = {
   agentTeam: ['agentTeam'],
-  agentDefaults: ['defaultAgent', 'defaultRoute', 'defaultAutonomy', 'experienceLevel', 'theme', 'logRetentionEntries', 'checkTimeoutMinutes', 'diagnosticsEnabled', 'notifications', 'agentModels', 'cliApiKeys', 'autoModel', 'localFirst', 'cloudSupervision', 'fastMode', 'fastModel'],
+  agentDefaults: ['defaultAgent', 'defaultRoute', 'defaultAutonomy', 'experienceLevel', 'theme', 'logRetentionEntries', 'checkTimeoutMinutes', 'formatAfterEdit', 'checkAfterEdit', 'diagnosticsEnabled', 'notifications', 'agentModels', 'cliApiKeys', 'autoModel', 'localFirst', 'cloudSupervision', 'fastMode', 'fastModel'],
   editor: ['editor'],
   shortcuts: ['shortcuts'],
   learningTutor: ['learningTutor'],
