@@ -32,6 +32,11 @@ export const projectAutomationSchema = z
         /** Blank means the command KAI detects from the project (npm test, cargo test, and so on). */
         command: z.string().trim().max(2_000).optional(),
         maxRounds: z.number().int().min(1).max(MAX_AUTO_FIX_ROUNDS),
+        /**
+         * Keep sending failures back until the check passes, the agent stops making progress, or the person presses
+         * Stop. `maxRounds` is then how often KAI reports progress.
+         */
+        untilPasses: z.boolean().optional(),
       })
       .strict()
       .optional(),

@@ -127,6 +127,7 @@ function RunAutomationCard({ project, automation, onSave, busy }: {
   const [checkEnabled, setCheckEnabled] = useState(automation?.autoCheck?.enabled ?? false);
   const [command, setCommand] = useState(automation?.autoCheck?.command ?? '');
   const [rounds, setRounds] = useState(automation?.autoCheck?.maxRounds ?? 2);
+  const [untilPasses, setUntilPasses] = useState(automation?.autoCheck?.untilPasses ?? false);
   const [review, setReview] = useState(automation?.review?.enabled ?? false);
   const [beforeRun, setBeforeRun] = useState(commandsToLines(automation?.hooks?.beforeRun));
   const [afterEdit, setAfterEdit] = useState(commandsToLines(automation?.hooks?.afterEdit));
@@ -173,7 +174,7 @@ function RunAutomationCard({ project, automation, onSave, busy }: {
     };
     const permissionRules = draftsToRules(rules);
     const next: ProjectAutomation = {
-      ...(checkEnabled || command.trim() ? { autoCheck: { enabled: checkEnabled, ...(command.trim() ? { command: command.trim() } : {}), maxRounds: Math.min(Math.max(Math.round(rounds) || 1, 1), MAX_AUTO_FIX_ROUNDS) } } : {}),
+      ...(checkEnabled || command.trim() ? { autoCheck: { enabled: checkEnabled, ...(command.trim() ? { command: command.trim() } : {}), maxRounds: Math.min(Math.max(Math.round(rounds) || 1, 1), MAX_AUTO_FIX_ROUNDS), ...(untilPasses ? { untilPasses: true } : {}) } } : {}),
       ...(Object.keys(hooks).length ? { hooks } : {}),
       ...(permissionRules.length ? { permissionRules } : {}),
       ...(review ? { review: { enabled: true } } : {}),
@@ -192,13 +193,17 @@ function RunAutomationCard({ project, automation, onSave, busy }: {
         <span><strong>Check my changes and fix failures</strong><small>After a run that edits files, run the check below and send any failure back to the agent</small></span>
         <Switch checked={checkEnabled} onChange={(event) => { setCheckEnabled(event.target.checked); setSaved(null); }} />
       </label>
+      <label className="toggle-row">
+        <span><strong>Keep going until it passes</strong><small>Fixes continue until the check passes or a fix changes nothing. Stop ends it at any time.</small></span>
+        <Switch checked={untilPasses} onChange={(event) => { setUntilPasses(event.target.checked); setSaved(null); }} />
+      </label>
       <div className="field-grid">
         <label className="field">
           <span>Check command</span>
           <UiTextInput value={command} placeholder="Blank uses what KAI detects, such as npm test" onChange={(event) => { setCommand(event.target.value); setSaved(null); }} />
         </label>
         <label className="field">
-          <span>Automatic fix attempts</span>
+          <span>{untilPasses ? 'Report progress every' : 'Automatic fix attempts'}</span>
           <UiTextInput type="number" min={1} max={MAX_AUTO_FIX_ROUNDS} value={rounds} onChange={(event) => { setRounds(Number(event.target.value)); setSaved(null); }} />
         </label>
       </div>

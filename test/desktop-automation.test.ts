@@ -19,6 +19,10 @@ function harness(options: {
   statuses?: Array<'completed' | 'failed'>;
   shellExit?: (command: string, call: number) => number | null;
   shellOutput?: string;
+  /** Check output per call, indexed by shell call number; later calls reuse the last entry. */
+  shellOutputs?: string[];
+  /** Files each agent run reports, indexed by run number; later runs reuse the last entry. */
+  changedPerRun?: string[][];
   suggested?: string | null;
 }): Harness {
   const prompts: string[] = [];
@@ -27,7 +31,13 @@ function harness(options: {
   const checks: string[] = [];
   let runs = 0;
   let shellCalls = 0;
-  const conversation = (): ConversationRecord => ({
+  /** The files the most recent finished run reported; run 0 is the first agent turn. */
+  const changedForLastRun = (): string[] => {
+    if (!options.changedPerRun) return options.changed ?? [];
+    const index = Math.max(runs - 1, 0);
+    return options.changedPerRun[index] ?? options.changedPerRun.at(-1) ?? [];
+  };
+  const conversation = (changedPaths: string[] = changedForLastRun()): ConversationRecord => ({
     schemaVersion: 1,
     id: 'c1',
     projectId: 'p1',
@@ -39,15 +49,19 @@ function harness(options: {
     activeAgent: null,
     route: null,
     autonomy: null,
-    turns: [{ id: 'u', role: 'user', text: 'x', createdAt: '2026-01-01T00:00:00.000Z', fileChanges: (options.changed ?? []).map((path) => ({ path, added: 1, removed: 0 })) }],
+    turns: [{ id: 'u', role: 'user', text: 'x', createdAt: '2026-01-01T00:00:00.000Z', fileChanges: changedPaths.map((path) => ({ path, added: 1, removed: 0 })) }],
     events: [],
   });
   const ports: AutomationPorts = {
     runOnce: async (turn) => {
       prompts.push(turn.prompt);
       const status = options.statuses?.[runs] ?? 'completed';
+      const index = runs;
       runs += 1;
-      return { conversation: conversation(), status, output: 'done' } as AgentRunResult;
+      const files = options.changedPerRun
+        ? options.changedPerRun[index] ?? options.changedPerRun.at(-1) ?? []
+        : options.changed ?? [];
+      return { conversation: conversation(files), status, output: 'done' } as AgentRunResult;
     },
     automation: async () => options.automation,
     conversation: async () => conversation(),
@@ -55,7 +69,10 @@ function harness(options: {
     runShell: async (command): Promise<ShellResult> => {
       shell.push(command);
       shellCalls += 1;
-      return { exitCode: options.shellExit ? options.shellExit(command, shellCalls) : 0, output: options.shellOutput ?? 'output' };
+      const output = options.shellOutputs
+        ? options.shellOutputs[shellCalls - 1] ?? options.shellOutputs.at(-1) ?? 'output'
+        : options.shellOutput ?? 'output';
+      return { exitCode: options.shellExit ? options.shellExit(command, shellCalls) : 0, output };
     },
     recordCheck: async (command) => { checks.push(command); },
     note: async (text) => { notes.push(text); },
@@ -107,6 +124,93 @@ describe('runWithAutomation', () => {
     expect(h.shell).toHaveLength(3);
     expect(outcome.checkPassed).toBe(false);
     expect(h.notes.at(-1)).toContain('still failing after 2 automatic fixes');
+  });
+
+  it('with untilPasses, keeps going past the round limit and passes when the check finally does', async () => {
+    const h = harness({
+      automation: { autoCheck: { enabled: true, command: 'npm test', maxRounds: 2, untilPasses: true } },
+      changedPerRun: Array.from({ length: 8 }, (_, i) => ['a.ts', `fix-${i}.ts`]),
+      shellExit: (_command, call) => (call < 7 ? 1 : 0),
+      shellOutputs: ['FAIL 1', 'FAIL 2', 'FAIL 3', 'FAIL 4', 'FAIL 5', 'FAIL 6', 'ok'],
+    });
+    const outcome = await runWithAutomation(h.ports, request);
+    expect(h.shell).toHaveLength(7);
+    expect(h.prompts).toHaveLength(7);
+    expect(h.prompts[1]).toContain('Automatic check 1 (KAI keeps going until it passes)');
+    expect(h.prompts[1]).not.toContain('of 2');
+    expect(outcome.fixRounds).toBe(6);
+    expect(outcome.checkPassed).toBe(true);
+    expect(h.notes.at(-1)).toContain('Check passed after 6 automatic fixes');
+  });
+
+  it('with untilPasses, stops when a fix changed nothing and the check fails the same way', async () => {
+    const h = harness({
+      automation: { autoCheck: { enabled: true, command: 'npm test', maxRounds: 5, untilPasses: true } },
+      changedPerRun: [['a.ts'], []],
+      shellExit: () => 1,
+      shellOutputs: ['FAIL a.ts in 1.2s', 'FAIL a.ts in 3.4s'],
+    });
+    const outcome = await runWithAutomation(h.ports, request);
+    expect(h.shell).toHaveLength(2);
+    expect(h.prompts).toHaveLength(2);
+    expect(outcome.fixRounds).toBe(1);
+    expect(outcome.checkPassed).toBe(false);
+    expect(h.notes.at(-1)).toContain('Stopped: the last fix changed nothing and the check fails the same way: npm test (exit code 1)');
+  });
+
+  it('with untilPasses, stops after two rounds that change no files even when the output differs', async () => {
+    const h = harness({
+      automation: { autoCheck: { enabled: true, command: 'npm test', maxRounds: 5, untilPasses: true } },
+      changedPerRun: [['a.ts'], []],
+      shellExit: () => 1,
+      shellOutputs: ['FAIL one', 'FAIL two', 'FAIL three'],
+    });
+    const outcome = await runWithAutomation(h.ports, request);
+    expect(h.shell).toHaveLength(3);
+    expect(h.prompts).toHaveLength(3);
+    expect(outcome.fixRounds).toBe(2);
+    expect(h.notes.at(-1)).toContain('Stopped: the last two fixes changed nothing and the check keeps failing: npm test (exit code 1)');
+  });
+
+  it('with untilPasses, counts a fix that edits an already-changed file as a change', async () => {
+    const h = harness({
+      automation: { autoCheck: { enabled: true, command: 'npm test', maxRounds: 5, untilPasses: true } },
+      changed: ['a.ts'],
+      shellExit: (_command, call) => (call < 4 ? 1 : 0),
+      shellOutputs: ['FAIL one', 'FAIL two', 'FAIL three', 'ok'],
+    });
+    const outcome = await runWithAutomation(h.ports, request);
+    expect(outcome.fixRounds).toBe(3);
+    expect(outcome.checkPassed).toBe(true);
+  });
+
+  it('with untilPasses, stops when fixes keep editing but the failure never changes', async () => {
+    const h = harness({
+      automation: { autoCheck: { enabled: true, command: 'npm test', maxRounds: 5, untilPasses: true } },
+      changed: ['a.ts'],
+      shellExit: () => 1,
+      shellOutput: 'FAIL a.ts expected 2 got 3',
+    });
+    const outcome = await runWithAutomation(h.ports, request);
+    expect(h.shell).toHaveLength(3);
+    expect(outcome.fixRounds).toBe(2);
+    expect(outcome.checkPassed).toBe(false);
+    expect(h.notes.at(-1)).toContain('Stopped: the last 3 fixes did not change how the check fails: npm test');
+  });
+
+  it('with untilPasses, reports progress every maxRounds rounds without stopping', async () => {
+    const h = harness({
+      automation: { autoCheck: { enabled: true, command: 'npm test', maxRounds: 2, untilPasses: true } },
+      changedPerRun: Array.from({ length: 8 }, (_, i) => ['a.ts', `fix-${i}.ts`]),
+      shellExit: (_command, call) => (call < 7 ? 1 : 0),
+      shellOutputs: ['FAIL 1', 'FAIL 2', 'FAIL 3', 'FAIL 4', 'FAIL 5', 'FAIL 6', 'ok'],
+    });
+    await runWithAutomation(h.ports, request);
+    const progress = h.notes.filter((note) => note.startsWith('Still working on the check:'));
+    expect(progress).toEqual([
+      'Still working on the check: npm test (2 fixes so far).',
+      'Still working on the check: npm test (4 fixes so far).',
+    ]);
   });
 
   it('does nothing extra when the agent changed no files', async () => {

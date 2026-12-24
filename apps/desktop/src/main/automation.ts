@@ -86,6 +86,57 @@ export async function runWithAutomation(ports: AutomationPorts, request: AgentRu
       const maxRounds = Math.min(Math.max(check.maxRounds, 1), MAX_AUTO_FIX_ROUNDS);
       if (!command) {
         await ports.note('Automatic checks are on, but this project has no check command. Set one in Settings, Project automation.');
+      } else if (check.untilPasses) {
+        let previousFailure: string | null = null;
+        let roundsSinceChange = 0;
+        // Rounds in a row whose failure read exactly like the one before, whatever the fixes edited.
+        let sameFailureRounds = 0;
+        for (let round = 0; ; round += 1) {
+          if (ports.cancelled?.()) break;
+          const outcome = await ports.runShell(command, CHECK_TIMEOUT_MS, hookEnv('check'));
+          if (ports.cancelled?.()) {
+            await ports.note('Stopped while checking your changes.');
+            break;
+          }
+          await ports.recordCheck(command, outcome).catch(() => undefined);
+          if (outcome.exitCode === 0) {
+            checkPassed = true;
+            await ports.note(
+              round === 0
+                ? `Check passed: ${command}`
+                : `Check passed after ${round} automatic ${round === 1 ? 'fix' : 'fixes'}: ${command}`,
+            );
+            break;
+          }
+          checkPassed = false;
+          const failedOutput = comparableFailure(outcome.output);
+          if (round > 0 && roundsSinceChange >= 2) {
+            await ports.note(`Stopped: the last two fixes changed nothing and the check keeps failing: ${command} (${describeExit(outcome)}). Review the output and decide what to do next.`);
+            break;
+          }
+          if (previousFailure !== null && failedOutput === previousFailure && roundsSinceChange >= 1) {
+            await ports.note(`Stopped: the last fix changed nothing and the check fails the same way: ${command} (${describeExit(outcome)}). Review the output and decide what to do next.`);
+            break;
+          }
+          sameFailureRounds = previousFailure !== null && failedOutput === previousFailure ? sameFailureRounds + 1 : 0;
+          if (sameFailureRounds >= 2) {
+            await ports.note(`Stopped: the last ${sameFailureRounds + 1} fixes did not change how the check fails: ${command} (${describeExit(outcome)}). Review the output and decide what to do next.`);
+            break;
+          }
+          previousFailure = failedOutput;
+          if (round > 0 && round % maxRounds === 0) {
+            await ports.note(`Still working on the check: ${command} (${fixRounds} fixes so far).`);
+          }
+          await ports.note(`Check failed: ${command} (${describeExit(outcome)}). Asking the agent to fix it, automatic check ${round + 1} (KAI keeps going until it passes).`);
+          fixRounds += 1;
+          result = await ports.runOnce({ ...request, prompt: buildFixPrompt(command, outcome, round + 1, maxRounds, true) });
+          // What this fix touched, on its own: a fix that edits a file an earlier round already changed still counts.
+          const touched = new Set<string>();
+          await collectChangedFiles(ports, touched);
+          for (const path of touched) changed.add(path);
+          roundsSinceChange = touched.size === 0 && result.status === 'completed' ? roundsSinceChange + 1 : 0;
+          if (result.status !== 'completed') break;
+        }
       } else {
         for (let round = 0; ; round += 1) {
           if (ports.cancelled?.()) break;
@@ -151,9 +202,9 @@ async function stoppedOutcome(ports: AutomationPorts): Promise<AutomationOutcome
   };
 }
 
-export function buildFixPrompt(command: string, outcome: ShellResult, round: number, maxRounds: number): string {
+export function buildFixPrompt(command: string, outcome: ShellResult, round: number, maxRounds: number, untilPasses = false): string {
   return [
-    `Automatic check ${round} of ${maxRounds}: KAI ran \`${command}\` after your changes and it failed (${describeExit(outcome)}).`,
+    `${untilPasses ? `Automatic check ${round} (KAI keeps going until it passes)` : `Automatic check ${round} of ${maxRounds}`}: KAI ran \`${command}\` after your changes and it failed (${describeExit(outcome)}).`,
     'Fix what is failing. Change only what the failures require, do not weaken or delete tests to make them pass, and stop once the command would succeed.',
     '',
     'End of the command output:',
@@ -165,6 +216,17 @@ export function buildFixPrompt(command: string, outcome: ShellResult, round: num
 
 function describeExit(outcome: ShellResult): string {
   return outcome.exitCode === null ? 'it could not finish' : `exit code ${outcome.exitCode}`;
+}
+
+/**
+ * The failing output, trimmed to the last ~2,000 characters with numbers that look like timings removed, so the
+ * same failure on two rounds compares equal while real differences stay visible.
+ */
+function comparableFailure(output: string): string {
+  return output
+    .slice(-2_000)
+    .replace(/\d+(\.\d+)?\s?(ms|s)\b/g, '')
+    .trim();
 }
 
 async function collectChangedFiles(ports: AutomationPorts, into: Set<string>): Promise<void> {
