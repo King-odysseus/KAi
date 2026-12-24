@@ -873,6 +873,7 @@ export function App(): ReactNode {
   const shortcuts = shortcutsWithDefaults(bootstrap?.settings.shortcuts ?? {});
   const commandItems: CommandPaletteItem[] = [
     { id: 'workbench', label: 'Open Agent Workbench', description: 'Return to the active conversation and composer', shortcut: shortcutLabel(shortcuts, 'workbench'), run: () => setView('workspace') },
+    { id: 'reopen-closed-tab', label: 'Reopen Closed Conversation', description: 'Bring back the conversation tab you closed last', shortcut: 'Ctrl+Shift+T', run: () => void reopenClosedTab() },
     { id: 'new-window', label: 'New Window', description: 'Open another independent KAI project window', shortcut: shortcutLabel(shortcuts, 'new-window'), run: () => void openNewWindow() },
     { id: 'goal', label: 'Start or Edit Goal', description: 'Define the outcome, constraints, and verification', run: () => openWorkspaceCommand('goal') },
     { id: 'skills', label: 'Browse Skills', description: 'Add a project or personal skill to the next run', run: () => openWorkspaceCommand('skills') },
