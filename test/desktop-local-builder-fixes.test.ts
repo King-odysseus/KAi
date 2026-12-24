@@ -71,12 +71,12 @@ describe('a local model folds at a share of its own window', () => {
     expect(parseModelContexts(body)).toEqual({ 'lmstudio/q': 8192 });
   });
 
-  it('uses half the window when it is known, the local size when not, and stays off when compaction is off', () => {
+  it('uses about two thirds of the window when it is known, the local size when not, and stays off when compaction is off', () => {
     const budget = { compactAtTokens: 24_000, compactAtTokensLocal: 20_000 };
-    expect(compactThresholdFor(budget, 'lmstudio', 131_072)).toBe(65_536);
+    expect(compactThresholdFor(budget, 'lmstudio', 131_072)).toBe(85_196);
     expect(compactThresholdFor(budget, 'lmstudio')).toBe(20_000);
-    // A hosted model with a known window folds at half of it too, never below the setting.
-    expect(compactThresholdFor(budget, 'openai', 131_072)).toBe(65_536);
+    // A hosted model with a known window folds at the same share of it, never below the setting.
+    expect(compactThresholdFor(budget, 'openai', 131_072)).toBe(85_196);
     expect(compactThresholdFor(budget, 'openai', 32_000)).toBe(24_000);
     expect(compactThresholdFor({ ...budget, compactAtTokens: 0 }, 'lmstudio', 131_072)).toBe(0);
     expect(compactThresholdFor(budget, 'lmstudio', 4_096)).toBe(4_000);
@@ -85,7 +85,7 @@ describe('a local model folds at a share of its own window', () => {
   it('folds a gateway model by its own window, and lets a set override win over the reported one', () => {
     const budget = { compactAtTokens: 50_000, compactAtTokensLocal: 50_000 };
     const id = 'lmstudio/huihui-qwen3-coder-next-abliterated-mlx';
-    expect(compactThresholdFor(budget, 'openai-compatible', 131_072)).toBe(65_536);
+    expect(compactThresholdFor(budget, 'openai-compatible', 131_072)).toBe(85_196);
     expect(compactThresholdFor(budget, 'openai-compatible')).toBe(50_000);
     expect(modelContextFor({ localModelContext: { [id]: 65_536 } }, id)).toBe(65_536);
     expect(modelContextFor({ localModelContext: { [id]: 65_536 }, modelContextOverride: { [id]: 131_072 } }, id)).toBe(131_072);

@@ -30,6 +30,14 @@ export function acquireGatewayLane(key: string, signal: AbortSignal, onWaiting: 
   });
 }
 
+/** The lane if nobody holds it, or null: for a request that should give way rather than wait (a cache warm). */
+export function tryAcquireGatewayLane(key: string): (() => void) | null {
+  if (lanes.get(key)?.active) return null;
+  const lane = { active: true, queue: [] as Waiter[] };
+  lanes.set(key, lane);
+  return makeRelease(key, lane);
+}
+
 function makeRelease(key: string, lane: { active: boolean; queue: Waiter[] }): () => void {
   let released = false;
   return () => {

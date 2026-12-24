@@ -17,11 +17,11 @@ describe('cloud models compact by their own window', () => {
     expect(at('openai', 'gpt-6-astra')).toBe(400_000);
     expect(at('moonshot', 'kimi-k3')).toBe(400_000);
     expect(at('zai', 'glm-5.3')).toBe(400_000);
-    expect(at('zai', 'glm-5.1')).toBe(100_000);
+    expect(at('zai', 'glm-5.1')).toBe(130_000);
     expect(at('zai', 'glm-4.7')).toBe(60_000);
     expect(at('anthropic', 'claude-haiku-4-5-20251001')).toBe(60_000);
     // The person's own override still wins.
-    expect(compactThresholdFor(budget, 'anthropic', modelContextFor({ modelContextOverride: { 'claude-opus-5-5': 200_000 } }, 'claude-opus-5-5'))).toBe(100_000);
+    expect(compactThresholdFor(budget, 'anthropic', modelContextFor({ modelContextOverride: { 'claude-opus-5-5': 200_000 } }, 'claude-opus-5-5'))).toBe(130_000);
   });
 });
 

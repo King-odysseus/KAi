@@ -59,3 +59,33 @@ describe('read_file with the ledger', () => {
     expect((await read(runtime)).text).toContain('3: three');
   });
 });
+
+import { verbatimTailBudget, verbatimTailStart } from '../apps/desktop/src/main/direct-provider-runtime';
+
+describe('the tail a fold keeps word for word', () => {
+  const tokens = (message: { role: string; size: number }) => message.size;
+  const segment = [
+    { role: 'user', size: 500 },
+    { role: 'assistant', size: 4_000 },
+    { role: 'tool', size: 6_000 },
+    { role: 'assistant', size: 3_000 },
+    { role: 'tool', size: 5_000 },
+    { role: 'assistant', size: 1_000 },
+    { role: 'tool', size: 2_000 },
+  ];
+
+  it('keeps the latest steps that fit, starting at a call so no result is kept without it', () => {
+    expect(verbatimTailStart(segment, 11_000, tokens)).toBe(3);
+    expect(verbatimTailStart(segment, 3_000, tokens)).toBe(5);
+  });
+
+  it('keeps nothing when not even the last step fits, and always leaves something to summarise', () => {
+    expect(verbatimTailStart(segment, 2_500, tokens)).toBe(segment.length);
+    expect(verbatimTailStart(segment, 1_000_000, tokens)).toBe(1);
+  });
+
+  it('is about 15,000 tokens, at most a fifth of the fold size', () => {
+    expect(verbatimTailBudget(400_000)).toBe(15_000);
+    expect(verbatimTailBudget(20_000)).toBe(4_000);
+  });
+});

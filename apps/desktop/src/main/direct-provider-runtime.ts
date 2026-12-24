@@ -2,6 +2,7 @@ import { isLeadRun, toolsForLead, leadToolAllowed } from './lead-run-policy';
 import { type ModelProfile, type ModelTier } from './model-tier';
 import { chatEffortFields, isEffortRefusal, rememberEffortRefused, responsesEffortField } from './request-effort';
 import { forcesToolNext, isToolChoiceRefusal, rememberToolChoiceRefused, toolChoiceRefused } from './forced-tool';
+import { type CacheWarmer, WARM_PROMPT } from './cache-warmer';
 import { resolvedModelProfile } from './model-evidence';
 import { escalationNotice, shouldEscalateOnStall } from './escalation';
 import { salvageToolCallsFromText } from './tool-call-salvage';
@@ -14,7 +15,7 @@ import { compactThresholdFor, modelContextFor, directProviderPreset, helperLimit
 import { localServerHint, resolveApiConnection, withGatewayProfile } from './api-connection';
 import { resolveGatewayAddress } from './gateway-address';
 import { fetchWithHeaderTimeout, modelFetch, ModelHostError, type ModelTiming, type ModelWaitStatus } from './model-transport';
-import { acquireGatewayLane, acquireJobLane, gatewayModelKey, holdGatewayLane, type JobLane } from './gateway-lane';
+import { acquireGatewayLane, acquireJobLane, gatewayModelKey, holdGatewayLane, tryAcquireGatewayLane, type JobLane } from './gateway-lane';
 import { JobCache } from './job-context-cache';
 import { CALL_TOOL_NAME, unwrapCallTool, withJobTools } from './job-tool-selection';
 import { argumentsForHistory, describeArguments, rawArgumentsText } from './tool-arguments';
@@ -373,6 +374,28 @@ export function shouldCompactRun(messages: readonly ChatMessage[], segmentStart:
  * only loses its working state: it re-reads what it had read, reaches the size again, folds again, and never finishes.
  * The block has to be a good share of the history, and big enough to be worth the loss.
  */
+/** How much of the latest activity a fold keeps word for word: about 15,000 tokens, at most a fifth of the fold size. */
+const VERBATIM_TAIL_TOKENS = 15_000;
+export function verbatimTailBudget(compactAt: number): number {
+  return Math.min(VERBATIM_TAIL_TOKENS, Math.floor(compactAt * 0.2));
+}
+
+/**
+ * Where the kept tail of a segment starts: as many of the latest messages as fit the budget, starting at an assistant
+ * message so no tool result is kept without the call it answers. The segment's length (nothing kept) when no such
+ * start fits, or when keeping it would leave nothing to summarise.
+ */
+export function verbatimTailStart<T extends { role: string }>(segment: readonly T[], budget: number, tokensOf: (message: T) => number): number {
+  let used = 0;
+  let start = segment.length;
+  for (let index = segment.length - 1; index > 0; index -= 1) {
+    used += tokensOf(segment[index]!);
+    if (used > budget) break;
+    if (segment[index]!.role === 'assistant') start = index;
+  }
+  return start;
+}
+
 export function foldCanHelp(segmentTokens: number, historyTokens: number, compactAt: number): boolean {
   return segmentTokens >= Math.max(2_000, compactAt / 2) && segmentTokens >= historyTokens * 0.4;
 }
@@ -841,6 +864,8 @@ export interface DirectProviderRuntimeOptions {
   resolveGatewayAddress?: typeof resolveGatewayAddress;
   /** Shortens the transport's waits in tests. */
   modelTiming?: Partial<ModelTiming>;
+  /** Keeps the gateway's prompt cache warm between turns when the person turned it on (O1). */
+  cacheWarmer?: CacheWarmer;
   /** Spaces requests out; Autopilot sets it so a long job stays under the provider's limit. Off by default. */
   pacer?: RequestPacer;
   /** Stop a run whose estimated cost passes this many USD. Zero disables it; defaults to KAI_MAX_RUN_COST_USD, then the Usage setting. */
@@ -2533,6 +2558,7 @@ ${describedToolPictureNote(told)}`;
           ? shouldFoldWorkingMemory(messages, segmentStart, ownFoldThreshold(ownWindow, fixedTokens()), lastContextTokens, fixedTokens())
           : shouldCompactRun(messages, segmentStart, compactAt, lastContextTokens, fixedTokens()))) {
           // The history reached the size chosen for auto-compact: the same fold as above, triggered by size.
+          let keptTail = 0;
           const planNote = await foldPlanNote(projectRoot, request.conversationId, request);
           const beforeFold = lastContextTokens || heldTokens();
           if (memory && ownWindow) {
@@ -2550,13 +2576,20 @@ ${describedToolPictureNote(told)}`;
             emit(noticeEvent(request, `Compacted this run (${beforeFold.toLocaleString('en-US')} to about ${heldTokens().toLocaleString('en-US')} tokens): it was close to the model\'s window, so the earlier steps became a working memory with the files in use, and it carried on.`));
           } else {
             requestWatch.cause = 'the size fold: the steps so far became a summary';
-            const summary = compactChatToolHistory(messages.slice(segmentStart)) + planNote;
+            // The latest steps are kept word for word after the summary (O4), so the model does not lose its place.
+            const segment = messages.slice(segmentStart);
+            const tailAt = verbatimTailStart(segment, verbatimTailBudget(compactAt), (message) => estimateChatTokens([message]));
+            const tail = segment.slice(tailAt);
+            const summary = compactChatToolHistory(segment.slice(0, tailAt)) + planNote;
             messages.length = segmentStart;
             messages.push({ role: 'user', content: continuationMessage(summary, request) });
+            messages.push(...tail);
+            keptTail = tail.length;
             toolRuntime.reads.forget();
             emit(noticeEvent(request, `Compacted this run (${beforeFold.toLocaleString('en-US')} to about ${heldTokens().toLocaleString('en-US')} tokens): its conversation reached the ${compactAt.toLocaleString()} tokens you set, so its earlier steps became a summary and it carried on.`));
           }
-          segmentStart = messages.length;
+          // A kept tail belongs to the next segment, so the next fold summarises it rather than keeping it for good.
+          segmentStart = messages.length - keptTail;
           segmentRounds = 0;
           // The size reported for the request before the fold says nothing about the one after it.
           lastContextTokens = 0;
@@ -2946,11 +2979,15 @@ ${describedToolPictureNote(told)}`;
           emit(noticeEvent(request, 'Lead inspection finished; preparing a next step from the evidence already read.'));
         } else if (!forceFinalAnswer && toolRounds < toolRoundLimit && shouldCompactAnthropicRun(messages, segmentStart, compactAt, lastContextTokens, fixedTokens())) {
           // The history reached the size chosen for auto-compact: fold this block of tool activity into a summary.
-          const summary = compactAnthropicToolHistory(messages.slice(segmentStart)) + await foldPlanNote(projectRoot, request.conversationId, request);
+          const segment = messages.slice(segmentStart);
+          const tailAt = verbatimTailStart(segment, verbatimTailBudget(compactAt), (message) => estimateAnthropicTokens([message]));
+          const tail = segment.slice(tailAt);
+          const summary = compactAnthropicToolHistory(segment.slice(0, tailAt)) + await foldPlanNote(projectRoot, request.conversationId, request);
           messages.length = segmentStart;
           pushUserText(messages, continuationMessage(summary, request));
+          messages.push(...tail);
           toolRuntime.reads.forget();
-          segmentStart = messages.length;
+          segmentStart = messages.length - tail.length;
           emit(noticeEvent(request, `Compacted this run: its conversation reached the ${compactAt.toLocaleString()} tokens you set, so its earlier steps became a summary and it carried on.`));
         }
         const supervisionDecision = await consultAtToolBoundary(
@@ -3436,6 +3473,7 @@ ${describedToolPictureNote(told)}`;
     const throttle = { waits: 0 };
     let sendEffort = true;
     let choice = toolChoice === 'required' && toolChoiceRefused(capability.provider, capability.model) ? 'auto' : toolChoice;
+    let sentBody: Record<string, unknown> = {};
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       if (this.blindRuns.has(signal) && hasImageParts(messages)) await this.readImagesForModel(request, capability, messages, signal, emit);
@@ -3444,7 +3482,7 @@ ${describedToolPictureNote(told)}`;
         response = await this.pacedFetch(chatCompletionsUrl(capability.baseUrl), {
           method: 'POST',
           headers: chatCompletionsHeaders(capability, apiKey),
-          body: JSON.stringify({
+          body: JSON.stringify(sentBody = {
             model: capability.model,
             messages,
             stream: true,
@@ -3481,7 +3519,13 @@ ${describedToolPictureNote(told)}`;
         continue;
       }
 
-      if (response.ok) return response;
+      if (response.ok) {
+        if ((capability as DirectApiCapability & ModelRoute).host === 'own-hardware' && this.options.cacheWarmer) {
+          const warmBody = sentBody;
+          this.options.cacheWarmer.remember(request.conversationId, () => sendCacheWarm(capability, apiKey, warmBody));
+        }
+        return response;
+      }
 
       const detail = await response.text();
       // A model without vision refuses the whole request over one image. The image is read for it, or taken out, and
@@ -3874,6 +3918,34 @@ function guardedOutput(runtime: DesktopProjectToolRuntime, name: string, output:
   const read = output as { path?: unknown; startLine?: unknown; endLine?: unknown };
   const version = typeof read.path === 'string' ? runtime.reads.versionOf(read.path) : undefined;
   return version ? { path: read.path, startLine: read.startLine, endLine: read.endLine, version } : output;
+}
+
+/**
+ * One warm request: the same prompt as the conversation's last request plus "reply OK", one token, no tools, so the
+ * gateway keeps the prompt processed. It gives way to a real request: when the gateway lane is taken it is skipped.
+ */
+async function sendCacheWarm(capability: DirectApiCapability, apiKey: string, body: Record<string, unknown>): Promise<void> {
+  const release = tryAcquireGatewayLane(gatewayModelKey(capability.baseUrl, capability.model));
+  if (!release) return;
+  try {
+    const { stream_options: _streamOptions, ...rest } = body;
+    const messages = Array.isArray(rest.messages) ? rest.messages : [];
+    const response = await modelFetch(chatCompletionsUrl(capability.baseUrl), {
+      method: 'POST',
+      headers: chatCompletionsHeaders(capability, apiKey),
+      body: JSON.stringify({
+        ...rest,
+        messages: [...messages, { role: 'user', content: WARM_PROMPT }],
+        stream: false,
+        max_tokens: 1,
+        ...(rest.tools ? { tool_choice: 'none' } : {}),
+      }),
+      signal: AbortSignal.timeout(60_000),
+    }, { host: 'own-hardware', apiKey });
+    await response.text().catch(() => '');
+  } finally {
+    release();
+  }
 }
 
 function availableBuiltinTools(runtime: DesktopProjectToolRuntime, request: AgentRunRequest, scoped = true): readonly unknown[] {

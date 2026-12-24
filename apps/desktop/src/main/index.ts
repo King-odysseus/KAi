@@ -34,6 +34,7 @@ import { configureGatewayAddress, resolveGatewayAddress } from './gateway-addres
 import { askVision, VISION_MODEL, visionConnection } from './vision-route';
 import { configureRequestWatch } from './request-watch';
 import { configureSentTurns } from './sent-turn-text';
+import { CacheWarmer } from './cache-warmer';
 import { configureGatewayRequests, withGatewayFields } from './gateway-request';
 import { DesktopExecutionRules } from './execution-rules';
 import { listStylesheets } from './stylesheet-guard';
@@ -816,7 +817,13 @@ async function startApplication(): Promise<void> {
     if (!host) return;
     logger.info('internal', 'The shared browser is ready, and opens when an agent first uses it', host.endpoint);
   });
+  // Off unless the person turns it on; it only warms the own gateway, and never while a run is going.
+  const cacheWarmer = new CacheWarmer({
+    enabled: async () => (await settings.load()).cacheWarming === 'auto',
+    busy: () => notifications.activeRunIds().length > 0,
+  });
   const directApiOptions = {
+    cacheWarmer,
     waitIfPaused: (conversationId: string, signal: AbortSignal) => runControl.waitIfPaused(conversationId, signal),
     // Rules and tool hooks are user-owned project preferences. A run only sees the project it is working in.
     // A build running in a separate copy of the project (a parallel crew task) works in a folder that matches no project,

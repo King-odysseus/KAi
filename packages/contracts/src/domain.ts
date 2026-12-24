@@ -420,6 +420,8 @@ export const appSettingsV1Schema = z
     gatewayHomeUrl: z.string().url().max(500).refine((url) => !/:1234(?:\/|$)/.test(url), 'LM Studio port 1234 is not a gateway address.').nullable().default(null),
     // Sent only to the person's own gateway. `default` sends no effort field, so the gateway decides.
     gatewayEffort: z.enum(GATEWAY_EFFORTS).default('default'),
+    // Keeps the gateway's prompt cache warm between turns with a one-token request every four minutes. Off by default.
+    cacheWarming: z.enum(['off', 'auto']).default('off'),
     // Runs the benchmark each night for the models the person ticked, so a change can be judged by its scores.
     benchmarkNightly: benchmarkNightlySettingsSchema.default(DEFAULT_BENCHMARK_NIGHTLY),
     // The person's own level for a model, keyed provider:model. Beats every measured level; absent means measured.
@@ -734,6 +736,7 @@ export function createDefaultSettings(): AppSettings {
     theme: 'code',
     activeProjectId: null,
     gatewayEffort: 'default',
+    cacheWarming: 'off',
     benchmarkNightly: DEFAULT_BENCHMARK_NIGHTLY,
     modelTierOverrides: {},
     gatewayProjectNames: {},

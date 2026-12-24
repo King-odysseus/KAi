@@ -113,10 +113,11 @@ export function compactThresholdFor(
 }
 
 /**
- * The share of a local model's window its conversation may use before it folds. The rest is for the instructions, the
- * tool list and the reply, which go with every request.
+ * The share of a model's window its conversation may use before it folds. The rest is for the instructions, the tool
+ * list and the reply, which go with every request. Raised from a half (Y6): with them, a fold now comes at about 80% of
+ * the window, so it comes less often and the cached prefix is kept for longer.
  */
-export const LOCAL_WINDOW_SHARE = 0.5;
+export const LOCAL_WINDOW_SHARE = 0.65;
 
 /**
  * The most a hosted model's run holds before it folds, however large its window: every request resends the whole

@@ -1159,6 +1159,12 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
                 onChange={(value) => setDraft({ ...draft, gatewayEffort: value as AppSettings['gatewayEffort'] })}
               />
               <NotificationToggle
+                label="Keep the gateway's cache warm"
+                hint="Between turns, a one-word request every four minutes keeps the conversation's prompt processed, so the next turn starts at once. Only for a conversation used in the last half hour, never during a run, and it gives way to any real request."
+                checked={draft.cacheWarming === 'auto'}
+                onChange={(on) => setDraft({ ...draft, cacheWarming: on ? 'auto' : 'off' })}
+              />
+              <NotificationToggle
                 label="No helpers on this gateway"
                 hint="It answers one request at a time, so a run here writes the code itself instead of starting helpers that would only wait their turn."
                 checked={draft.gatewayNoHelpers}
