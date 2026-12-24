@@ -133,6 +133,7 @@ import { windowBriefing } from './window-control';
 import { runSecurityPrepass } from './security-prepass';
 import { boardCardSchema, type ImportReport } from '@kai/contracts';
 import type { ExecutionMode } from '@kai/contracts';
+import type { BenchmarkOverview } from '@kai/contracts';
 import { BRAIN_TOOLS_GUIDANCE, type BrainAccess } from './brain-tools';
 import { windowedHistory } from './history-tools';
 import { renderConversationHandoff } from './conversation-handoff';
@@ -183,6 +184,7 @@ import { followRunFiles } from './run-file-follow';
 import { runWithAutomation, type AutomationPorts } from './automation';
 import type { DesktopChangeReviewer } from './change-review';
 import type { DesktopBenchmark } from './benchmark';
+import { regressions, type BenchmarkHistoryStore, type BenchmarkNightRunner } from './benchmark-history';
 import { compactionTarget, type RunTarget } from './compaction-target';
 import { fullAccessGrants } from './full-access';
 import { buildGuard } from './build-guard';
@@ -356,6 +358,9 @@ export interface IpcContext {
   scheduler: DesktopScheduler;
   evals: DesktopEvals;
   benchmark?: DesktopBenchmark;
+  benchmarkHistory?: BenchmarkHistoryStore;
+  benchmarkNights?: BenchmarkNightRunner;
+  benchmarkLastRunAt?: () => Promise<string | undefined>;
   changeReviewer: DesktopChangeReviewer;
   runControl: DesktopRunControl;
   notifications: NotificationCenter;
@@ -1266,6 +1271,12 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     const result = await context.benchmark!.setUp();
     await broadcastSharedState(context);
     return result;
+  });
+  handle(context, 'benchmark:overview', async () => benchmarkOverview(context));
+  handle(context, 'benchmark:run-night', async () => {
+    if (!context.benchmarkNights) throw new Error('The benchmark is not ready yet.');
+    await context.benchmarkNights.runNight();
+    return benchmarkOverview(context);
   });
   handle(context, 'scorecards:summary', async () => summarizeScores(await context.runScores.list(), { byModel: true }));
   handle(context, 'proxy:overview', async () => context.proxy.overview());
@@ -6068,4 +6079,10 @@ async function equalizerImage(context: IpcContext, input: EqualizerImageInput): 
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
+}
+
+async function benchmarkOverview(context: IpcContext): Promise<BenchmarkOverview> {
+  const nights = (await context.benchmarkHistory?.list()) ?? [];
+  const lastRunAt = await context.benchmarkLastRunAt?.();
+  return { nights, regressions: regressions(nights), running: context.benchmarkNights?.isRunning ?? false, ...(lastRunAt ? { lastRunAt } : {}) };
 }

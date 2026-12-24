@@ -2,40 +2,14 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { EvalOverview, EvalRunInput } from '@kai/contracts';
 import { Play, Square } from 'lucide-react';
 import { unwrap } from '../types';
-import { providerChoiceKey, workspaceProviders } from '../conversation-api-provider';
+import { runners, type Runner } from './benchmark-runners';
 import { benchmarkScores, resultLabel } from './benchmark-score';
-import { buildLeadModelInventory } from './lead-model-selection';
+import { NightlyBenchmark } from './NightlyBenchmark';
 import { Select } from './ui/Select';
 import { UiButton } from './UiButton';
 import { UiTextInput } from './UiTextInput';
 
-type Runner = Pick<EvalRunInput, 'agent' | 'execution' | 'apiConnection'> & { key: string; label: string; model: string };
-
 const duration = (ms: number): string => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1_000))} sec` : `${Math.round(ms / 60_000)} min`);
-
-/** Everything that can be asked to do the benchmark: each ready API provider and each ready command-line agent. */
-async function runners(): Promise<Runner[]> {
-  const [settings, credentials, agents] = await Promise.all([
-    window.kaiDesktop.getSettings().then(unwrap),
-    window.kaiDesktop.credentialStatus().then(unwrap),
-    window.kaiDesktop.agentCapabilities().then(unwrap),
-  ]);
-  const inventory = buildLeadModelInventory({ settings, credentialIds: credentials.ids, agents });
-  const api = workspaceProviders(inventory.apiProviders, settings.directApi, null)
-    .filter((item) => item.available)
-    .map((item): Runner => ({
-      key: providerChoiceKey(item),
-      label: `${item.label} (${item.tier})`,
-      model: item.defaultModel,
-      agent: 'claude',
-      execution: 'api',
-      apiConnection: { provider: item.provider, credentialId: item.credentialId, ...(item.baseUrl ? { baseUrl: item.baseUrl } : {}) },
-    }));
-  const cli = inventory.cliAgents
-    .filter((item) => item.available)
-    .map((item): Runner => ({ key: `cli:${item.agent}`, label: `${item.label} (command line)`, model: '', agent: item.agent, execution: 'cli' }));
-  return [...api, ...cli];
-}
 
 /**
  * The starter benchmark: ten small tasks, run one after another on a chosen model, each in a disposable copy. It is
@@ -168,6 +142,7 @@ export function BenchmarkCard(): ReactNode {
             </tr>)}</tbody>
           </table>
         </details>}
+        <NightlyBenchmark choices={choices} />
       </>}
     </div>
   );

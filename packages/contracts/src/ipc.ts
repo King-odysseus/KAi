@@ -198,6 +198,8 @@ import {
   evalCaseInputSchema,
   evalListInputSchema,
   evalRunInputSchema,
+  benchmarkNightlySettingsSchema,
+  type BenchmarkOverview,
   scheduleIdInputSchema,
   scheduleInputSchema,
   scheduleListInputSchema,
@@ -738,6 +740,8 @@ export const ipcChannels = [
   'evals:delete-case',
   'evals:run',
   'evals:setup-benchmark',
+  'benchmark:overview',
+  'benchmark:run-night',
   'scorecards:summary',
   'proxy:overview',
   'proxy:history',
@@ -923,6 +927,7 @@ export const ipcInputSchemas = {
       fastModel: z.string().min(1).max(300).nullable().optional(),
       gatewayOwnHardware: z.boolean().optional(),
       gatewayEffort: z.enum(GATEWAY_EFFORTS).optional(),
+      benchmarkNightly: benchmarkNightlySettingsSchema.optional(),
       gatewayNoHelpers: z.boolean().optional(),
       // The whole map is sent, so clearing a name removes it.
       gatewayProjectNames: z.record(z.string().min(1).max(1_000), z.string().min(1).max(100)).optional(),
@@ -1257,6 +1262,8 @@ export const ipcInputSchemas = {
   'evals:delete-case': evalCaseDeleteInputSchema,
   'evals:run': evalRunInputSchema,
   'evals:setup-benchmark': emptyInputSchema,
+  'benchmark:overview': emptyInputSchema,
+  'benchmark:run-night': emptyInputSchema,
   'scorecards:summary': z.object({}).strict(),
   'proxy:overview': emptyInputSchema,
   'proxy:history': proxyHistoryQuerySchema,
@@ -1631,6 +1638,7 @@ export interface SettingsUpdate {
   directApi?: Partial<AppSettings['directApi']>;
   gatewayOwnHardware?: AppSettings['gatewayOwnHardware'];
   gatewayEffort?: AppSettings['gatewayEffort'];
+  benchmarkNightly?: AppSettings['benchmarkNightly'];
   gatewayNoHelpers?: AppSettings['gatewayNoHelpers'];
   gatewayProjectNames?: AppSettings['gatewayProjectNames'];
   localFirst?: AppSettings['localFirst'];
@@ -2047,6 +2055,10 @@ export interface KaiDesktopBridge {
   runEval(request: EvalRunInput): Promise<IpcResponse<EvalResult>>;
   /** Creates or refreshes the starter benchmark project and its ten saved tasks. */
   setupBenchmark(): Promise<IpcResponse<{ projectId: string; hardProjectId: string }>>;
+  /** The nightly benchmark's kept nights and any drop against a model's usual score. */
+  benchmarkOverview(): Promise<IpcResponse<BenchmarkOverview>>;
+  /** Runs tonight's benchmark now for the ticked models, waiting behind any run of the person's own. */
+  runBenchmarkNight(): Promise<IpcResponse<BenchmarkOverview>>;
   scorecards(): Promise<IpcResponse<AgentScorecard[]>>;
   stopWorkflow(workflowId: string): Promise<IpcResponse<WorkflowRun>>;
   resumeWorkflow(workflowId: string): Promise<IpcResponse<WorkflowRun>>;

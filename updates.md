@@ -1,5 +1,14 @@
 # KAI Agent Workbench — Updates
 
+## 2026-12-24
+
+### Nightly benchmark with kept scores (1.3.79)
+
+- **The model benchmark can now run every night.** Settings → Automation → Model benchmark has an *Every night* section: switch it on, pick a time (03:00 by default), and tick which models to test. While KAI is open it runs both task sets for each ticked model, one task at a time, and waits for any run of yours to finish first. Off by default, and a paid provider charges for these runs.
+- **Scores are kept for 90 days**, one small record per model per night, with a two-week trend of bars. A night that passes two or more tasks fewer than the model's usual (the median of its last seven nights) is shown in red with the tasks that failed. *Run tonight's now* runs it on demand.
+- **Why:** this is Phase 0 of `docs/desktop/OPENCODE_ROUND_PLAN.md`. Later changes to how KAI drives models are judged by these scores instead of a guess.
+- **Key files:** `apps/desktop/src/main/benchmark-history.ts`, `apps/desktop/src/renderer/src/components/NightlyBenchmark.tsx`, `packages/contracts/src/automation.ts`
+
 ## 2026-12-17
 
 ### Hairline border on the message box (1.3.78)

@@ -195,6 +195,66 @@ export const evalOverviewSchema = z
   .strict();
 export type EvalOverview = z.infer<typeof evalOverviewSchema>;
 
+/** Who the nightly benchmark tests: one agent and model, run the way a real job would run it. */
+export const benchmarkTargetSchema = z
+  .object({
+    agent: agentIdSchema,
+    execution: z.enum(['cli', 'api']),
+    route: routeModeSchema,
+    model: z.string().trim().max(100).optional(),
+    apiConnection: z.lazy(() => apiConnectionSchema).optional(),
+  })
+  .strict();
+export type BenchmarkTarget = z.infer<typeof benchmarkTargetSchema>;
+
+/** The nightly benchmark is off until the person switches it on and ticks which models it tests. */
+export const benchmarkNightlySettingsSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    at: timeOfDaySchema.default('03:00'),
+    targets: z.array(benchmarkTargetSchema).max(12).default([]),
+  })
+  .strict();
+export type BenchmarkNightlySettings = z.infer<typeof benchmarkNightlySettingsSchema>;
+export const DEFAULT_BENCHMARK_NIGHTLY: BenchmarkNightlySettings = { enabled: false, at: '03:00', targets: [] };
+
+/** One target's result for one night of the benchmark. Small on purpose, so months of nights stay cheap to keep. */
+export const benchmarkNightSchema = z
+  .object({
+    /** The local calendar day the night started on, YYYY-MM-DD. */
+    night: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    at: z.string().min(1),
+    /** Stable id of the target (see `benchmarkTargetKey`), so nights of the same model line up. */
+    key: z.string().min(1).max(300),
+    label: z.string().max(200),
+    kaiVersion: z.string().max(40),
+    passed: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+    /** Names of the tasks that failed, so a drop says which ones. */
+    failed: z.array(z.string().max(200)).max(100),
+    durationMs: z.number().nonnegative(),
+    costUsd: z.number().nonnegative().optional(),
+  })
+  .strict();
+export type BenchmarkNight = z.infer<typeof benchmarkNightSchema>;
+
+/** A model whose latest night passed clearly fewer tasks than its recent usual. */
+export const benchmarkRegressionSchema = z
+  .object({ key: z.string(), label: z.string(), latest: z.number(), usual: z.number(), drop: z.number(), night: z.string(), failed: z.array(z.string()) })
+  .strict();
+export type BenchmarkRegression = z.infer<typeof benchmarkRegressionSchema>;
+
+/** What the Usage page shows about the nightly benchmark. */
+export const benchmarkOverviewSchema = z
+  .object({
+    nights: z.array(benchmarkNightSchema),
+    regressions: z.array(benchmarkRegressionSchema),
+    running: z.boolean(),
+    lastRunAt: z.string().optional(),
+  })
+  .strict();
+export type BenchmarkOverview = z.infer<typeof benchmarkOverviewSchema>;
+
 export const evalCaseDeleteInputSchema = z.object({ projectId: z.string().min(1), caseId: z.string().min(1) }).strict();
 export const evalListInputSchema = z.object({ projectId: z.string().min(1) }).strict();
 

@@ -49,6 +49,7 @@ import { jobFileFromArgv, processHeadlessJobFile } from './headless';
 import { applyJumpList, jumpListIconPath, launchIntentFromArgv, type LaunchIntent } from './jump-list';
 import { DesktopEvals, EvalStore } from './evals';
 import { DesktopBenchmark } from './benchmark';
+import { BenchmarkHistoryStore, BenchmarkNightRunner } from './benchmark-history';
 import { RunScoreStore } from './run-scores';
 import { AgentExperienceStore } from './experience-store';
 import { DesktopScheduler, ScheduleStore } from './scheduler';
@@ -372,7 +373,7 @@ app.on('before-quit', (event) => {
     .then(() => proxyRoutingRef?.revertOwnedRoutes('KAI is quitting').catch((error: unknown) => {
       ipcContext?.logger.warn('internal', 'Could not revert the agent proxy routes on quit', messageOf(error));
     }))
-    .then(() => activeContext?.scheduler.stop())
+    .then(() => { activeContext?.benchmarkNights?.stop(); activeContext?.scheduler.stop(); })
     .then(() => activeContext?.terminal.stopAll())
     .then(() => activeContext?.preview.stopAll())
     .then(() => Promise.all([
@@ -1371,6 +1372,36 @@ async function startApplication(): Promise<void> {
   });
   ipcContext.scheduler = scheduler;
   scheduler.start();
+  const benchmarkStateFile = path.join(paths.root, 'benchmark', 'nightly-state.json');
+  const benchmarkLastRunAt = async (): Promise<string | undefined> => {
+    try {
+      const state = JSON.parse(await readFile(benchmarkStateFile, 'utf8')) as { lastRunAt?: unknown };
+      return typeof state.lastRunAt === 'string' ? state.lastRunAt : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const benchmarkHistory = new BenchmarkHistoryStore(path.join(paths.root, 'benchmark', 'history.json'));
+  const benchmarkNights = new BenchmarkNightRunner(benchmarkHistory, {
+    settings: async () => (await settings.load()).benchmarkNightly,
+    cases: async () => {
+      const { projectId, hardProjectId } = await ipcContext!.benchmark!.setUp();
+      const sets = await Promise.all([projectId, hardProjectId].map(async (id) => ({ id, cases: (await evals.overview(id)).cases })));
+      return sets.flatMap((set) => set.cases.map((item) => ({ projectId: set.id, caseId: item.id, name: item.name })));
+    },
+    runEval: (input) => evals.run(input),
+    busy: () => (ipcContext?.notifications.activeRunIds().length ?? 0) > 0,
+    lastRunAt: benchmarkLastRunAt,
+    setLastRunAt: async (at) => {
+      await mkdir(path.dirname(benchmarkStateFile), { recursive: true });
+      await writeFile(benchmarkStateFile, JSON.stringify({ lastRunAt: at }), 'utf8');
+    },
+    kaiVersion: app.getVersion(),
+  });
+  ipcContext.benchmarkHistory = benchmarkHistory;
+  ipcContext.benchmarkNights = benchmarkNights;
+  ipcContext.benchmarkLastRunAt = benchmarkLastRunAt;
+  benchmarkNights.start();
   interview = new DesktopInterview({
     settings: () => settings.load(),
     projectRoot: studioProjectRoot,
