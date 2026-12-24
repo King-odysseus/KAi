@@ -202,7 +202,7 @@ function RuleRow({ rule, onEdit }: { rule: ExecutionRule; onEdit: () => void }):
       <span className="rule-number">{rule.number}</span>
       <div className="rule-copy">
         <div className="rule-row-heading">
-          <h3>{rule.title}</h3>
+          <h2>{rule.title}</h2>
           <span>{rule.section || 'Rules'}</span>
         </div>
         <p>{rule.body || 'No additional rule text.'}</p>

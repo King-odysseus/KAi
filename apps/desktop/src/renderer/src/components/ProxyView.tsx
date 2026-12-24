@@ -1090,7 +1090,7 @@ function RequestDetail({ detail, loading, replayPreview, replayResult, busy, onP
   if (!detail) return <div className="history-detail">Request unavailable.</div>;
   return (
     <div className="history-detail">
-      <h4>Request detail · {detail.model} <span className={`status-${statusTone(detail.statusCode)}`}>{detail.statusCode}</span></h4>
+      <h3>Request detail · {detail.model} <span className={`status-${statusTone(detail.statusCode)}`}>{detail.statusCode}</span></h3>
       <dl className="detail-grid">
         <DetailField label="Agent" value={detail.agent} />
         <DetailField label="Provider" value={detail.provider} />

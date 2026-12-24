@@ -4492,7 +4492,7 @@ function PromptButtons({ id, openPrompt, copiedPrompt, onToggle, onCopy, extra }
       <UiButton type="button" className="secondary-button" onClick={() => onToggle(open ? null : id)} aria-expanded={open} aria-label={`${open ? 'Hide' : 'View'} the prompt for ${id}`}>
         <Eye size={13} /> {open ? 'Hide' : 'View'}
       </UiButton>
-      <UiButton type="button" className="secondary-button" onClick={() => onCopy(id)} aria-label={`Copy the prompt for ${id}`}>
+      <UiButton type="button" className="secondary-button" onClick={() => onCopy(id)} aria-label={copiedPrompt === id ? 'Copied' : `Copy prompt for ${id}`}>
         {copiedPrompt === id ? <Check size={13} /> : <Send size={13} />} {copiedPrompt === id ? 'Copied' : 'Copy prompt'}
       </UiButton>
       {extra}

@@ -116,7 +116,7 @@ export function RightPane(props: RightPaneProps): ReactNode {
   }, [props.selectLeadNonce, setTab]);
 
   return (
-    <aside className="context-panel" ref={paneRef}>
+    <aside className="context-panel" ref={paneRef} aria-label="Context panel">
       <TabBar
         label="Right pane"
         value={tab}

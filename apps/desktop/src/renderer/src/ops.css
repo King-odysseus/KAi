@@ -2367,12 +2367,14 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
   background: var(--bg-panel);
 }
 
+.kanban-column h2,
 .kanban-column h3 {
   margin: 0;
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
+.kanban-column h2 small,
 .kanban-column h3 small {
   margin-left: 4px;
   color: var(--text-dim);
@@ -2539,6 +2541,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 
 .git-change-group + .git-change-group { margin-top: 14px; }
 
+.git-change-group h2,
 .git-change-group h3 {
   display: flex;
   align-items: center;
@@ -2551,6 +2554,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
   text-transform: uppercase;
 }
 
+.git-change-group h2 span,
 .git-change-group h3 span {
   padding: 0 6px;
   border-radius: 999px;
@@ -2559,6 +2563,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
   font-size: var(--text-xs);
 }
 
+.git-change-group.staged h2,
 .git-change-group.staged h3 { color: var(--accent-text, var(--mint)); }
 .git-change-group .files-badge { margin-left: 0; }
 .git-change-group li small { margin-left: 0; }
@@ -3126,6 +3131,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 .crew-lead-note { color: var(--text-muted); font-size: var(--text-sm); margin: 0; }
 .crew-lead-error { color: var(--red); font-size: var(--text-sm); margin: 0; }
 .crew-lead-brief { border: 1px solid color-mix(in srgb, var(--mint) 45%, var(--border)); border-radius: 12px; background: var(--mint-soft, var(--bg-panel)); padding: 14px 16px; }
+.crew-lead-brief h2,
 .crew-lead-brief h3 { margin: 0 0 6px; font-size: var(--text-base); color: var(--text); }
 .crew-lead-brief p { margin: 0 0 10px; font-size: var(--text-base); color: var(--text); white-space: pre-wrap; }
 .crew-lead-brief-actions { display: flex; gap: 8px; }
@@ -3214,8 +3220,9 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 }
 .crew-role.lead { border-color: var(--mint); }
 .crew-role header { display: flex; align-items: center; gap: 8px; }
+.crew-role header h2,
 .crew-role header h3 { flex: 1; margin: 0; font-size: var(--text-chat); }
-.crew-role header > :nth-child(2):not(h3) { flex: 1; }
+.crew-role header > :nth-child(2):not(h3):not(h2) { flex: 1; }
 .crew-role-icon { display: grid; width: 28px; height: 28px; flex: none; place-items: center; border-radius: 6px; background: var(--bg-hover); color: var(--accent-text, var(--mint)); }
 .crew-role-does { min-width: 0; margin: 0; color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .crew-role-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

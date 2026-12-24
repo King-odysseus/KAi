@@ -969,6 +969,7 @@
   font-size: max(var(--text-xs), 0.8em);
 }
 
+.uap .history-detail h3,
 .uap .history-detail h4 {
   margin: 0 0 8px;
   font-size: 1.05em;

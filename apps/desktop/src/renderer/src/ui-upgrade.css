@@ -548,6 +548,7 @@ html[data-theme]:root .composer textarea {
 .tasks-board > .tasks-section > .ops-panel .decision-timeline { padding-right: 4px; }
 .tasks-board .kanban { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .tasks-board .kanban .kanban-column { min-height: 300px; max-height: min(68vh, 760px); min-width: 0; overflow-y: auto; align-content: start; padding: 12px; border: 1px solid var(--border-soft); border-radius: 14px; background: var(--bg-panel); gap: 10px; }
+.tasks-board .kanban .kanban-column > h2,
 .tasks-board .kanban .kanban-column > h3 { margin: 0; color: var(--text-dim); font-size: var(--text-xs); font-weight: var(--weight-title); letter-spacing: 0.07em; text-transform: uppercase; }
 .tasks-board .kanban .kanban-card { border-radius: 12px; }
 .tasks-board .kanban .kanban-card { width: 100%; min-width: 0; box-sizing: border-box; overflow-wrap: anywhere; }

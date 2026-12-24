@@ -2221,6 +2221,7 @@ export function CodeView({
   } as CSSProperties;
   return (
     <div className={`code-view ${tutorOpen ? 'learning-open' : ''} ${filesCollapsed ? 'files-collapsed' : ''} ${codeResizing ? 'is-resizing' : ''}`} style={paneStyle}>
+      <h1 className="visually-hidden">Learn &amp; Code</h1>
       {filesCollapsed ? (
         <aside className="code-sidebar collapsed" aria-label="Project files">
           <UiButton type="button" className="icon-button compact" title="Show project files" aria-label="Show project files" onClick={() => setFilesCollapsed(false)}><PanelLeftOpen size={15} /></UiButton>

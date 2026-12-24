@@ -161,7 +161,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
   const [pausedId, setPausedId] = useState<string | null>(null);
   const paused = Boolean(runningId) && pausedId === runningId;
 
-  if (!project) return <div className="bwm"><p className="bwm-empty">Open a project to build with KAI.</p></div>;
+  if (!project) return <div className="bwm"><h1 className="visually-hidden">Build with me</h1><p className="bwm-empty">Open a project to build with KAI.</p></div>;
 
   const chosenCloud = cloud ?? session?.cloud ?? choices[0]?.target ?? null;
   const chosenMode = mode ?? (session && session.messages.length ? session.mode : defaultBuildMode({ settings, cloud: chosenCloud }));

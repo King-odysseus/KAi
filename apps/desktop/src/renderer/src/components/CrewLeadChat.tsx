@@ -78,7 +78,7 @@ export function CrewLeadChat({ projectId, busy, onHandOff }: {
 
       {goal && (
         <section className="crew-lead-brief" aria-label="Brief for the crew">
-          <h3>The Lead's brief</h3>
+          <h2>The Lead's brief</h2>
           <p>{goal}</p>
           <div className="crew-lead-brief-actions">
             <UiButton type="button" className="primary-button" disabled={busy} onClick={() => onHandOff(goal)}><Play size={14} /><span>Hand this to the crew</span></UiButton>

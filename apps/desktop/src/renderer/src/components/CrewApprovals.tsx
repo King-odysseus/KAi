@@ -17,7 +17,7 @@ export function CrewApprovals({ run, working, onDecide }: {
   if (pending.length === 0) return null;
   return (
     <section className="crew-approvals" role="group" aria-label="Needs your OK">
-      <h3 className="crew-subheading"><ShieldQuestion size={14} /> Needs your OK before the crew builds</h3>
+      <h2 className="crew-subheading"><ShieldQuestion size={14} /> Needs your OK before the crew builds</h2>
       <ul className="crew-approval-list">
         {pending.map((item) => (
           <li key={item.id} className="crew-approval">

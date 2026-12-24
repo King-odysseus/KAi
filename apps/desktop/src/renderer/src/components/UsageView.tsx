@@ -136,7 +136,7 @@ export function UsageView({ settings, activeConversationId, busy, onSave }: { se
               ))}
             </div>
           </details>
-          <h3 className="usage-subtitle">Limit status</h3>
+          <h2 className="usage-subtitle">Limit status</h2>
           {summary && summary.limits.length > 0 ? (
             <div className="usage-limits">
               {summary.limits.map((limit) => (

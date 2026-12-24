@@ -65,7 +65,7 @@ export function CommandsView({ onOpenTerminal }: { onOpenTerminal?: () => void }
 
       {groups.map((group) => (
         <section key={group.title} className="command-group">
-          <div className="section-title"><TerminalSquare size={16} /><span>{group.title}</span></div>
+          <h2 className="section-title"><TerminalSquare size={16} /><span>{group.title}</span></h2>
           <p className="settings-note">{group.note}</p>
           <div className="command-list">
             {group.commands.map((entry) => (
@@ -80,7 +80,7 @@ export function CommandsView({ onOpenTerminal }: { onOpenTerminal?: () => void }
                         className="secondary-button"
                         onClick={() => void copy(example.line)}
                         title={example.explains}
-                        aria-label={`Copy ${example.line}`}
+                        aria-label={copied === example.line ? 'Copied' : `Copy this line: ${example.line}`}
                       >
                         {copied === example.line ? 'Copied' : 'Copy this line'}
                       </UiButton>

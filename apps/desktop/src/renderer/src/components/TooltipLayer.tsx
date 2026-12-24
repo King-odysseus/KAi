@@ -218,6 +218,8 @@ export function TooltipLayer(): ReactNode {
       className="app-tooltip"
       data-side={shown.side}
       role="tooltip"
+      // It repeats the hovered control's title, which already reaches assistive technology.
+      aria-hidden="true"
       style={{
         left: shown.left + (nudge?.dx ?? 0),
         top: shown.top + (nudge?.dy ?? 0),

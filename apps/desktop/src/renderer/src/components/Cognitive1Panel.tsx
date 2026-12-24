@@ -674,7 +674,7 @@ function OverwatchPanel({ data, disabled, onRun, autoApprove, onAutoApprove, mai
   return (
     <div className="cognitive1-page">
       <section className="cognitive1-command-card">
-        <div className="cognitive1-command-copy"><span className={`cognitive1-live-dot ${overwatch.ready === true ? 'good' : 'warn'}`} /><div><span className="eyebrow">C1 health</span><h3>{state.title}</h3><p>{state.detail}</p></div></div>
+        <div className="cognitive1-command-copy"><span className={`cognitive1-live-dot ${overwatch.ready === true ? 'good' : 'warn'}`} /><div><span className="eyebrow">C1 health</span><h2>{state.title}</h2><p>{state.detail}</p></div></div>
         <div className="cognitive1-gauges" aria-label="C1 counts"><Metric label="Knowledge entries" value={numberText(knowledgeTotal)} /><Metric label="Corrections learned" value={numberText(learned)} /><Metric label="Drafts needing you" value={numberText(queueCounts.needsHuman)} /></div>
         <label className="toggle-row cognitive1-auto-toggle"><span><strong>Auto approve useful lessons</strong><small>{autoApprove ? 'On: Overwatch checks every 15 minutes while KAI runs. Uncertain drafts still wait for you.' : 'Off: Overwatch suggests; you decide in Review.'}</small></span><Switch checked={autoApprove} disabled={disabled || (!autoApprove && overwatch.ready !== true)} onChange={(event) => void onAutoApprove(event.target.checked)} /></label>
       </section>

@@ -359,7 +359,7 @@ export function GitView({ activeProject, onOpenTerminal, onSignInGitHub }: { act
                 const staging = group === 'unstaged';
                 return (
                   <div key={group} className={`git-change-group ${group}`}>
-                    <h3>{staging ? 'Changes' : 'Staged for commit'} <span>{rows.length}</span></h3>
+                    <h2>{staging ? 'Changes' : 'Staged for commit'} <span>{rows.length}</span></h2>
                     <ul className="git-list">
                       {rows.map((change) => {
                         const kind = changeKindOf(change);

@@ -422,7 +422,7 @@ export function ConversationSidebar({ conversations, activeId, projectId, filesR
     }
   };
   return (
-    <aside className="conversation-sidebar flex h-full w-full min-w-0 flex-col bg-[var(--bg-shell)]">
+    <aside className="conversation-sidebar flex h-full w-full min-w-0 flex-col bg-[var(--bg-shell)]" aria-label="Threads and files">
       <div className="flex items-center gap-1 border-b border-[color:var(--border-soft)] pl-2 pr-2">
         <TabBar
           label="Left panel"

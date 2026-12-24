@@ -5736,6 +5736,7 @@ code {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin: 0;
   color: #d9e4f2;
   font-size: var(--text-base);
   font-weight: var(--weight-title);
@@ -6926,6 +6927,7 @@ code {
   align-items: baseline;
 }
 
+.rule-row-heading h2,
 .rule-row-heading h3 {
   margin: 0;
   color: var(--text);
@@ -10349,6 +10351,7 @@ button.tool-call-head:hover .tool-call-file { color: var(--amber); text-decorati
   gap: 11px;
 }
 
+.cognitive1-command-copy h2,
 .cognitive1-command-copy h3 {
   margin: 3px 0 5px;
   color: var(--text);

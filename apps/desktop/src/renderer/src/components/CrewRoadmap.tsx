@@ -41,7 +41,7 @@ export function CrewRoadmap({ run, busy, onStart, onExplain, onAccept, onPauseAf
   const waitingOnOk = run.approvals.some((item) => item.status === 'pending');
   return (
     <section className="ops-panel crew-roadmap" aria-label="The plan, phase by phase">
-      <h3 className="crew-subheading">The plan, phase by phase</h3>
+      <h2 className="crew-subheading">The plan, phase by phase</h2>
       <ol className="crew-roadmap-list">
         {rows.map((row, index) => {
           const next = rows.slice(index + 1).find((item) => item.status === 'notStarted' || item.status === 'waiting');

@@ -166,7 +166,7 @@ function TaskBoard({ activeProject, report, onStartTask }: { activeProject: Proj
       <div className="kanban" role="list">
         {COLUMNS.map((column) => (
           <section key={column.id} className="kanban-column" role="listitem" aria-label={column.label}>
-            <h3>{column.label} <small>{byColumn[column.id].length}</small></h3>
+            <h2>{column.label} <small>{byColumn[column.id].length}</small></h2>
             {byColumn[column.id].slice((pages[column.id] - 1) * PAGE_SIZE, pages[column.id] * PAGE_SIZE).map((task) => (
               <article key={`${task.project}-${task.title}`} className="kanban-card">
                 <strong>{task.title}</strong>

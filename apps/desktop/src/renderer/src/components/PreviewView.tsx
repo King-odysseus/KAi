@@ -261,7 +261,7 @@ export function PreviewView({ activeProject, onRequestChange, onClose }: {
 
   if (!activeProject) {
     return (
-      <div className="preview-pane">
+      <div className="preview-pane" role="complementary" aria-label="Live preview pane">
         <PreviewPaneHeader projectName="No project open" status="stopped" onClose={onClose} />
         <div className="preview-empty-state">
           <AppWindow size={30} />
@@ -275,7 +275,7 @@ export function PreviewView({ activeProject, onRequestChange, onClose }: {
   const running = state?.status === 'running';
   const starting = state?.status === 'starting';
   return (
-    <div className="preview-pane" aria-label="Live preview pane">
+    <div className="preview-pane" role="complementary" aria-label="Live preview pane">
       <PreviewPaneHeader
         projectName={activeProject.name}
         status={state?.status ?? 'stopped'}

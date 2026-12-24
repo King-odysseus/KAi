@@ -567,7 +567,7 @@ export function CrewView({ activeProject, agentCapabilities, settings, goalReque
               </section>
               {runs.length > 0 && (
                 <section className="ops-panel crew-previous" aria-label="Previous crews">
-                  <h3 className="crew-subheading">Previous crews</h3>
+                  <h2 className="crew-subheading">Previous crews</h2>
                   <ul className="crew-previous-list">
                     {runs.map((item) => {
                       const board = item.tasks.filter((task) => !task.proposed);
@@ -653,7 +653,7 @@ function RunBar({ run, working, onPause, onResume, onStop, onApprove, onDisableI
 function EmptyBoard(): ReactNode {
   return (
     <section className="crew-preview" aria-label="Where the crew will work">
-      <h3 className="crew-subheading"><Kanban size={13} /> Your board</h3>
+      <h2 className="crew-subheading"><Kanban size={13} /> Your board</h2>
       <small className="crew-empty">Press Start crew and the Lead writes the tasks here. You will see each task move across as it is built, checked, sent back or accepted, with a live feed beside it.</small>
       <div className="crew-board-wrap">
         <div className="crew-board">
@@ -941,7 +941,7 @@ function DesignTab({ run, design, onRead }: { run: CrewRun | null; design: CrewD
       )}
       {undrawn.length > 0 && (
         <>
-          <h3 className="crew-subheading">Planned but not drawn yet</h3>
+          <h2 className="crew-subheading">Planned but not drawn yet</h2>
           <ul className="crew-list">{undrawn.map((name) => <li key={name}>{name}</li>)}</ul>
         </>
       )}
@@ -995,7 +995,7 @@ function CrewTab({ directApi, config, readOnly, capabilityOf, agentCapabilities,
                 <span className="crew-role-icon" aria-hidden="true"><Icon size={16} /></span>
                 {role.kind === 'custom' && !readOnly
                   ? <UiTextInput aria-label="Role name" value={role.label} onChange={(event) => onRole(role.id, { label: event.target.value })} />
-                  : <h3>{role.label}</h3>}
+                  : <h2>{role.label}</h2>}
                 <Pill tone={access === 'edit' ? 'warning' : 'neutral'}>{access === 'edit' ? <Pencil size={11} /> : <Lock size={11} />}{access === 'edit' ? 'Can edit files' : 'Read only'}</Pill>
                 {role.kind !== 'lead' && !readOnly && <UiButton type="button" className="icon-button" aria-label={`Remove ${role.label}`} onClick={() => onRemove(role.id)}><Trash2 size={14} /></UiButton>}
               </header>
@@ -1135,7 +1135,7 @@ function CostTab({ config, readOnly, run, onLimits, onPhaseBudget, onSavings }: 
           </Select>
         </label>
       </div>
-      <h3 className="crew-subheading">Ways the crew saves money</h3>
+      <h2 className="crew-subheading">Ways the crew saves money</h2>
       {savings.map((item) => (
         <label key={item.key} className="toggle-row"><span><strong>{item.title}</strong><small>{item.detail}</small></span>
           <Switch checked={config.savings[item.key]} disabled={readOnly} onChange={(event) => onSavings({ [item.key]: event.target.checked })} />
