@@ -18,6 +18,8 @@ export interface ModelProfile {
   cleanInlineReasoning: boolean;
   /** When this model stalls (narrates instead of acting) it should be escalated to a stronger model. */
   escalateWhenStuck: boolean;
+  /** The edit style this model does best with, when known (Y7). Set by the run from the model's evidence. */
+  editStyle?: 'replace' | 'patch';
 }
 
 const STRONG_SUBSTRINGS: ReadonlyArray<string> = [

@@ -663,6 +663,31 @@ export function isPublishingCommand(command: string): boolean {
 /** A plan step that begins like this says something will be changed. */
 const CHANGE_STEP = /^\s*(?:add|update|create|fix|implement|write|change|remove|delete|refactor|edit|rename|parse|store|wire|move|replace)\b/i;
 
+const PREFERRED_EDIT_NOTE = 'Use this tool for code changes: it is the edit tool that works best for this model.';
+
+/**
+ * Puts the preferred edit tool ahead of the other one and says it is the one to use. Neither is removed, and the rest
+ * of the list keeps its order, so the list is the same on every turn of a run.
+ */
+export function orderEditTools(definitions: readonly unknown[], style: 'replace' | 'patch' | undefined): readonly unknown[] {
+  if (!style) return definitions;
+  const nameOf = (definition: unknown) => (definition as { name?: string } | null)?.name;
+  const preferred = style === 'patch' ? 'apply_patch' : 'replace_in_file';
+  const other = style === 'patch' ? 'replace_in_file' : 'apply_patch';
+  const preferredAt = definitions.findIndex((definition) => nameOf(definition) === preferred);
+  const otherAt = definitions.findIndex((definition) => nameOf(definition) === other);
+  if (preferredAt < 0) return definitions;
+  const marked = { ...(definitions[preferredAt] as object), description: `${(definitions[preferredAt] as { description?: string }).description ?? ''} ${PREFERRED_EDIT_NOTE}`.trim() };
+  const result = [...definitions];
+  if (otherAt >= 0 && otherAt < preferredAt) {
+    result.splice(preferredAt, 1);
+    result.splice(otherAt, 0, marked);
+  } else {
+    result[preferredAt] = marked;
+  }
+  return result;
+}
+
 const EDIT_TOOLS = new Set(['replace_in_file', 'apply_patch', 'create_file', 'multi_edit', 'write_file', 'move_file', 'delete_file', 'apply_previewed_edit']);
 
 /** A file a text reader has no business opening, and which the refusal should name as such. */
@@ -700,6 +725,8 @@ export class DesktopProjectToolRuntime {
   conversationId: string | undefined;
   /** Set for a model with very little room, which is then offered fewer tools. */
   smallWindow = false;
+  /** The edit style this model does best with (Y7): its tool is listed first and named as the one to use. Both stay offered. */
+  preferredEditStyle: 'replace' | 'patch' | undefined;
   /** Set on a run on the person's own gateway: the gateway runs web search, page reading and project search, in place of the web tools below. */
   gateway: GatewayClient | undefined;
   private readonly largeWriteCounts = new Map<string, number>();
@@ -740,7 +767,8 @@ export class DesktopProjectToolRuntime {
     const offered = this.toolFilter ? all.filter((definition) => this.toolFilter!.has((definition as { name: string }).name)) : all;
     // A model that is not told the shell writes Windows commands into Git Bash, and reads their failures as its own.
     const shell = shellNote();
-    return shell ? offered.map((definition) => ((definition as { name: string }).name === 'run_command' ? { ...(definition as object), description: `${(definition as { description: string }).description} ${shell}` } : definition)) : offered;
+    const described = shell ? offered.map((definition) => ((definition as { name: string }).name === 'run_command' ? { ...(definition as object), description: `${(definition as { description: string }).description} ${shell}` } : definition)) : offered;
+    return orderEditTools(described, this.preferredEditStyle);
   }
 
   /** Limit edit schemas to the files assigned to this task. Execution guards remain in place as the backstop. */

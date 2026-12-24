@@ -123,6 +123,11 @@ export function preferredEditStyle(evidence: ModelEvidence | undefined): EditSty
   return undefined;
 }
 
+/** The edit style to prefer: the one the test found works, else find-and-replace for weak models and patches for strong ones. */
+export function editStyleFor(resolved: Pick<ResolvedTier, 'tier' | 'editStyle'>): EditStyle | undefined {
+  return resolved.editStyle ?? (resolved.tier === 'weak' ? 'replace' : resolved.tier === 'strong' ? 'patch' : undefined);
+}
+
 export function resolveTier(input: TierInput): ResolvedTier {
   const editStyle = preferredEditStyle(input.evidence);
   const style = editStyle ? { editStyle } : {};
@@ -307,7 +312,9 @@ export interface ResolvedProfile extends ResolvedTier {
 export async function resolvedModelProfile(target: ProbeTarget): Promise<ResolvedProfile> {
   const fallback = (): ResolvedProfile => {
     const tier = classifyModelTier(target.model, target.provider);
-    return { tier, source: 'name', profile: profileFor(tier) };
+    const profile = profileFor(tier);
+    const style = editStyleFor({ tier });
+    return { tier, source: 'name', profile: style ? { ...profile, editStyle: style } : profile };
   };
   if (!sources) return fallback();
   try {
@@ -320,7 +327,9 @@ export async function resolvedModelProfile(target: ProbeTarget): Promise<Resolve
       probing.add(key);
       void probeAndRecord(target).catch(() => undefined).finally(() => probing.delete(key));
     }
-    return { ...resolved, profile: profileFor(resolved.tier) };
+    const style = editStyleFor(resolved);
+    const profile = profileFor(resolved.tier);
+    return { ...resolved, profile: style ? { ...profile, editStyle: style } : profile };
   } catch {
     return fallback();
   }

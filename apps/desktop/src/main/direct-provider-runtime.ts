@@ -1633,6 +1633,7 @@ export class DesktopDirectProviderRuntime {
     }
 
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
+    toolRuntime.preferredEditStyle = completionProfile.editStyle;
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     const cancelledDuringToolRuntime = checkCancelledEarly();
     if (cancelledDuringToolRuntime) return cancelledDuringToolRuntime;
@@ -1968,6 +1969,7 @@ export class DesktopDirectProviderRuntime {
     supervision?: CloudSupervisionObserver,
   ): Promise<AgentExecutionResult> {
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
+    toolRuntime.preferredEditStyle = completionProfile.editStyle;
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     toolRuntime.smallWindow = (capability as DirectApiCapability & ModelRoute).smallWindow ?? false;
     if (controller.signal.aborted) return cancelledEarly(request);
@@ -2666,6 +2668,7 @@ ${describedToolPictureNote(told)}`;
     supervision?: CloudSupervisionObserver,
   ): Promise<AgentExecutionResult> {
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
+    toolRuntime.preferredEditStyle = completionProfile.editStyle;
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
@@ -2999,6 +3002,7 @@ ${describedToolPictureNote(told)}`;
     supervision?: CloudSupervisionObserver,
   ): Promise<AgentExecutionResult> {
     const toolRuntime = await this.newToolRuntime(projectRoot, customPermissions, request.conversationId, request.permissionRules, request.maxCostUsd);
+    toolRuntime.preferredEditStyle = completionProfile.editStyle;
     toolRuntime.outputLimit = (capability as DirectApiCapability & ModelRoute).outputLimit;
     if (controller.signal.aborted) return cancelledEarly(request);
     // One outside-tool view per run: large tool sets are offered through tool_search instead of all at once.
