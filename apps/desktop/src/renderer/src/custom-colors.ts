@@ -27,8 +27,53 @@ const HEX = /^#[0-9a-fA-F]{6}$/;
 const MANAGED_PROPERTIES = [
   '--bg-deep', '--bg-shell', '--bg-inset', '--bg-panel', '--bg-raised', '--bg-input', '--bg-subtle', '--bg-hover',
   '--text', '--text-muted', '--text-dim', '--mint', '--mint-strong', '--mint-soft', '--border', '--border-soft',
-  '--amber', '--red',
+  '--amber', '--red', '--on-accent', '--accent-text',
 ];
+
+/** WCAG relative luminance of a #rrggbb colour. */
+function luminance(hex: string): number {
+  const channel = (index: number) => {
+    const value = parseInt(hex.slice(index, index + 2), 16) / 255;
+    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+}
+
+export function contrastRatio(a: string, b: string): number {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (light + 0.05) / (dark + 0.05);
+}
+
+function mixHex(a: string, b: string, shareOfB: number): string {
+  const part = (index: number) => Math.round(parseInt(a.slice(index, index + 2), 16) * (1 - shareOfB) + parseInt(b.slice(index, index + 2), 16) * shareOfB);
+  return `#${[1, 3, 5].map((index) => part(index).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * The text on things filled with the accent (primary buttons, the send button, badges), and the colour of words drawn
+ * in the accent. A person who picks a text colour expects to see it on the buttons too, so that colour is used on the
+ * accent unless it would be unreadable there (under 3:1), when black or white is used, whichever reads better. An
+ * accent too dark to read as text on the panels is lifted toward the text colour until it reads (4.5:1). With nothing
+ * chosen, both stay unset and the theme's own colours apply.
+ */
+export function accentTextColors(colors: { accent: string; text: string; panel: string; textChosen: boolean }): { onAccent?: string; accentText?: string } {
+  const result: { onAccent?: string; accentText?: string } = {};
+  if (colors.textChosen) {
+    result.onAccent = contrastRatio(colors.text, colors.accent) >= 3
+      ? colors.text
+      : contrastRatio('#ffffff', colors.accent) >= contrastRatio('#08080f', colors.accent) ? '#ffffff' : '#08080f';
+  }
+  if (contrastRatio(colors.accent, colors.panel) < 4.5) {
+    let share = 0.1;
+    let lifted = mixHex(colors.accent, colors.text, share);
+    while (contrastRatio(lifted, colors.panel) < 4.5 && share < 1) {
+      share = Math.min(1, share + 0.1);
+      lifted = mixHex(colors.accent, colors.text, share);
+    }
+    result.accentText = lifted;
+  }
+  return result;
+}
 
 /** The properties one role sets, as the colour the person picked and the shades derived from it. */
 export function propertiesFor(role: ColorRole, color: string): Record<string, string> {
@@ -104,6 +149,15 @@ export function applyColorOverrides(overrides: ColorOverrides): void {
     if (!color) continue;
     for (const [property, value] of Object.entries(propertiesFor(role.id, color))) style.setProperty(property, value);
   }
+  if (!overrides.text && !overrides.accent && !overrides.panel) return;
+  const derived = accentTextColors({
+    accent: overrides.accent ?? resolveTokenHex('--mint'),
+    text: overrides.text ?? resolveTokenHex('--text'),
+    panel: overrides.panel ?? resolveTokenHex('--bg-panel'),
+    textChosen: Boolean(overrides.text),
+  });
+  if (derived.onAccent) style.setProperty('--on-accent', derived.onAccent);
+  if (derived.accentText) style.setProperty('--accent-text', derived.accentText);
 }
 
 /** What a token looks like on screen right now, as #rrggbb, so the picker starts on the colour the person sees. */

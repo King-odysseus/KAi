@@ -385,9 +385,9 @@ html[data-theme]:root .composer textarea {
 .usage-side > .usage-days { flex: 1 1 auto; display: flex; flex-direction: column; }
 .usage-compact .usage-budget-row { flex-wrap: nowrap; }
 .usage-compact .usage-budget-row .field { max-width: 220px; }
-.usage-compact .saved { align-self: center; color: var(--mint); font-size: var(--text-sm); }
+.usage-compact .saved { align-self: center; color: var(--accent-text, var(--mint)); font-size: var(--text-sm); }
 .usage-unit-hint { color: var(--text-dim); font-size: var(--text-xs); }
-.usage-budget-row .saved { align-self: center; color: var(--mint); font-size: var(--text-sm); }
+.usage-budget-row .saved { align-self: center; color: var(--accent-text, var(--mint)); font-size: var(--text-sm); }
 .usage-layout > .usage-table-card { grid-column: span 2; align-self: start; }
 .usage-days .usage-chart { flex: 1 1 auto; min-height: 180px; }
 .usage-budget-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }

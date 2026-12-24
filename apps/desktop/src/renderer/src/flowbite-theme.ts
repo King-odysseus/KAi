@@ -63,7 +63,7 @@ export const kaiFlowbiteTheme = createTheme({
     base: 'relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[var(--radius-pill)] border text-center font-medium ring-0 focus:ring-0 focus-visible:ring-0 focus:outline-none focus-visible:outline-none focus-visible:bg-[var(--bg-hover)] disabled:pointer-events-none disabled:opacity-50',
     size: { xs: 'min-h-7 px-3.5 text-xs', sm: 'min-h-8 px-4 text-xs', md: 'min-h-9 px-4 text-sm' },
     color: {
-      default: 'border-transparent bg-[var(--mint)] text-[var(--bg-deep)] hover:bg-[var(--mint-strong)]',
+      default: 'border-transparent bg-[var(--mint)] text-[var(--on-accent,var(--bg-deep))] hover:bg-[var(--mint-strong)]',
       alternative: 'border-transparent bg-[var(--bg-hover)] text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--bg-hover)_82%,var(--text))]',
       gray: 'border-transparent bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]',
       red: 'border-transparent bg-[var(--bg-hover)] text-[var(--red)] hover:bg-[color-mix(in_srgb,var(--red)_14%,var(--bg-hover))]',
@@ -93,11 +93,11 @@ export const kaiFlowbiteTheme = createTheme({
   // itself unthemed, which is what made every checkbox in the app look unstyled rather than merely unchecked.
   checkbox: {
     base: 'h-4 w-4 shrink-0 appearance-none rounded border border-[color:var(--border)] bg-[var(--bg-input)] bg-[length:0.55em_0.55em] bg-center bg-no-repeat checked:border-transparent checked:bg-current checked:bg-check-icon focus:outline-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50',
-    color: { default: 'text-[var(--mint)]' },
+    color: { default: 'text-[var(--accent-text,var(--mint))]' },
   },
   radio: {
     base: 'h-4 w-4 shrink-0 appearance-none rounded-full border border-[color:var(--border)] bg-[var(--bg-input)] checked:border-transparent checked:bg-current focus:outline-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50',
-    color: { default: 'text-[var(--mint)]' },
+    color: { default: 'text-[var(--accent-text,var(--mint))]' },
   },
   card: {
     root: {

@@ -53,7 +53,7 @@ function tailLines(text: string, count: number): { text: string; hidden: number 
 }
 
 function statusIcon(mark: ReturnType<typeof toolCallStatus>['mark']): ReactNode {
-  if (mark === 'check') return <Check size={12} className="text-[var(--mint)]" />;
+  if (mark === 'check') return <Check size={12} className="text-[var(--accent-text,var(--mint))]" />;
   if (mark === 'x') return <X size={12} className="text-[var(--red)]" />;
   if (mark === 'dash') return <Minus size={12} className="text-[var(--text-dim)]" />;
   return <Loader2 size={12} className="spin text-[var(--amber)]" />;

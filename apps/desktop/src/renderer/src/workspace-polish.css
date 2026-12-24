@@ -38,13 +38,13 @@
   border-radius: var(--radius-pill);
   font-size: var(--text-sm);
 }
-.page-view .primary-button { border-color: var(--mint-strong); color: #04120e; background: var(--mint-strong); }
+.page-view .primary-button { border-color: var(--mint-strong); color: var(--on-accent, #04120e); background: var(--mint-strong); }
 .page-view .primary-button:hover:not(:disabled) { background: var(--mint); }
 .page-view .secondary-button,
 .page-view .chip-button { border-color: transparent; color: var(--text); background: var(--bg-hover); }
 .page-view .secondary-button:hover:not(:disabled),
 .page-view .chip-button:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--bg-hover) 82%, var(--text)); }
-html[data-theme]:root .page-view .primary-button { border-color: var(--mint-strong); color: #04120e; background: var(--mint-strong); }
+html[data-theme]:root .page-view .primary-button { border-color: var(--mint-strong); color: var(--on-accent, #04120e); background: var(--mint-strong); }
 html[data-theme]:root .page-view .primary-button:hover:not(:disabled) { background: var(--mint); }
 html[data-theme]:root .page-view .secondary-button,
 html[data-theme]:root .page-view .chip-button { border-color: transparent; color: var(--text); background: var(--bg-hover); }

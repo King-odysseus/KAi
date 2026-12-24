@@ -298,7 +298,7 @@
 /* Git state in the editor's file tree, matching the Files tab. The open file keeps its highlight colour. */
 .code-dirty + .files-badge { margin-left: 0; }
 .code-tree-item:not(.active).git-modified { color: var(--amber); }
-.code-tree-item:not(.active).git-added { color: var(--mint); }
+.code-tree-item:not(.active).git-added { color: var(--accent-text, var(--mint)); }
 .code-tree-item:not(.active).git-untracked { color: var(--lavender); }
 .code-tree-item:not(.active).git-renamed { color: #6fa8ff; }
 .code-tree-item:not(.active).git-conflict,
@@ -1588,7 +1588,7 @@
 .learning-checks svg {
   flex: 0 0 auto;
   margin-top: 2px;
-  color: var(--mint);
+  color: var(--accent-text, var(--mint));
 }
 
 .learning-sources a {
@@ -2324,7 +2324,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 }
 
 .message-action:hover {
-  color: var(--mint);
+  color: var(--accent-text, var(--mint));
   border-color: var(--mint);
 }
 
@@ -2347,7 +2347,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 }
 
 .recall-feedback .icon-button.active {
-  color: var(--mint);
+  color: var(--accent-text, var(--mint));
 }
 
 .kanban {
@@ -2449,7 +2449,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 
 .verify-badge.verified {
   border-color: var(--mint-strong);
-  color: var(--mint);
+  color: var(--accent-text, var(--mint));
   background: var(--mint-soft);
 }
 
@@ -2481,7 +2481,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
   align-items: center;
   gap: 2px;
   margin-left: 8px;
-  color: var(--mint);
+  color: var(--accent-text, var(--mint));
   font-size: var(--text-xs);
 }
 
@@ -2506,7 +2506,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 }
 
 .git-list li.current strong {
-  color: var(--mint);
+  color: var(--accent-text, var(--mint));
 }
 
 .git-list li small {
@@ -2534,7 +2534,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 }
 
 .git-file:hover {
-  color: var(--mint);
+  color: var(--accent-text, var(--mint));
 }
 
 .git-change-group + .git-change-group { margin-top: 14px; }
@@ -2559,11 +2559,11 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
   font-size: var(--text-xs);
 }
 
-.git-change-group.staged h3 { color: var(--mint); }
+.git-change-group.staged h3 { color: var(--accent-text, var(--mint)); }
 .git-change-group .files-badge { margin-left: 0; }
 .git-change-group li small { margin-left: 0; }
 .git-change-group li.git-modified .git-file { color: var(--amber); }
-.git-change-group li.git-added .git-file { color: var(--mint); }
+.git-change-group li.git-added .git-file { color: var(--accent-text, var(--mint)); }
 .git-change-group li.git-untracked .git-file { color: var(--lavender); }
 .git-change-group li.git-renamed .git-file { color: #6fa8ff; }
 .git-change-group li.git-deleted .git-file { color: var(--red); text-decoration: line-through; }
@@ -2630,7 +2630,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  color: var(--mint);
+  color: var(--accent-text, var(--mint));
   font-size: var(--text-sm);
 }
 
@@ -2647,7 +2647,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 }
 
 .terminal-exit.ok {
-  color: var(--mint);
+  color: var(--accent-text, var(--mint));
 }
 
 .terminal-exit.bad {
@@ -3036,7 +3036,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
   margin-left: 8px;
   padding: 1px 6px;
   border-radius: 4px;
-  color: var(--mint);
+  color: var(--accent-text, var(--mint));
   background: var(--mint-soft);
   font-family: "Cascadia Code", Consolas, monospace;
   font-size: var(--text-xs);
@@ -3140,7 +3140,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 .crew-card-clamp { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .crew-card-clamp-title { -webkit-line-clamp: 2; line-clamp: 2; }
 .crew-card-clamp-note { -webkit-line-clamp: 3; line-clamp: 3; }
-.crew-card-more { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--mint); font-size: var(--text-sm); cursor: pointer; }
+.crew-card-more { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--accent-text, var(--mint)); font-size: var(--text-sm); cursor: pointer; }
 .crew-card-more:hover { text-decoration: underline; }
 /* Card text keeps clear of the edge and wraps inside it, however narrow the column gets. */
 .crew-board .kanban-card.crew-task { min-width: 0; gap: 6px; padding: 14px 16px; overflow-wrap: anywhere; }
@@ -3216,7 +3216,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 .crew-role header { display: flex; align-items: center; gap: 8px; }
 .crew-role header h3 { flex: 1; margin: 0; font-size: var(--text-chat); }
 .crew-role header > :nth-child(2):not(h3) { flex: 1; }
-.crew-role-icon { display: grid; width: 28px; height: 28px; flex: none; place-items: center; border-radius: 6px; background: var(--bg-hover); color: var(--mint); }
+.crew-role-icon { display: grid; width: 28px; height: 28px; flex: none; place-items: center; border-radius: 6px; background: var(--bg-hover); color: var(--accent-text, var(--mint)); }
 .crew-role-does { min-width: 0; margin: 0; color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .crew-role-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .crew-field-wide { grid-column: 1 / -1; }
@@ -3438,7 +3438,7 @@ button.learning-question.answerable:hover { background: rgba(240, 180, 92, 0.12)
 .studio-topic-matters .studio-importance-actions .composer-text-button { padding: 2px 7px; border: 1px solid var(--border-soft); border-radius: 999px; font-size: var(--text-xs); }
 .studio-topic-matters .studio-importance-actions .composer-text-button[aria-pressed=true] { background: var(--mint); color: var(--bg-panel); border-color: transparent; }
 .studio-topic-status { font-size: var(--text-xs); font-weight: var(--weight-title); text-transform: uppercase; letter-spacing: 0.4px; color: var(--text-dim); }
-.studio-topic-status.status-decided { color: var(--mint); }
+.studio-topic-status.status-decided { color: var(--accent-text, var(--mint)); }
 .studio-topic-status.status-assumed { color: var(--amber); }
 .studio-topic-status.status-open { color: var(--text-dim); }
 .studio-topic-answer { color: var(--text); font-size: var(--text-sm); }

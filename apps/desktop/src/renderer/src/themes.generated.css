@@ -24,7 +24,7 @@ html[data-theme="code"]:root .popover {
 }
 html[data-theme="code"]:root .boot-mark {
   border: 1px solid rgba(53, 164, 255, 0.45);
-  color: #181818;
+  color: var(--on-accent, #181818);
   box-shadow: 0 0 0 4px rgba(53, 164, 255, 0.06);
 }
 html[data-theme="code"]:root .status-dot.stopped, html[data-theme="code"]:root .status-dot.not_configured {
@@ -45,7 +45,7 @@ html[data-theme="code"]:root .app-tooltip::after {
   background: #242424;
 }
 html[data-theme="code"]:root .app-dialog-icon {
-  color: #181818;
+  color: var(--on-accent, #181818);
 }
 html[data-theme="code"]:root .app-dialog-error {
   border: 1px solid rgba(242, 125, 135, 0.35);
@@ -192,7 +192,7 @@ html[data-theme="code"]:root .composer textarea:focus {
   box-shadow: 0 0 0 3px rgba(53, 164, 255, 0.08);
 }
 html[data-theme="code"]:root .mode-toggle button.active {
-  color: #0f0808;
+  color: var(--on-accent, #0f0808);
 }
 html[data-theme="code"]:root .agent-select.unavailable {
   border-color: rgba(246, 174, 95, 0.3);
@@ -202,13 +202,13 @@ html[data-theme="code"]:root .secondary-button:hover, html[data-theme="code"]:ro
   border-color: #545454;
 }
 html[data-theme="code"]:root .primary-button {
-  color: #0f0808;
+  color: var(--on-accent, #0f0808);
 }
 html[data-theme="code"]:root .primary-button:hover:not(:disabled) {
   background: #45abff;
 }
 html[data-theme="code"]:root .send-button {
-  color: #0f0808;
+  color: var(--on-accent, #0f0808);
 }
 html[data-theme="code"]:root .send-button:hover:not(:disabled) {
   background: #45abff;
@@ -431,7 +431,7 @@ html[data-theme="code"]:root .proxy-control-tabs {
   background: rgba(24, 24, 24, 0.62);
 }
 html[data-theme="code"]:root .proxy-control-tabs button.active {
-  color: #160d0d;
+  color: var(--on-accent, #160d0d);
 }
 html[data-theme="code"]:root .proxy-notice.success {
   border-color: rgba(53, 164, 255, 0.28);
@@ -442,7 +442,7 @@ html[data-theme="code"]:root .proxy-segmented {
   background: rgba(24, 24, 24, 0.42);
 }
 html[data-theme="code"]:root .proxy-segmented button.active {
-  color: #160d0d;
+  color: var(--on-accent, #160d0d);
 }
 html[data-theme="code"]:root .proxy-cost-breakdown > div {
   background: rgba(26, 26, 26, 0.42);
@@ -479,7 +479,7 @@ html[data-theme="code"]:root .cognitive1-tabs {
   background: rgba(24, 24, 24, 0.62);
 }
 html[data-theme="code"]:root .cognitive1-tabs button.active {
-  color: #160d0d;
+  color: var(--on-accent, #160d0d);
 }
 html[data-theme="code"]:root .cognitive1-row, html[data-theme="code"]:root .cognitive1-task-row {
   background: rgba(26, 26, 26, 0.42);
@@ -506,7 +506,7 @@ html[data-theme="code"]:root .cognitive1-integration-row .missing {
   background: rgba(242, 189, 104, 0.1);
 }
 html[data-theme="code"]:root .cognitive1-tabs button .cognitive1-tab-count {
-  color: #160d0d;
+  color: var(--on-accent, #160d0d);
 }
 html[data-theme="code"]:root .cognitive1-tabs button.active .cognitive1-tab-count {
   background: #160d0d;
@@ -1135,7 +1135,7 @@ html[data-theme="purple"]:root .popover {
 }
 html[data-theme="purple"]:root .boot-mark {
   border: 1px solid rgba(255, 158, 2, 0.45);
-  color: #111024;
+  color: var(--on-accent, #111024);
   box-shadow: 0 0 0 4px rgba(255, 158, 2, 0.06);
 }
 html[data-theme="purple"]:root .status-dot.stopped, html[data-theme="purple"]:root .status-dot.not_configured {
@@ -1156,7 +1156,7 @@ html[data-theme="purple"]:root .app-tooltip::after {
   background: #1e1d2f;
 }
 html[data-theme="purple"]:root .app-dialog-icon {
-  color: #111024;
+  color: var(--on-accent, #111024);
 }
 html[data-theme="purple"]:root .app-dialog-error {
   border: 1px solid rgba(242, 125, 135, 0.35);
@@ -1303,7 +1303,7 @@ html[data-theme="purple"]:root .composer textarea:focus {
   box-shadow: 0 0 0 3px rgba(255, 158, 2, 0.08);
 }
 html[data-theme="purple"]:root .mode-toggle button.active {
-  color: #08080f;
+  color: var(--on-accent, #08080f);
 }
 html[data-theme="purple"]:root .agent-select.unavailable {
   border-color: rgba(246, 218, 95, 0.3);
@@ -1313,13 +1313,13 @@ html[data-theme="purple"]:root .secondary-button:hover, html[data-theme="purple"
   border-color: #444265;
 }
 html[data-theme="purple"]:root .primary-button {
-  color: #08080f;
+  color: var(--on-accent, #08080f);
 }
 html[data-theme="purple"]:root .primary-button:hover:not(:disabled) {
   background: #ffa412;
 }
 html[data-theme="purple"]:root .send-button {
-  color: #08080f;
+  color: var(--on-accent, #08080f);
 }
 html[data-theme="purple"]:root .send-button:hover:not(:disabled) {
   background: #ffa412;
@@ -1542,7 +1542,7 @@ html[data-theme="purple"]:root .proxy-control-tabs {
   background: rgba(17, 16, 35, 0.62);
 }
 html[data-theme="purple"]:root .proxy-control-tabs button.active {
-  color: #0d0d16;
+  color: var(--on-accent, #0d0d16);
 }
 html[data-theme="purple"]:root .proxy-notice.success {
   border-color: rgba(255, 158, 2, 0.28);
@@ -1553,7 +1553,7 @@ html[data-theme="purple"]:root .proxy-segmented {
   background: rgba(17, 16, 35, 0.42);
 }
 html[data-theme="purple"]:root .proxy-segmented button.active {
-  color: #0d0d16;
+  color: var(--on-accent, #0d0d16);
 }
 html[data-theme="purple"]:root .proxy-cost-breakdown > div {
   background: rgba(19, 18, 38, 0.42);
@@ -1590,7 +1590,7 @@ html[data-theme="purple"]:root .cognitive1-tabs {
   background: rgba(17, 16, 35, 0.62);
 }
 html[data-theme="purple"]:root .cognitive1-tabs button.active {
-  color: #0d0d16;
+  color: var(--on-accent, #0d0d16);
 }
 html[data-theme="purple"]:root .cognitive1-row, html[data-theme="purple"]:root .cognitive1-task-row {
   background: rgba(19, 18, 38, 0.42);
@@ -1617,7 +1617,7 @@ html[data-theme="purple"]:root .cognitive1-integration-row .missing {
   background: rgba(242, 217, 104, 0.1);
 }
 html[data-theme="purple"]:root .cognitive1-tabs button .cognitive1-tab-count {
-  color: #0d0d16;
+  color: var(--on-accent, #0d0d16);
 }
 html[data-theme="purple"]:root .cognitive1-tabs button.active .cognitive1-tab-count {
   background: #0d0d16;
@@ -2246,7 +2246,7 @@ html[data-theme="navy"]:root .popover {
 }
 html[data-theme="navy"]:root .boot-mark {
   border: 1px solid rgba(109, 187, 255, 0.45);
-  color: #08132d;
+  color: var(--on-accent, #08132d);
   box-shadow: 0 0 0 4px rgba(109, 187, 255, 0.06);
 }
 html[data-theme="navy"]:root .status-dot.stopped, html[data-theme="navy"]:root .status-dot.not_configured {
@@ -2267,7 +2267,7 @@ html[data-theme="navy"]:root .app-tooltip::after {
   background: #151f37;
 }
 html[data-theme="navy"]:root .app-dialog-icon {
-  color: #08132d;
+  color: var(--on-accent, #08132d);
 }
 html[data-theme="navy"]:root .app-dialog-error {
   border: 1px solid rgba(242, 125, 135, 0.35);
@@ -2414,7 +2414,7 @@ html[data-theme="navy"]:root .composer textarea:focus {
   box-shadow: 0 0 0 3px rgba(109, 187, 255, 0.08);
 }
 html[data-theme="navy"]:root .mode-toggle button.active {
-  color: #080a0f;
+  color: var(--on-accent, #080a0f);
 }
 html[data-theme="navy"]:root .agent-select.unavailable {
   border-color: rgba(246, 174, 95, 0.3);
@@ -2424,13 +2424,13 @@ html[data-theme="navy"]:root .secondary-button:hover, html[data-theme="navy"]:ro
   border-color: #354772;
 }
 html[data-theme="navy"]:root .primary-button {
-  color: #080a0f;
+  color: var(--on-accent, #080a0f);
 }
 html[data-theme="navy"]:root .primary-button:hover:not(:disabled) {
   background: #7dc3ff;
 }
 html[data-theme="navy"]:root .send-button {
-  color: #080a0f;
+  color: var(--on-accent, #080a0f);
 }
 html[data-theme="navy"]:root .send-button:hover:not(:disabled) {
   background: #7dc3ff;
@@ -2653,7 +2653,7 @@ html[data-theme="navy"]:root .proxy-control-tabs {
   background: rgba(8, 19, 43, 0.62);
 }
 html[data-theme="navy"]:root .proxy-control-tabs button.active {
-  color: #0d1016;
+  color: var(--on-accent, #0d1016);
 }
 html[data-theme="navy"]:root .proxy-notice.success {
   border-color: rgba(109, 187, 255, 0.28);
@@ -2664,7 +2664,7 @@ html[data-theme="navy"]:root .proxy-segmented {
   background: rgba(8, 19, 43, 0.42);
 }
 html[data-theme="navy"]:root .proxy-segmented button.active {
-  color: #0d1016;
+  color: var(--on-accent, #0d1016);
 }
 html[data-theme="navy"]:root .proxy-cost-breakdown > div {
   background: rgba(10, 21, 47, 0.42);
@@ -2701,7 +2701,7 @@ html[data-theme="navy"]:root .cognitive1-tabs {
   background: rgba(8, 19, 43, 0.62);
 }
 html[data-theme="navy"]:root .cognitive1-tabs button.active {
-  color: #0d1016;
+  color: var(--on-accent, #0d1016);
 }
 html[data-theme="navy"]:root .cognitive1-row, html[data-theme="navy"]:root .cognitive1-task-row {
   background: rgba(10, 21, 47, 0.42);
@@ -2728,7 +2728,7 @@ html[data-theme="navy"]:root .cognitive1-integration-row .missing {
   background: rgba(242, 189, 104, 0.1);
 }
 html[data-theme="navy"]:root .cognitive1-tabs button .cognitive1-tab-count {
-  color: #0d1016;
+  color: var(--on-accent, #0d1016);
 }
 html[data-theme="navy"]:root .cognitive1-tabs button.active .cognitive1-tab-count {
   background: #0d1016;

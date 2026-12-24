@@ -14,7 +14,7 @@
   --u-input-border: var(--border);
   --u-focus: var(--lavender);
   --u-btn: var(--mint);
-  --u-btn-fg: #04120e;
+  --u-btn-fg: var(--on-accent, #04120e);
   --u-btn-hover: var(--mint-strong);
   --u-btn-sec: var(--bg-raised);
   --u-btn-sec-fg: var(--text);
@@ -563,7 +563,7 @@
 }
 
 .uap .route-pill.proxy {
-  color: #04120e;
+  color: var(--on-accent, #04120e);
   background: var(--u-ok);
 }
 
