@@ -2,6 +2,16 @@
 
 ## 2026-12-24
 
+### Your ask rules are never answered for you (1.3.82)
+
+- **A project rule that says *ask* now always reaches you.** Before, a run on its own approved such a call as an "ordinary command", and the safe-command, Auto and build allowances could relax it. Now no later step relaxes your ask, and it is put to you even with Full access.
+- **With nobody there, it is refused.** A run on its own, or a crew while you are away, refuses a call one of your ask rules covers and records why. With you there, a crew hands it to you.
+- **Command-line Claude follows your command rules.** A deny rule on commands becomes a `Bash(…)`/`PowerShell(…)` block; in an unattended run, ask rules are blocked the same way. Path rules are still enforced only in KAI's own runs.
+- The order is unchanged: deny beats ask beats allow, and KAI's own blocks (destructive commands, publishing, the plain commit and push for a run on its own) stay on whatever you write. Settings → Run automation says so under the rules.
+- **Why:** O7 in `docs/desktop/OPENCODE_ROUND_PLAN.md`.
+- **Key files:** `apps/desktop/src/main/permission-rules.ts`, `direct-provider-runtime.ts`, `run-on-its-own-policy.ts`, `crew-runner.ts`, `agent-runtime.ts`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### Policies: things KAI must never use (1.3.81)
 
 - **Settings → Policies** lists providers, MCP servers, tools and skills KAI must never use. A policy never asks and overrides every access mode, Full access included. A name ending in * matches a prefix (for example `web_*`).
