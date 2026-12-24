@@ -199,6 +199,9 @@ import {
   evalListInputSchema,
   evalRunInputSchema,
   benchmarkNightlySettingsSchema,
+  modelTestInputSchema,
+  type ModelLevel,
+  type ModelTestInput,
   type BenchmarkOverview,
   scheduleIdInputSchema,
   scheduleInputSchema,
@@ -742,6 +745,8 @@ export const ipcChannels = [
   'evals:setup-benchmark',
   'benchmark:overview',
   'benchmark:run-night',
+  'models:levels',
+  'models:test',
   'scorecards:summary',
   'proxy:overview',
   'proxy:history',
@@ -928,6 +933,8 @@ export const ipcInputSchemas = {
       gatewayOwnHardware: z.boolean().optional(),
       gatewayEffort: z.enum(GATEWAY_EFFORTS).optional(),
       benchmarkNightly: benchmarkNightlySettingsSchema.optional(),
+      // The whole map is sent, so clearing a model's level removes it.
+      modelTierOverrides: z.record(z.string().min(1).max(300), z.enum(['strong', 'capable', 'weak'])).optional(),
       gatewayNoHelpers: z.boolean().optional(),
       // The whole map is sent, so clearing a name removes it.
       gatewayProjectNames: z.record(z.string().min(1).max(1_000), z.string().min(1).max(100)).optional(),
@@ -1264,6 +1271,8 @@ export const ipcInputSchemas = {
   'evals:setup-benchmark': emptyInputSchema,
   'benchmark:overview': emptyInputSchema,
   'benchmark:run-night': emptyInputSchema,
+  'models:levels': emptyInputSchema,
+  'models:test': modelTestInputSchema,
   'scorecards:summary': z.object({}).strict(),
   'proxy:overview': emptyInputSchema,
   'proxy:history': proxyHistoryQuerySchema,
@@ -1639,6 +1648,7 @@ export interface SettingsUpdate {
   gatewayOwnHardware?: AppSettings['gatewayOwnHardware'];
   gatewayEffort?: AppSettings['gatewayEffort'];
   benchmarkNightly?: AppSettings['benchmarkNightly'];
+  modelTierOverrides?: AppSettings['modelTierOverrides'];
   gatewayNoHelpers?: AppSettings['gatewayNoHelpers'];
   gatewayProjectNames?: AppSettings['gatewayProjectNames'];
   localFirst?: AppSettings['localFirst'];
@@ -2059,6 +2069,10 @@ export interface KaiDesktopBridge {
   benchmarkOverview(): Promise<IpcResponse<BenchmarkOverview>>;
   /** Runs tonight's benchmark now for the ticked models, waiting behind any run of the person's own. */
   runBenchmarkNight(): Promise<IpcResponse<BenchmarkOverview>>;
+  /** Each known model's level and what it rests on (your choice, the benchmark, the quick test, or its name). */
+  modelLevels(): Promise<IpcResponse<ModelLevel[]>>;
+  /** Runs the quick capability test on a model now and returns every level again. */
+  testModel(input: ModelTestInput): Promise<IpcResponse<ModelLevel[]>>;
   scorecards(): Promise<IpcResponse<AgentScorecard[]>>;
   stopWorkflow(workflowId: string): Promise<IpcResponse<WorkflowRun>>;
   resumeWorkflow(workflowId: string): Promise<IpcResponse<WorkflowRun>>;

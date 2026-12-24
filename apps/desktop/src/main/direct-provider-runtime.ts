@@ -1,5 +1,6 @@
 import { isLeadRun, toolsForLead, leadToolAllowed } from './lead-run-policy';
-import { profileForModel, type ModelProfile } from './model-tier';
+import { type ModelProfile } from './model-tier';
+import { resolvedModelProfile } from './model-evidence';
 import { escalationNotice, shouldEscalateOnStall } from './escalation';
 import { salvageToolCallsFromText } from './tool-call-salvage';
 import { LEAD_FINAL_ANSWER, LEAD_OWN_TOOL_ROUND_LIMIT, leadToolProgress, leadToolRoundLimit } from './lead-tool-progress';
@@ -1513,7 +1514,9 @@ export class DesktopDirectProviderRuntime {
       if (cancelledDuringRouting) return cancelledDuringRouting;
     }
 
-    const completionProfile = profileForModel(capability.model, capability.provider);
+    // The level comes from evidence (your choice, the nightly benchmark, a quick test, real runs), not just the name.
+    const resolvedProfile = await resolvedModelProfile({ provider: capability.provider, model: capability.model, baseUrl: capability.baseUrl, credentialId: capability.credentialId });
+    const completionProfile = resolvedProfile.profile;
     const protocol = directProviderPreset(capability.provider).protocol;
     onEvent?.(noticeEvent(request, toolAccessNotice(request.autonomy)));
     const workloadSettings = await this.settings.load();

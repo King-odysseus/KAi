@@ -50,10 +50,11 @@ import { applyJumpList, jumpListIconPath, launchIntentFromArgv, type LaunchInten
 import { DesktopEvals, EvalStore } from './evals';
 import { DesktopBenchmark } from './benchmark';
 import { BenchmarkHistoryStore, BenchmarkNightRunner } from './benchmark-history';
+import { configureModelEvidence, ModelEvidenceStore, runCapabilityProbe } from './model-evidence';
 import { RunScoreStore } from './run-scores';
 import { AgentExperienceStore } from './experience-store';
 import { DesktopScheduler, ScheduleStore } from './scheduler';
-import { projectBrainAccess, cancelConversationRun, closeCompareRuns, closeMemorySessions, confirmEditorNavigation, ensureStudioDesktopProject, handleRendererWindowClosed, importBrainFromDirectory, cognitive1Ready, mirrorBrainNow, paidRunsFor, refreshAgentModelOptionsNow, registerIpc, runConversationAgent, runInteractiveAgent, runScheduledGoal, type IpcContext } from './ipc';
+import { projectBrainAccess, cancelConversationRun, closeCompareRuns, closeMemorySessions, confirmEditorNavigation, ensureStudioDesktopProject, handleRendererWindowClosed, importBrainFromDirectory, cognitive1Ready, mirrorBrainNow, paidRunsFor, probeChatFor, refreshAgentModelOptionsNow, registerIpc, runConversationAgent, runInteractiveAgent, runScheduledGoal, type IpcContext } from './ipc';
 import { createDesktopPaths } from './paths';
 import { setBundledSkillsRoot } from './skills';
 import { configureProjectKnowledge, stopProjectKnowledge } from './project-knowledge';
@@ -1402,6 +1403,21 @@ async function startApplication(): Promise<void> {
   ipcContext.benchmarkNights = benchmarkNights;
   ipcContext.benchmarkLastRunAt = benchmarkLastRunAt;
   benchmarkNights.start();
+  const modelEvidence = new ModelEvidenceStore(path.join(paths.root, 'model-evidence.json'));
+  ipcContext.modelEvidence = modelEvidence;
+  configureModelEvidence({
+    overrides: async () => (await settings.load()).modelTierOverrides,
+    store: modelEvidence,
+    benchmark: () => benchmarkHistory.list(),
+    scores: () => ipcContext!.runScores.list(),
+    probe: async (target) => {
+      // A run of the person's own comes first: on a one-at-a-time gateway the test would only make it wait.
+      for (let waited = 0; (ipcContext?.notifications.activeRunIds().length ?? 0) > 0 && waited < 4 * 60; waited += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 30_000));
+      }
+      return runCapabilityProbe(await probeChatFor(ipcContext!, target));
+    },
+  });
   interview = new DesktopInterview({
     settings: () => settings.load(),
     projectRoot: studioProjectRoot,

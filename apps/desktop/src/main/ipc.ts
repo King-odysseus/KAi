@@ -133,7 +133,7 @@ import { windowBriefing } from './window-control';
 import { runSecurityPrepass } from './security-prepass';
 import { boardCardSchema, type ImportReport } from '@kai/contracts';
 import type { ExecutionMode } from '@kai/contracts';
-import type { BenchmarkOverview } from '@kai/contracts';
+import { directProviderPreset, type BenchmarkOverview, type ModelLevel, type ProviderId } from '@kai/contracts';
 import { BRAIN_TOOLS_GUIDANCE, type BrainAccess } from './brain-tools';
 import { windowedHistory } from './history-tools';
 import { renderConversationHandoff } from './conversation-handoff';
@@ -164,7 +164,8 @@ import type { SecurityFindingsStore } from './security-findings-store';
 import { recordLearningLesson } from './learning-records';
 import type { LearningBudgetGuard, LearningUsageStore } from './learning-usage';
 import { listProviderModels, mergeLocalModels } from './provider-models';
-import { probeModel } from './model-probe';
+import { chatCompletionUrl, probeModel } from './model-probe';
+import { modelKey, probeAndRecord, resolveTier, type ModelEvidenceStore, type ProbeChat, type ProbeTarget } from './model-evidence';
 import { modelFetch, fetchWithHeaderTimeout } from './model-transport';
 import { inGatewayProject } from './gateway-request';
 import { sendGatewayFeedback } from './gateway-feedback';
@@ -361,6 +362,7 @@ export interface IpcContext {
   benchmarkHistory?: BenchmarkHistoryStore;
   benchmarkNights?: BenchmarkNightRunner;
   benchmarkLastRunAt?: () => Promise<string | undefined>;
+  modelEvidence?: ModelEvidenceStore;
   changeReviewer: DesktopChangeReviewer;
   runControl: DesktopRunControl;
   notifications: NotificationCenter;
@@ -726,6 +728,12 @@ export function registerIpc(context: IpcContext): IpcRegistry {
       ? fetchWithHeaderTimeout(url, init, 120_000)
       : modelFetch(url, init, { ...options, host: modelHost, statusRoot: gateway.statusRoot, apiKey });
     return probeModel(request, { ...gateway, provider: request.provider, model: request.model, host: modelHost, ...(apiKey ? { apiKey } : {}) }, fetchModel);
+  });
+  handle(context, 'models:levels', async () => modelLevels(context));
+  handle(context, 'models:test', async (input) => {
+    const record = await probeAndRecord(input);
+    if (!record) throw new Error('Model tests are not ready yet. Try again in a moment.');
+    return modelLevels(context);
   });
   handle(context, 'gateway:feedback', async (input) => {
     const result = await sendGatewayFeedback(input, await context.settings.load(), (id) => context.credentials.get(id));
@@ -6085,4 +6093,66 @@ async function benchmarkOverview(context: IpcContext): Promise<BenchmarkOverview
   const nights = (await context.benchmarkHistory?.list()) ?? [];
   const lastRunAt = await context.benchmarkLastRunAt?.();
   return { nights, regressions: regressions(nights), running: context.benchmarkNights?.isRunning ?? false, ...(lastRunAt ? { lastRunAt } : {}) };
+}
+
+/**
+ * A chat function for the quick model test, reaching the model the way a real run would: through the person's own
+ * gateway (home or away) when that is where it lives, directly otherwise.
+ */
+export async function probeChatFor(context: IpcContext, target: ProbeTarget): Promise<ProbeChat> {
+  const settings = await context.settings.load();
+  const provider = target.provider as ProviderId;
+  const preset = directProviderPreset(provider);
+  const sameAsDirect = settings.directApi.provider === provider;
+  const baseUrl = target.baseUrl ?? (sameAsDirect ? settings.directApi.baseUrl : preset.defaultBaseUrl);
+  const credentialId = target.credentialId ?? (sameAsDirect ? settings.directApi.credentialId : preset.credentialId);
+  const connection = { provider, baseUrl };
+  const host = modelHostOf(connection, settings);
+  const apiKey = await context.credentials.get(credentialId).catch(() => undefined);
+  const gateway: GatewayAddress = host === 'own-hardware'
+    ? await resolveGatewayAddress({ ...connection, credentialId }, settings, apiKey)
+    : { baseUrl, label: 'direct' };
+  const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json' };
+  if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+  return async (body) => {
+    const init = { method: 'POST', headers, body: JSON.stringify({ model: target.model, ...body }), signal: AbortSignal.timeout(host === 'cloud' ? 60_000 : 20 * 60_000) };
+    const url = chatCompletionUrl(gateway.baseUrl);
+    const response = host === 'cloud'
+      ? await fetchWithHeaderTimeout(url, init, 60_000)
+      : await modelFetch(url, init, { host, statusRoot: gateway.statusRoot, apiKey });
+    if (!response.ok) throw new Error(`The model answered ${response.status}.`);
+    const parsed = await response.json() as { choices?: Array<{ message?: Awaited<ReturnType<ProbeChat>> }> };
+    return parsed.choices?.[0]?.message;
+  };
+}
+
+/** Every model KAI has a reason to know about, with the level it runs at and why. */
+async function modelLevels(context: IpcContext): Promise<ModelLevel[]> {
+  const settings = await context.settings.load();
+  const [evidence, nights, scores] = await Promise.all([
+    context.modelEvidence?.all() ?? Promise.resolve({}),
+    context.benchmarkHistory?.list() ?? Promise.resolve([]),
+    context.runScores.list(),
+  ]);
+  const known = new Map<string, { provider: string; model: string }>();
+  const add = (provider: string | undefined, model: string | undefined) => {
+    if (!provider || !model?.trim()) return;
+    known.set(modelKey(provider, model), { provider, model: model.trim() });
+  };
+  add(settings.directApi.provider, settings.directApi.model);
+  for (const key of Object.keys(evidence)) { const [provider, ...rest] = key.split(':'); add(provider, rest.join(':')); }
+  for (const key of Object.keys(settings.modelTierOverrides)) { const [provider, ...rest] = key.split(':'); add(provider, rest.join(':')); }
+  for (const night of nights) { const parts = night.key.split(':'); add(parts[3] || undefined, parts.slice(4).join(':')); }
+  for (const score of scores.slice(-200)) add(score.provider, score.providerModel);
+  return [...known.entries()].map(([key, item]) => {
+    const record = (evidence as Record<string, import('./model-evidence').ModelEvidence>)[key];
+    const resolved = resolveTier({ ...item, override: settings.modelTierOverrides[key], evidence: record, benchmark: nights, scores });
+    const probe = record?.probe;
+    return {
+      key, provider: item.provider, model: item.model, tier: resolved.tier, source: resolved.source,
+      ...(resolved.adjusted ? { adjusted: resolved.adjusted } : {}),
+      ...(resolved.editStyle ? { editStyle: resolved.editStyle } : {}),
+      ...(probe ? { probe: { passed: Object.values(probe.checks).filter(Boolean).length, total: Object.keys(probe.checks).length, at: probe.at } } : {}),
+    };
+  }).sort((a, b) => a.model.localeCompare(b.model));
 }

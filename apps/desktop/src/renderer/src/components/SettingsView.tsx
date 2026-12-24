@@ -8,6 +8,7 @@ import { OpenPencilCard } from './OpenPencilCard';
 import { RemoteAccessPanel } from './RemoteAccessPanel';
 import { AgentTeamCard } from './TeamSettings';
 import { ProjectAutomation } from './AutomationSettings';
+import { ModelLevelsCard } from './ModelLevelsCard';
 import { SaveToBrainDialog } from './SaveToBrain';
 import { changedGroups, SETTINGS_GROUP_NAMES, updateForGroups, type SettingsGroup } from './settings-groups';
 import { ThemeColors } from './ThemeColors';
@@ -58,6 +59,7 @@ const GROUP_LABELS: Record<SettingsGroup, string> = {
   mcpServers: 'MCP servers',
   cognitive1: 'C1 Brain',
   proxy: 'Universal Proxy',
+  modelLevels: 'Model levels',
 };
 
 const SERVICE_STATES: Record<ServiceState['status'], string> = {
@@ -1120,6 +1122,8 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
           </div>
           {cardSave('directApi', 'Save model context windows', ['directApi'])}
         </section>
+
+        <ModelLevelsCard overrides={draft.modelTierOverrides} onChange={(modelTierOverrides) => setDraft({ ...draft, modelTierOverrides })} saveSlot={cardSave('modelLevels', 'Save model levels', ['modelLevels'])} />
 
         <section className="settings-section span-two">
             <div className="section-title"><Cpu size={17} /><span>Gateway hardware</span></div>

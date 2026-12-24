@@ -255,6 +255,24 @@ export const benchmarkOverviewSchema = z
   .strict();
 export type BenchmarkOverview = z.infer<typeof benchmarkOverviewSchema>;
 
+/** The level KAI runs a model at, and what that level rests on. */
+export const modelLevelSchema = z
+  .object({
+    key: z.string(),
+    provider: z.string(),
+    model: z.string(),
+    tier: z.enum(['strong', 'capable', 'weak']),
+    /** manual: your choice; benchmark: its latest night; probe: the quick test; name: a guess from its name. */
+    source: z.enum(['manual', 'benchmark', 'probe', 'name']),
+    adjusted: z.enum(['up', 'down']).optional(),
+    editStyle: z.enum(['replace', 'patch']).optional(),
+    probe: z.object({ passed: z.number(), total: z.number(), at: z.string() }).strict().optional(),
+  })
+  .strict();
+export type ModelLevel = z.infer<typeof modelLevelSchema>;
+export const modelTestInputSchema = z.object({ provider: z.string().min(1).max(60), model: z.string().trim().min(1).max(200) }).strict();
+export type ModelTestInput = z.infer<typeof modelTestInputSchema>;
+
 export const evalCaseDeleteInputSchema = z.object({ projectId: z.string().min(1), caseId: z.string().min(1) }).strict();
 export const evalListInputSchema = z.object({ projectId: z.string().min(1) }).strict();
 

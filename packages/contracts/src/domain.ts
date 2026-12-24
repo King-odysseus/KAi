@@ -422,6 +422,8 @@ export const appSettingsV1Schema = z
     gatewayEffort: z.enum(GATEWAY_EFFORTS).default('default'),
     // Runs the benchmark each night for the models the person ticked, so a change can be judged by its scores.
     benchmarkNightly: benchmarkNightlySettingsSchema.default(DEFAULT_BENCHMARK_NIGHTLY),
+    // The person's own level for a model, keyed provider:model. Beats every measured level; absent means measured.
+    modelTierOverrides: z.record(z.string().min(1).max(300), z.enum(['strong', 'capable', 'weak'])).default({}),
     // The person's own gateway answers one request at a time, so helpers there only queue and read their prompts cold:
     // a run on it does the writing itself. Off lets a gateway run start helpers again.
     gatewayNoHelpers: z.boolean().default(true),
@@ -733,6 +735,7 @@ export function createDefaultSettings(): AppSettings {
     activeProjectId: null,
     gatewayEffort: 'default',
     benchmarkNightly: DEFAULT_BENCHMARK_NIGHTLY,
+    modelTierOverrides: {},
     gatewayProjectNames: {},
     projectOrder: [],
     windowBounds: null,

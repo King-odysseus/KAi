@@ -31,7 +31,7 @@ describe('per-card settings saves', () => {
     expect(Object.keys(updateForGroups(draft, ['proxy', 'editor'])).sort()).toEqual(['editor', 'proxy']);
     expect(Object.keys(updateForGroups(draft, SETTINGS_GROUP_NAMES)).sort()).toEqual([
       'agentModels', 'agentTeam', 'autoModel', 'checkTimeoutMinutes', 'cliApiKeys', 'cloudSupervision', 'cognitive1', 'defaultAgent', 'defaultAutonomy', 'defaultRoute', 'diagnosticsEnabled',
-      'directApi', 'editor', 'experienceCapture', 'experienceLevel', 'fastMode', 'fastModel', 'gatewayAwayUrl', 'gatewayCredentialId', 'gatewayEffort', 'gatewayHomeUrl', 'gatewayNoHelpers', 'gatewayOwnHardware', 'gatewayProjectNames', 'learningTutor', 'localFirst', 'logRetentionEntries', 'mcpServers', 'modelContextOverride', 'notifications', 'promptGuide', 'proxy',
+      'directApi', 'editor', 'experienceCapture', 'experienceLevel', 'fastMode', 'fastModel', 'gatewayAwayUrl', 'gatewayCredentialId', 'gatewayEffort', 'gatewayHomeUrl', 'gatewayNoHelpers', 'gatewayOwnHardware', 'gatewayProjectNames', 'learningTutor', 'localFirst', 'logRetentionEntries', 'mcpServers', 'modelContextOverride', 'modelTierOverrides', 'notifications', 'promptGuide', 'proxy',
       'shortcuts', 'theme', 'webSearch',
     ]);
   });

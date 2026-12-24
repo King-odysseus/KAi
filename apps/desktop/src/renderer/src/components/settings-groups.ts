@@ -18,6 +18,7 @@ export const SETTINGS_GROUPS = {
   mcpServers: ['mcpServers'],
   cognitive1: ['cognitive1'],
   proxy: ['proxy'],
+  modelLevels: ['modelTierOverrides'],
 } as const satisfies Record<string, readonly (keyof SettingsUpdate)[]>;
 
 export type SettingsGroup = keyof typeof SETTINGS_GROUPS;
