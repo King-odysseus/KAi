@@ -79,6 +79,9 @@ export const DIRECT_PROVIDER_PRESETS: Readonly<Record<ProviderId, DirectProvider
     credentialId: 'provider.anthropic',
     supportsTools: true,
     models: [
+      'claude-fable-5-2',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
       'claude-fable-5-1',
       'claude-opus-5-5',
       'claude-sonnet-5-5',
