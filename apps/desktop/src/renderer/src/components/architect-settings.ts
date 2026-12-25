@@ -310,5 +310,15 @@ export function pairingWarning(split: ArchitectSplit): string | null {
   if (builder.execution === 'api' && builder.api && isLocalProvider(builder.api.provider)) {
     notes.push('The Implementer is a model on this computer. Those can loop on large tasks, so keep the task small and watch the first round.');
   }
+  // A usage limit belongs to the account, so a stand-in on the same one runs out at the same moment.
+  if (split.fallback && sameAccount(split.fallback, split.architect)) {
+    notes.push('The Fallback is on the same account as the Architect, so both run out together and the Implementer then reviews its own work. Choose a Fallback from another provider.');
+  }
   return notes.length ? notes.join(' ') : null;
+}
+
+function sameAccount(a: RoleTarget, b: RoleTarget): boolean {
+  if (a.execution !== b.execution) return false;
+  if (a.execution === 'cli') return a.agent === b.agent;
+  return a.api?.provider === b.api?.provider && (a.api?.credentialId ?? '') === (b.api?.credentialId ?? '') && (a.api?.baseUrl ?? '') === (b.api?.baseUrl ?? '');
 }

@@ -2,6 +2,19 @@
 
 ## 2026-12-25
 
+### The Architect review can no longer send good work round in circles (1.3.87)
+
+- **An approval is never lost over its form.** Three in ten saved reviews could not be read, from every model, mostly because of a `null` in an unused field or a sentence over a length limit. Those are now mended. A test replays the shape of 360 real replies.
+- **An unreadable review never goes to the builder.** KAI says what was wrong and asks again, then asks another model in the split, then asks you. Before, scraps of the review were sent as "fixes".
+- **Models KAI calls directly give the verdict through a form** (`submit_verdict`), and are told at once if it does not fit. Command-line agents still write it as text.
+- **The reviewer sees the work.** It gets the builder's whole report, the step rule first, and only what this work changed. Before, it read the last 2,500 characters and the first 30 uncommitted files, and asked for things that were already there.
+- **The finish line does not move.** What passed stays passed until its file changes, and new points raised in a later review are listed for you at the end instead of being added to the plan.
+- **An approval clears the count of earlier failures.** The run asks you when nothing new is getting done, not because of trouble in steps already approved.
+- **A stronger model gets one turn** when a local builder is stuck, before you are asked: the Fallback, or else the Architect's model.
+- **A model reviewing its own work is a last resort, and is said.** The split warns when the Fallback shares the Architect's account, since both then run out together.
+- **Key files:** `apps/desktop/src/main/architect-loop.ts`, `architect-reply.ts`, `architect-ledger.ts`, `review-evidence.ts`, `auto-session.ts`; `packages/contracts/src/forgiving.ts`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### The Architect loop moves forward instead of going round (1.3.86)
 
 - **A run could repeat one finished step until it asked you.** A step already done from an earlier round changed nothing, was sent back for problems that belonged to other steps, and each new brief started again at step one. A step is now judged on whether its change is in the project, approved steps are never listed again, later problems become later steps, and a correction is judged as its own step.

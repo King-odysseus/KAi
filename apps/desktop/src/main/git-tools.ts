@@ -49,7 +49,7 @@ async function run(command: string, cwd: string, args: string[], timeout = 30_00
 }
 
 const git = (cwd: string, args: string[], timeout?: number): Promise<string> => run('git', cwd, args, timeout);
-const gitRaw = (cwd: string, args: string[]): Promise<string> => run('git', cwd, args, 30_000, false);
+export const gitRaw = (cwd: string, args: string[]): Promise<string> => run('git', cwd, args, 30_000, false);
 
 /** "owner/name" for a github.com remote URL in https or ssh form. */
 export function parseGithubRepository(url: string): string | null {

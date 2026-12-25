@@ -76,6 +76,7 @@ import { workState } from './work-state';
 import { projectGates, runGates } from './build-gates';
 import { runToolHooks, type ToolHookCall } from './automation';
 import { gitDiffAgainstHead, gitOverview } from './git-tools';
+import { changesSince, takeSnapshot, touchedSince, type TreeSnapshot } from './review-evidence';
 import { projectFingerprint } from './project-fingerprint';
 import { EXCERPT_CHARS, type Excerpt } from './crew-excerpts';
 import { findDefinitions } from './code-symbols';
@@ -1830,7 +1831,11 @@ async function startApplication(): Promise<void> {
       }
       return `${changes.length}:${hash.digest('hex')}`;
     },
-    // What the Architect reads to review: the changed files and their diffs, bounded so a big change cannot flood it.
+    // What this work changed, exactly: the project is photographed before the work and compared at each review.
+    snapshot: async (projectId: string) => takeSnapshot(await projectRootFor(projectId)),
+    changesSince: async (projectId: string, from: TreeSnapshot) => changesSince(await projectRootFor(projectId), from),
+    touchedSince: async (projectId: string, files: readonly string[], since: number) => touchedSince(await projectRootFor(projectId), files, since),
+    // For a project with no Git repository to compare with, and the step-in's first look: the changed files and their diffs, bounded so a big change cannot flood it.
     reviewMaterial: async (projectId: string) => {
       const root = await projectRootFor(projectId);
       const changes = (await gitOverview(root)).changes.map((change) => change.path).slice(0, 30);

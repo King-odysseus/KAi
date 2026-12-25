@@ -36,6 +36,8 @@ import {
   stuckReason,
   implementPrompt,
   REVISIONS_BEFORE_STEP_IN,
+  stepReviewNote,
+  type Reviewed,
   RunStoppedError,
   type ArchitectCoach,
   type CoachContext,
@@ -48,6 +50,7 @@ import {
   readyToCommit,
   forgetRunBrief,
 } from './architect-loop';
+import { followUpText, startNextPiece } from './architect-ledger';
 import { foreignFolders } from './task-folders';
 import { forgetSupervisionStop, takeSupervisionStop } from './cloud-supervision';
 import { stepFilePath } from './step-file';
@@ -210,6 +213,8 @@ interface ActiveAutoRun {
     revisions: number;
     /** The failure the Architect last stepped in on, so it steps in once per wall rather than once per run. */
     steppedInOn: string | null;
+    /** New briefs since a review last found something newly done. */
+    stepIns: number;
     context: CoachContext;
     /** The brief step a local builder is on, when the brief was split into steps; null otherwise. */
     step?: number | null;
@@ -403,6 +408,7 @@ export class DesktopAutoSession {
             composer: { agent: requested.agent, execution: requested.execution, route: requested.route, autonomy: requested.autonomy },
             brief: null,
             revisions: 0,
+            stepIns: 0,
             steppedInOn: null,
             context: {
               split: input.architect,
@@ -970,8 +976,22 @@ export class DesktopAutoSession {
     const owner = active.ownerWindowId;
     this.phase(conversationId, owner, 'working', 'The Architect is reviewing the work.');
     const notes = arch.context.smallBuilder ? await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '' : '';
-    const reviewed = await coach.review(arch.context, arch.brief, input.prompt, notes ? `${implementerNote}\n\nThe builder's notes from its steps:\n${notes}` : implementerNote, active.controller.signal);
-    this.state(conversationId).costUsd += reviewed.costUsd;
+    const step = typeof arch.step === 'number' && arch.brief.steps?.length ? { index: arch.step, of: arch.brief.steps.length } : undefined;
+    const scope = stepReviewNote(arch.brief, step);
+    let reviewed: Reviewed;
+    for (;;) {
+      reviewed = await coach.review(arch.context, arch.brief, input.prompt, implementerNote, active.controller.signal, undefined, Boolean(step), { scope, stepNotes: notes });
+      this.state(conversationId).costUsd += reviewed.costUsd;
+      if (reviewed.readable) break;
+      // A review nobody can read says nothing about the work, so nothing goes back to the builder: the person decides.
+      this.record(conversationId, owner, 'warn', 'The review could not be read, so the work has not been judged. Nothing was sent back to the builder.');
+      await this.pauseForHuman(conversationId, active, null, `KAI could not read the Architect's review (${reviewed.label}). The work itself is untouched. Press Resume to have it reviewed again, or say what to do next.`);
+      const said = active.pendingAnswer;
+      if (said) { active.pendingAnswer = null; return said; }
+      // Stopped while waiting: the loop sees the stop before it uses this.
+      if (active.controller.signal.aborted) return implementerNote || 'Stopped.';
+      this.phase(conversationId, owner, 'working', 'The Architect is reviewing the work again.');
+    }
     if (reviewed.check) {
       this.record(conversationId, owner, 'check', reviewed.check.ran
         ? `The brief's check "${reviewed.check.command}" ${reviewed.check.passed ? 'passed' : 'failed'}.`
@@ -979,13 +999,25 @@ export class DesktopAutoSession {
     }
     const verdict = reviewed.verdict;
     this.record(conversationId, owner, 'info', `Architect (${reviewed.label}): ${verdict.verdict.toUpperCase()}. ${verdict.summary}`);
-    if (!reviewed.readable) this.record(conversationId, owner, 'warn', 'The review could not be read, so the work was sent back rather than waved through.');
     if (verdict.verdict === 'approve') {
       arch.revisions = 0;
+      arch.stepIns = 0;
+      await coach.approved(arch.context);
+      const later = followUpText(arch.context.ledger).trim();
+      if (later && !(step && step.index < step.of - 1)) this.record(conversationId, owner, 'info', later.slice(0, 1_500));
       return null;
     }
     arch.revisions = verdict.verdict === 'revise' ? arch.revisions + 1 : 0;
+    if (reviewed.progress) arch.stepIns = 0;
     if (verdict.verdict === 'replan' || arch.revisions >= REVISIONS_BEFORE_STEP_IN) {
+      // Two new briefs that brought nothing new: a third is not going to, so the person is asked first.
+      if (arch.stepIns >= 2) {
+        arch.stepIns = 0;
+        await this.pauseForHuman(conversationId, active, 'repeated-failure', `The Architect has written two new briefs and the work still does not pass. Its last note: ${verdict.summary.slice(0, 300)} Press Resume to let it try again, or say what to do.`);
+        const said = active.pendingAnswer;
+        if (said) { active.pendingAnswer = null; return said; }
+      }
+      arch.stepIns += 1;
       const why = verdict.verdict === 'replan'
         ? `Your review found the approach is wrong: ${verdict.summary}`
         : `The Implementer has failed review ${arch.revisions} times in a row. Latest problems: ${verdict.corrections.join('; ') || verdict.summary}`;
@@ -1002,6 +1034,7 @@ export class DesktopAutoSession {
     this.phase(conversationId, owner, 'working', 'The Architect is stepping in.');
     if (given) {
       arch.brief = given;
+      if (arch.context.ledger) startNextPiece(arch.context.ledger);
       this.record(conversationId, owner, 'info', 'Architect issued a new brief.');
     } else {
       const stepped = await coach.stepIn(arch.context, arch.brief ?? { goal: input.prompt.slice(0, 2_000), files: [], avoid: [], doneChecks: ['The task is done as requested.'] }, input.prompt, why);

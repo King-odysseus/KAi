@@ -120,9 +120,9 @@ export const architectBriefSchema = z
     /** Files the work is expected to touch. */
     files: z.array(z.string().trim().min(1).max(500)).max(60).default([]),
     /** Things the Implementer must leave alone. */
-    avoid: z.array(z.string().trim().min(1).max(500)).max(30).default([]),
+    avoid: z.array(z.string().trim().min(1).max(1_000)).max(30).default([]),
     /** What must be true when the work is done; the review is judged against exactly these. */
-    doneChecks: z.array(z.string().trim().min(1).max(500)).min(1).max(30),
+    doneChecks: z.array(z.string().trim().min(1).max(1_000)).min(1).max(30),
     /**
      * A test or typecheck command that proves the work, which KAI runs before the review and which can overrule an
      * approval. Only a command on the safe list is ever run (see `isSafeCheckCommand`): the Architect is read-only, and
@@ -133,12 +133,12 @@ export const architectBriefSchema = z
      * Mechanical steps for the Worker, when there is one: renames, boilerplate, tests, docs, applying a listed edit.
      * Each must be specific enough to do without judgement. Left out, the Implementer does all the work.
      */
-    routine: z.array(z.string().trim().min(1).max(500)).max(30).optional(),
+    routine: z.array(z.string().trim().min(1).max(1_000)).max(30).optional(),
     /**
      * The work split into small changes, in order, for a builder that is a local model: each is run as its own short turn
      * with a fresh start, so a small model never has to hold the whole task at once. Left out, the brief is one turn.
      */
-    steps: z.array(z.string().trim().min(1).max(600)).max(15).optional(),
+    steps: z.array(z.string().trim().min(1).max(2_000)).max(15).optional(),
     /** The exact command that runs one test file in this project, with {file} where the path goes. */
     oneTestCommand: z.string().trim().max(300).optional(),
     /** What has to run before the tests see a change (a build, a compile), when the tests read built output. */
@@ -160,7 +160,7 @@ export const architectVerdictSchema = z
     verdict: z.enum(ARCHITECT_VERDICTS),
     summary: z.string().trim().min(1).max(1_000),
     /** Specific things to fix, for `revise`. */
-    corrections: z.array(z.string().trim().min(1).max(600)).max(30).default([]),
+    corrections: z.array(z.string().trim().min(1).max(2_000)).max(30).default([]),
     /** A replacement brief, for `replan`. */
     brief: architectBriefSchema.optional(),
     /** For `revise`: true when every correction is mechanical, so the Worker can apply them instead of the Implementer. */
@@ -173,11 +173,11 @@ export const architectVerdictSchema = z
     closing: z.string().trim().max(2_000).optional(),
     /** One entry per "Done when" item: whether it holds, and the evidence the reviewer checked. */
     checklist: z
-      .array(z.object({ item: z.string().trim().min(1).max(400), met: z.boolean(), evidence: z.string().trim().max(400).default('') }).strict())
+      .array(z.object({ item: z.string().trim().min(1).max(1_000), met: z.boolean(), evidence: z.string().trim().max(1_000).default('') }).strict())
       .max(30)
       .optional(),
     /** When one step of a stepped brief is reviewed: problems that belong to later work, not to this step. */
-    laterIssues: z.array(z.string().trim().min(1).max(600)).max(20).optional(),
+    laterIssues: z.array(z.string().trim().min(1).max(1_000)).max(20).optional(),
   })
   .strict();
 export type ArchitectVerdict = z.infer<typeof architectVerdictSchema>;
@@ -273,7 +273,7 @@ export const architectStatusSchema = z
      */
     ask: z
       .object({
-        kind: z.enum(['rounds', 'stuck', 'stepped-in']),
+        kind: z.enum(['rounds', 'stuck', 'stepped-in', 'unreadable']),
         rounds: z.number().int().min(0),
         lastVerdict: z
           .object({ verdict: z.string().max(20), summary: z.string().max(400), label: z.string().max(120) })

@@ -12,6 +12,7 @@ import {
   type DirectApiApprovalRequest,
   type DirectApiSupervisorPort,
 } from '../apps/desktop/src/main/direct-provider-runtime';
+import { expectVerdict, takeVerdict } from '../apps/desktop/src/main/architect-reply';
 
 const servers: http.Server[] = [];
 const temporaryDirectories: string[] = [];
@@ -64,6 +65,37 @@ describe('desktop direct provider runtime', () => {
     expect(typeof messages[toolIndex]!.content).toBe('string');
     expect(messages[toolIndex]!.content).not.toContain(data);
     expect(messages[toolIndex + 1]).toMatchObject({ role: 'user', content: [expect.any(Object), { type: 'image_url', image_url: { url: `data:image/png;base64,${data}` } }] });
+  });
+
+  it('takes a review verdict as a tool call, sends a bad one back, and offers the tool only during a review', async () => {
+    const requests: Array<{ messages: Array<Record<string, unknown>>; tools?: Array<{ function: { name: string } }> }> = [];
+    const replies = [{ verdict: 'perhaps', summary: 'Hm.' }, { verdict: 'approve', summary: 'It holds.', closing: null }];
+    const server = http.createServer((request, response) => {
+      let raw = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk) => { raw += chunk; });
+      request.on('end', () => {
+        requests.push(JSON.parse(raw));
+        const given = replies[requests.length - 1];
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const delta = given
+          ? { tool_calls: [{ index: 0, id: `v-${requests.length}`, type: 'function', function: { name: 'submit_verdict', arguments: JSON.stringify(given) } }] }
+          : { content: 'Done.' };
+        response.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: given ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    const baseUrl = await listen(server);
+    const runtime = new DesktopDirectProviderRuntime(settingsPort(chatProviderSettings(baseUrl, 'deepseek', 'deepseek-flash')), credentialPort('provider.deepseek', 'test'));
+    const review = { ...runRequest(), splitRole: 'architect', autonomy: 'plan' } as AgentRunRequest;
+    expectVerdict(review.conversationId);
+    const result = await runtime.run(review, isolatedProjectRoot);
+    expect(result.status).toBe('completed');
+    expect(JSON.stringify(requests[1]!.messages)).toContain('The verdict could not be used');
+    expect(takeVerdict(review.conversationId)).toMatchObject({ verdict: 'approve', summary: 'It holds.' });
+    const offered = (at: number): string[] => (requests[at]!.tools ?? []).map((tool) => tool.function.name);
+    expect(offered(0)).toContain('submit_verdict');
+    await runtime.run(review, isolatedProjectRoot);
+    expect(offered(requests.length - 1)).not.toContain('submit_verdict');
   });
 
   it('sends a tool call back with the arguments the gateway gave, even when it sent them as an object', async () => {

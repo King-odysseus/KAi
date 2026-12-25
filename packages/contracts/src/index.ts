@@ -26,6 +26,7 @@ export * from './git';
 export * from './host';
 export * from './interview';
 export * from './lenient';
+export * from './forgiving';
 export * from './ipc';
 export * from './learning';
 export * from './migrations';

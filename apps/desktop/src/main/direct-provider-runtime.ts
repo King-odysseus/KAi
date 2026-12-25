@@ -38,6 +38,7 @@ import type {
 } from '@kai/contracts';
 import type { AgentExecutionResult } from './agent-runtime';
 import { notifyRepeatDetected, withRepeatNotice } from './repeat-watch';
+import { SUBMIT_VERDICT_TOOL, submitVerdict, submitVerdictDefinition, verdictExpected } from './architect-reply';
 import { readPlan } from './plan-store';
 import { hasStepFile, stepFilePath } from './step-file';
 import { interjectionImages, steeringInstructionFor, takeInterjectionMessage } from './interjections';
@@ -4030,6 +4031,8 @@ function stringifyResult(value: unknown): string {
   catch { return String(value ?? ''); }
 }
 
+const reviewUnderWay = (request: AgentRunRequest): boolean => request.splitRole === 'architect' && verdictExpected(request.conversationId);
+
 function providerToolsFor(request: AgentRunRequest, definitions: readonly unknown[]): readonly unknown[] {
   if ((request as AgentRunRequest & { supervisorOnly?: boolean }).supervisorOnly) return [];
   const allowedByMode = request.autonomy === 'plan'
@@ -4041,6 +4044,8 @@ function providerToolsFor(request: AgentRunRequest, definitions: readonly unknow
       return !name || (!MUTATING_PROJECT_TOOLS.has(name) && name !== 'run_command');
     })
     : definitions;
+  // Only while a review is under way: an Architect that is planning has no verdict to give.
+  if (reviewUnderWay(request)) return [...allowedByMode, submitVerdictDefinition];
   return toolsForLead(request, allowedByMode);
 }
 
@@ -4835,6 +4840,15 @@ async function executeToolCalls(
       toolRuntime.guard.requestWrapUp();
       emit(toolCallEvent(request, name, 'failed', argumentsValue, { error, blocked: true }, callId));
       results.push(formatOutput(callId, { error }));
+      continue;
+    }
+    // The Architect's verdict changes nothing in the project, so no access rule stands between it and KAI.
+    if (name === SUBMIT_VERDICT_TOOL && reviewUnderWay(request)) {
+      const given = submitVerdict(request.conversationId, argumentsValue);
+      const output = given.ok ? { recorded: true, next: 'Your verdict is recorded. End now with one short sentence; do not repeat it.' } : { error: given.error };
+      toolRuntime.guard.noteToolOutcome(given.ok);
+      emit(toolCallEvent(request, name, given.ok ? 'completed' : 'failed', argumentsValue, output, callId));
+      results.push(formatOutput(callId, output));
       continue;
     }
     // What a build may never do is refused before anything else is considered, whatever access the run has.
@@ -5853,7 +5867,7 @@ const HELD_PICTURE_NOTE = '(A picture was taken. Pictures are added to this conv
 
 /** What makes two runs the same job as far as the tools they are offered go. */
 function jobToolsKey(projectRoot: string, request: AgentRunRequest): string {
-  return `${projectRoot}|${request.autonomy}|${buildGuard.rules(request.conversationId) ? 'build' : ''}|${isLeadRun(request) ? 'lead' : ''}|${request.splitRole ?? ''}`;
+  return `${projectRoot}|${request.autonomy}|${buildGuard.rules(request.conversationId) ? 'build' : ''}|${isLeadRun(request) ? 'lead' : ''}|${request.splitRole ?? ''}${reviewUnderWay(request) ? '|review' : ''}`;
 }
 
 /** The same tools by name, in the same order: only then is the held list (and its exact bytes) kept for the next job. */

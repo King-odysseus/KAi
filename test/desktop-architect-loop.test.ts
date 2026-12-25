@@ -381,12 +381,16 @@ describe('the Architect / Implementer loop', () => {
   });
 
   it('does not wave through a review it could not read', async () => {
-    const s = scripted({ verdicts: ['Looks fine to me, ship it.', verdict('approve')] });
+    const s = scripted({ verdicts: ['Looks fine to me, ship it.'] });
     const loop = new ArchitectLoop(s.ports);
     await loop.start(input(split()), 1);
     const final = await finish(loop);
-    expect(final.round).toBe(2);
+    // Not approved, and not the builder's fault either: the person is asked, and nothing was built again.
+    expect(final.phase).toBe('waiting-for-you');
+    expect(final.ask?.kind).toBe('unreadable');
+    expect(s.builds()).toBe(1);
     expect(final.log.some((entry) => /could not be read/.test(entry.text))).toBe(true);
+    loop.stop('conv-1');
   });
 
   it('steps in with a new brief when the Implementer asks for help', async () => {

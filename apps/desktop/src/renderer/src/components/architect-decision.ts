@@ -19,6 +19,7 @@ export interface DecisionCopy {
 const WHAT_HAPPENED: Record<NonNullable<ArchitectStatus['ask']>['kind'], (rounds: number) => string> = {
   rounds: (rounds) => `KAI has tried ${rounds} times and the reviewer (the Architect) has not signed off yet.`,
   stuck: () => 'The builder (the Implementer) keeps hitting the same problem.',
+  unreadable: () => 'KAI could not read the Architect\'s review. The work has not been judged and nothing was sent back.',
   'stepped-in': () => 'The Architect already stepped in and the work is still not right.',
 };
 
@@ -38,7 +39,9 @@ export function decisionCopy(status: ArchitectStatus): DecisionCopy {
     suggestion = 'Suggestion: this looks finished. Choose Finish here.';
     primary = 'finish';
   } else if (ask.suggestion === 'continue') {
-    suggestion = 'Suggestion: the fix looks small. Choose Continue.';
+    suggestion = ask.kind === 'unreadable'
+      ? 'Suggestion: choose Continue to have the work reviewed again.'
+      : 'Suggestion: the fix looks small. Choose Continue.';
     primary = 'continue';
   }
   return { whatHappened: WHAT_HAPPENED[ask.kind](ask.rounds), why, suggestion, primary };

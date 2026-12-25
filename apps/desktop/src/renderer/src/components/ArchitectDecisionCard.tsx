@@ -42,7 +42,7 @@ export function ArchitectDecisionCard({ status }: { status: ArchitectStatus | nu
           >
             Continue
           </UiButton>
-          <small className="text-[11px] leading-snug text-[var(--text-dim)]">Let KAI try another round.</small>
+          <small className="text-[11px] leading-snug text-[var(--text-dim)]">{status.ask?.kind === 'unreadable' ? 'Have the same work reviewed again.' : 'Let KAI try another round.'}</small>
         </span>
         <span className="flex min-w-0 flex-col gap-1">
           <UiButton
