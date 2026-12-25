@@ -425,6 +425,7 @@ const bridge: KaiDesktopBridge = {
   installAgent: (agent) => ipcRenderer.invoke('agents:install', { agent }),
   autoUpdateAgents: () => ipcRenderer.invoke('agents:auto-update', {}),
   refreshAgentModels: () => ipcRenderer.invoke('agents:refresh-models', {}),
+  findNewModels: () => ipcRenderer.invoke('agents:find-models', {}),
   respondToApproval: (request) => ipcRenderer.invoke('agents:approval-response', request),
   onAgentEvent: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: AgentRunEvent): void => listener(payload);

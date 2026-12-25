@@ -179,7 +179,8 @@ import { BUILD_COMMAND_LIMITS } from './build-safety';
 import { GATEWAY_WORKING_GUIDE } from './gateway-tools';
 import { ModelListCache } from './model-list-cache';
 import { JobContextCache } from './job-context-cache';
-import { testSearchSource } from './web-search';
+import { searchWeb, testSearchSource } from './web-search';
+import { findNewModels } from './model-news';
 import { branchedConversation, rewoundConversation } from './conversation-branching';
 import { connectorServer, listConnectorCatalog } from './connector-catalog';
 import { autoCliModel } from './auto-model';
@@ -765,6 +766,27 @@ export function registerIpc(context: IpcContext): IpcRegistry {
     const server = connectorServer(id);
     if (!server) throw new Error('That connector is not in the catalog.');
     return server;
+  });
+  handle(context, 'agents:find-models', async () => {
+    const settings = await context.settings.load();
+    const preset = directProviderPreset('deepseek');
+    const key = await context.credentials.get(preset.credentialId);
+    if (!key) throw new Error('Save a DeepSeek API key in Settings first; DeepSeek reads the search results.');
+    const directApi = { provider: settings.directApi.provider, credentialId: settings.directApi.credentialId, baseUrl: settings.directApi.baseUrl };
+    return findNewModels({
+      search: (query) => searchWeb({ settings: settings.webSearch, directApi }, context.credentials, query),
+      ask: async (prompt) => {
+        const response = await fetch(`${preset.defaultBaseUrl.replace(/\/$/, '')}/chat/completions`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: prompt }], max_tokens: 2_000 }),
+          signal: AbortSignal.timeout(60_000),
+        });
+        if (!response.ok) throw new Error(`DeepSeek refused the request (${response.status}).`);
+        const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+        return body.choices?.[0]?.message?.content ?? '';
+      },
+    }, { ...settings.agentModelOptions, ...settings.addedAgentModels });
   });
   handle(context, 'web-search:test', async (request) => {
     const settings = await context.settings.load();

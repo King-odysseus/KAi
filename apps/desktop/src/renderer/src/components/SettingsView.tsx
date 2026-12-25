@@ -17,6 +17,7 @@ import { ACCESS_LEVELS, GATEWAY_EFFORTS, capabilityBundleSchema, cliApiKeyCreden
 import type { AgentConfigImportPreview, AppSettings, ConnectorCatalogEntry, MemoryImprovementSuggestion, ProjectAutomation as ProjectAutomationSettings, ConfigBackup, CredentialStatus, DataLocation, LogEntry, ModelProbeInput, ModelProbeResult, ProviderModelCatalog, ServiceState, SettingsUpdate, WebSearchTestResult } from '@kai/contracts';
 import { confirmDialog } from './AppDialog';
 import { ModelField } from './ModelField';
+import { ModelNews } from './ModelNews';
 import { ShortcutEditor } from './ShortcutSheet';
 import { SEND_KEY_CHOICES } from '../send-key';
 import { ReferencesCard } from './ReferencesCard';
@@ -749,6 +750,7 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
                 <ModelField key={agent} label={`${agent} model`} value={draft.agentModels[agent] ?? ''} models={cliModelChoices(agent)} emptyLabel="CLI default" onChange={(value) => setAgentModel(agent, value)} />
               ))}
             </div>
+            <ModelNews added={settings.addedAgentModels} onAdd={(next) => void onSave({ addedAgentModels: next })} />
           </div>
           <div className="settings-subsection">
             <div className="settings-subsection-title"><span>CLI API keys</span></div>

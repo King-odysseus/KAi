@@ -634,6 +634,7 @@ export function mergeSettingsUpdate(settings: AppSettings, update: SettingsUpdat
     autoUpdateAgents: update.autoUpdateAgents ?? settings.autoUpdateAgents,
     // The fetched options are written by the refresh, never typed by hand, so a whole-map replace is right.
     agentModelOptions: update.agentModelOptions ?? settings.agentModelOptions,
+    addedAgentModels: update.addedAgentModels ?? settings.addedAgentModels,
     autoModel: update.autoModel ?? settings.autoModel,
     agentTeam: update.agentTeam ?? settings.agentTeam,
   };

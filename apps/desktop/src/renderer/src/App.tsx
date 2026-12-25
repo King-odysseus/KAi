@@ -517,7 +517,7 @@ export function App(): ReactNode {
   shortcutsRef.current = bootstrap?.settings.shortcuts ?? {};
   // U8: every message box in this window reads the chosen send key from here.
   setSendKey(bootstrap?.settings.sendKey);
-  rememberAgentModels(bootstrap?.settings.agentModelOptions);
+  rememberAgentModels(bootstrap?.settings.agentModelOptions, bootstrap?.settings.addedAgentModels);
   shortcutSheetOpenRef.current = shortcutSheetOpen;
 
   const activeProject = bootstrap?.projects.find((project) => project.id === bootstrap.activeProjectId) ?? null;

@@ -821,6 +821,7 @@ export const ipcChannels = [
   'agents:install',
   'agents:auto-update',
   'agents:refresh-models',
+  'agents:find-models',
   'agents:approval-response',
   'agents:api-capability',
   'context:preview',
@@ -1010,6 +1011,7 @@ export const ipcInputSchemas = {
       agentModels: z.record(agentIdSchema, cliModelNameSchema).optional(),
       autoUpdateAgents: z.boolean().optional(),
       agentModelOptions: z.record(agentIdSchema, z.array(z.string().min(1).max(100)).max(500)).optional(),
+      addedAgentModels: z.record(agentIdSchema, z.array(z.string().min(1).max(100)).max(100)).optional(),
       cliApiKeys: z.record(agentIdSchema, z.boolean()).optional(),
       autoModel: autoModelSettingsSchema.optional(),
       agentTeam: agentTeamSchema.optional(),
@@ -1377,6 +1379,7 @@ export const ipcInputSchemas = {
   'agents:install': agentSignInInputSchema,
   'agents:auto-update': emptyInputSchema,
   'agents:refresh-models': emptyInputSchema,
+  'agents:find-models': emptyInputSchema,
   'agents:approval-response': agentApprovalResponseInputSchema,
   'agents:api-capability': emptyInputSchema,
   'context:preview': contextPreviewInputSchema,
@@ -1537,6 +1540,9 @@ export const agentCliUpdateResultSchema = z
   .strict();
 export type AgentCliUpdateResult = z.infer<typeof agentCliUpdateResultSchema>;
 export const agentCliUpdateResultsResponseSchema = z.record(z.string(), agentCliUpdateResultSchema);
+/** A model name a web check turned up, with the page that carries it. */
+export interface ModelFind { agent: z.infer<typeof agentIdSchema>; model: string; url: string; title: string }
+
 export const agentModelOptionsResponseSchema = z.record(z.string(), z.array(z.string().max(100)).max(500));
 export const modelProbeResponseSchema = modelProbeResultSchema;
 export const memoryImprovementSuggestionsResponseSchema = z.array(memoryImprovementSuggestionSchema);
@@ -1704,6 +1710,7 @@ export interface SettingsUpdate {
   agentModels?: AppSettings['agentModels'];
   autoUpdateAgents?: AppSettings['autoUpdateAgents'];
   agentModelOptions?: AppSettings['agentModelOptions'];
+  addedAgentModels?: AppSettings['addedAgentModels'];
   cliApiKeys?: AppSettings['cliApiKeys'];
   autoModel?: AppSettings['autoModel'];
   agentTeam?: AppSettings['agentTeam'];
@@ -2247,6 +2254,7 @@ export interface KaiDesktopBridge {
   autoUpdateAgents(): Promise<IpcResponse<Record<string, AgentCliUpdateResult>>>;
   /** Fetches the current model list for each CLI agent and saves it in settings for the pickers to offer. */
   refreshAgentModels(): Promise<IpcResponse<Record<string, string[]>>>;
+  findNewModels(): Promise<IpcResponse<ModelFind[]>>;
   respondToApproval(request: AgentApprovalResponseInput): Promise<IpcResponse<boolean>>;
   onAgentEvent(listener: (payload: AgentRunEvent) => void): () => void;
   /**

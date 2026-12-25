@@ -2,6 +2,15 @@
 
 ## 2026-12-25
 
+### The Architect loop moves forward instead of going round (1.3.86)
+
+- **A run could repeat one finished step until it asked you.** A step already done from an earlier round changed nothing, was sent back for problems that belonged to other steps, and each new brief started again at step one. A step is now judged on whether its change is in the project, approved steps are never listed again, later problems become later steps, and a correction is judged as its own step.
+- **The review fills a checklist.** A "revise" that names nothing wrong counts as an approval, and an unreadable verdict is asked for once more before the work is sent back.
+- **On its own** answers the round question itself (finish when the plan is done and nothing changes, carry on twice while work is moving), and the log says why a run is not finishing and what it has cost.
+- **Cloud supervision stays on the current step.**
+- **Chat:** long notices wrap and fold behind "more", "Latest" and "Your last message" buttons appear when you scroll up, the run line names both models, and the plan shows once.
+- **Models:** Claude Fable 5.2, Opus 5.6 and Sonnet 5.6 and the newer Codex models are in the menus; menus also take names from each provider's own list, including Codex's. Settings has **Check for new models**: DeepSeek reads web search results and you pick what to add.
+
 ### Usage gauges that say something, and a question before a run on a nearly spent plan (1.3.85)
 
 - **A usage gauge in the composer**, next to the model: a ring with the tightest window, for example "44% Week". It shows for Claude Code, Codex and API runs even before the first reading (grey "–"), turns amber from 80% and red at 100%, and opens the Usage page.

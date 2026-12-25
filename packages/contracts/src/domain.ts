@@ -471,6 +471,8 @@ export const appSettingsV1Schema = z
     // The newest model list fetched for each CLI agent, so the pickers offer what the gateway and providers list now.
     // Additive to the built-in suggestions, and the person's chosen agentModels entry is always kept beside it.
     agentModelOptions: z.record(agentIdSchema, z.array(z.string().min(1).max(100)).max(500)).default({}),
+    /** Names the person picked from "Check for new models". A refresh never removes them. */
+    addedAgentModels: z.record(agentIdSchema, z.array(z.string().min(1).max(100)).max(100)).default({}),
     // CLIs that run on the API key kept in the vault instead of their own subscription sign-in. Off by default.
     cliApiKeys: z.record(agentIdSchema, z.boolean()).default({}),
     // Pick a CLI model by how heavy each request is. A model chosen for a run or a team role still wins.
