@@ -1,14 +1,92 @@
 import { AlertTriangle, Check, RefreshCw, Wallet } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DIRECT_PROVIDER_ORDER, directProviderPreset, isLocalProvider } from '@kai/contracts';
-import type { AppSettings, SettingsUpdate, UsageBudget, UsageLimitStatus, UsageSummary } from '@kai/contracts';
-import { unwrap } from '../types';
+import type { AppSettings, ProviderUsageSnapshot, SettingsUpdate, UsageBudget, UsageLimitStatus, UsageSummary } from '@kai/contracts';
+import { relativeTime, unwrap } from '../types';
+import { balanceText, formatReset, windowShare, windowSummary } from './provider-usage-view';
 
 import { Select } from './ui/Select';
 import { UiButton } from './UiButton';
 import { UiTextInput } from './UiTextInput';
 import { PageHeader } from './ui/PageHeader';
 const REFRESH_MS = 15_000;
+const PROVIDER_USAGE_TICK_MS = 60_000;
+
+/** The live plan and API allowance readings, refreshed on change and re-rendered every minute so reset times stay current. */
+export function useProviderUsage(): ProviderUsageSnapshot[] {
+  const [snapshots, setSnapshots] = useState<ProviderUsageSnapshot[]>([]);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    let live = true;
+    void window.kaiDesktop.providerUsage().then((response) => { if (live && response.ok) setSnapshots(response.data); }).catch(() => undefined);
+    const unsubscribe = window.kaiDesktop.onProviderUsageChanged((next) => setSnapshots(next));
+    const timer = window.setInterval(() => setTick((current) => current + 1), PROVIDER_USAGE_TICK_MS);
+    return () => { live = false; unsubscribe(); window.clearInterval(timer); };
+  }, []);
+  return snapshots;
+}
+
+function usageWindowLevel(share: number): 'ok' | 'warning' | 'exceeded' {
+  if (share >= 1) return 'exceeded';
+  if (share >= 0.8) return 'warning';
+  return 'ok';
+}
+
+/** Plan and API allowance readings: one card per agent or provider, one bar per window, coloured on its own share. */
+function ProviderUsageSection(): ReactNode {
+  const snapshots = useProviderUsage();
+  const [refreshing, setRefreshing] = useState(false);
+  const now = Date.now();
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    void window.kaiDesktop.refreshProviderUsage().catch(() => undefined).finally(() => setRefreshing(false));
+  }, []);
+
+  return (
+    <section className="settings-section usage-providers">
+      <div className="section-title usage-providers-title">
+        <span>Plan and API limits</span>
+        <UiButton type="button" className="secondary-button" disabled={refreshing} onClick={onRefresh}><RefreshCw size={13} /><span>Refresh</span></UiButton>
+      </div>
+      {snapshots.length === 0 ? (
+        <p className="settings-note">No readings yet. Codex and Claude Code report their plan windows after a run; API providers report rate limits with each reply. DeepSeek and OpenRouter keys also show their balance.</p>
+      ) : (
+        <>
+          <div className="usage-limits">
+            {snapshots.map((snapshot) => (
+              <div key={snapshot.key} className={`usage-limit ${snapshot.level}`}>
+                <div className="usage-limit-head">
+                  <strong>{snapshot.label}</strong>
+                  <span className="usage-updated">updated {relativeTime(new Date(snapshot.observedAt).toISOString())}</span>
+                </div>
+                <div className="usage-window-rows">
+                  {snapshot.windows.map((window) => {
+                    const share = windowShare(window);
+                    const reset = formatReset(window.resetsAt, now);
+                    return (
+                      <div key={window.id} className={`usage-window-line ${usageWindowLevel(share ?? 0)}`}>
+                        <span className="usage-window-line-text">{windowSummary(window)}{reset ? ` · ${reset}` : ''}</span>
+                        {share !== undefined && (
+                          <div className="usage-bar" role="img" aria-label={`${snapshot.label} ${window.label} ${Math.round(share * 100)}% used`}><span style={{ width: `${Math.min(100, share * 100)}%` }} /></div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {snapshot.balance && (
+                    <div className="usage-window-line">
+                      <span className="usage-window-line-text">Balance {balanceText(snapshot.balance)}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="settings-note">Anthropic and OpenAI do not report a prepaid balance; the budget limits below estimate spend instead.</p>
+        </>
+      )}
+    </section>
+  );
+}
 
 export function formatUsd(value: number): string {
   return `$${value.toFixed(value > 0 && value < 1 ? 4 : 2)}`;
@@ -116,6 +194,7 @@ export function UsageView({ settings, activeConversationId, busy, onSave }: { se
       )}
 
       <div className="usage-layout">
+        <ProviderUsageSection />
         <section className="settings-section usage-budget">
           <div className="section-title"><span>Budget limits</span></div>
           <p className="settings-note">Set a limit to 0 to turn it off. Warn mode shows a banner at 80% and 100%. Block mode also stops new API requests at 100%, before anything is sent. The per-run limit always stops a single direct API run that reaches it, in either mode.</p>

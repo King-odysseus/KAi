@@ -7052,6 +7052,65 @@ button.tool-call-head:hover .tool-call-file { color: var(--amber); text-decorati
   background: var(--red);
 }
 
+/* Plan and API limits: a full-width card above the budget, with a composer chip that mirrors the tightest window. */
+.usage-layout > .usage-providers {
+  grid-column: 1 / -1;
+}
+
+.usage-providers-title .secondary-button {
+  margin-left: auto;
+}
+
+.usage-window-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.usage-window-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.usage-window-line .usage-bar {
+  flex: 0 0 140px;
+  width: 140px;
+}
+
+.usage-window-line.warning .usage-bar span {
+  background: var(--amber);
+}
+
+.usage-window-line.exceeded .usage-bar span {
+  background: var(--red);
+}
+
+.usage-updated {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.usage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.usage-chip.warning {
+  color: var(--amber);
+}
+
+.usage-chip.exceeded {
+  color: var(--red);
+}
+
 .usage-chart {
   display: flex;
   align-items: flex-end;

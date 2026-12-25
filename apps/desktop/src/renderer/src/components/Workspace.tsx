@@ -45,6 +45,7 @@ import {
   FolderOpen,
   GitCompare,
   GitFork,
+  Gauge,
   Goal,
   Hash,
   History,
@@ -130,7 +131,8 @@ import { interleaveRun, type RunSegment } from '../transcript-order';
 import { addPendingSteer, visiblePendingSteers, type PendingSteer } from '../pending-steers';
 import { SaveToBrainDialog } from './SaveToBrain';
 import { VerificationBadge } from './VerificationPanel';
-import { UsageBanner } from './UsageView';
+import { UsageBanner, useProviderUsage } from './UsageView';
+import { chipFullTitle, chipText, tightestWindow, usageKeyFor, windowShare } from './provider-usage-view';
 import { confirmDialog, promptDialog } from './AppDialog';
 import { deriveAgentActivity } from './AgentActivity';
 import { ActivityCard } from './ActivityCard';
@@ -622,6 +624,15 @@ export function WorkspaceView({
   const apiRun = executionMode === 'api';
   const selectedCapability = agentCapabilities.find((agent) => agent.id === runAgent);
   const selectedApiProvider = apiProviders.find((item) => `${item.provider}:${item.credentialId}` === selectedApiProviderKey);
+  // The plan/API allowance chip: the reading that belongs to this run's provider (API) or agent (CLI).
+  const providerSnapshots = useProviderUsage();
+  const usageSnapshot = providerSnapshots.find((snapshot) => snapshot.key === usageKeyFor(apiRun, selectedAgent, selectedApiProvider?.provider));
+  const usageChip = chipText(usageSnapshot);
+  const usageChipNow = Date.now();
+  const usageTightest = usageSnapshot ? tightestWindow(usageSnapshot) : undefined;
+  const usageChipShare = usageTightest ? windowShare(usageTightest) ?? 0 : 0;
+  const usageChipExceeded = usageChipShare >= 1 || Boolean(usageSnapshot?.balance && usageSnapshot.balance.amount <= 0);
+  const usageChipLevel = !usageChip ? '' : usageChipExceeded ? 'exceeded' : usageChipShare >= 0.8 ? 'warning' : '';
   // The Architect / Implementer split: its own choices, remembered per tab and per window.
   const architect = useArchitectSplit({ conversationId: activeConversation?.id, recorded: activeConversation?.architect, windowId, capabilities: agentCapabilities });
   const architectStatus = useArchitectStatus(activeConversation?.id);
@@ -2791,6 +2802,7 @@ export function WorkspaceView({
                 return Number(isOwnedGateway(right)) - Number(isOwnedGateway(left)) || Number(right.tier === 'Local') - Number(left.tier === 'Local') || left.label.localeCompare(right.label);
               }).map((item) => ({ value: `${item.provider}:${item.credentialId}`, label: item.label, description: item.tier, disabled: !item.available }))} title="Provider for this conversation" value={selectedApiProviderKey} />}
               {<OptionMenu ariaLabel="Model" disabled={busy} icon={<Cpu size={14} />} searchable starred={new Set(modelPicks.favorites)} onToggleStar={(model) => updateModelPicks((picks) => toggleFavorite(picks, model))} onChange={(value) => { if (value !== CUSTOM_MODEL) { chooseModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) chooseModel(typed); }); }} options={arrangeModelOptions(modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels, selectedApiProvider?.provider, selectedApiProvider?.defaultModel), modelPicks, modelTiers(modelLevels, apiRun ? selectedApiProvider?.provider : undefined), (value) => value !== '' && value !== CUSTOM_MODEL)} title="Model for this conversation" value={selectedModel} />}
+              {usageChip && <UiButton type="button" className={`composer-text-button usage-chip ${usageChipLevel}`} onClick={onOpenUsage} title={chipFullTitle(usageSnapshot, usageChipNow)}><Gauge size={13} /><span>{usageChip}</span></UiButton>}
               <IconButton data-tour="composer-advanced" aria-label="More run options" title="More run options" aria-expanded={advancedComposerOpen} active={advancedComposerOpen} disabled={busy} onClick={() => setAdvancedComposerOpen((open) => !open)} icon={<Settings2 size={14} />} />
             </>}
             actions={<>

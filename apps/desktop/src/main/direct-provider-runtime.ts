@@ -14,6 +14,7 @@ import { BRAIN_RECALL_TOOL, BRAIN_REMEMBER_TOOL, withBrainTools, type BrainAcces
 import { MESSAGE_CONVERSATION_TOOL, READ_HISTORY_TOOL, withHistoryTools, type HistoryAccess } from './history-tools';
 import { compactThresholdFor, modelContextFor, directProviderPreset, helperLimitOf, isLocalProvider, LOCAL_PROVIDER_PLACEHOLDER_KEY, openPlanReminder, pickLocalModel, planIsUnfinished, policyDenies, modelHostOf, type ApiConnection, type ModelHost, type ProviderId } from '@kai/contracts';
 import { localServerHint, resolveApiConnection, withGatewayProfile } from './api-connection';
+import { balanceProviderFor, fetchDeepSeekBalance, fetchOpenRouterBalance, parseRateLimitHeaders, reportProviderUsage } from './provider-usage';
 import { resolveGatewayAddress } from './gateway-address';
 import { fetchWithHeaderTimeout, modelFetch, ModelHostError, type ModelTiming, type ModelWaitStatus } from './model-transport';
 import { acquireGatewayLane, acquireJobLane, gatewayModelKey, holdGatewayLane, tryAcquireGatewayLane, type JobLane } from './gateway-lane';
@@ -846,6 +847,20 @@ function waitMessage(capability: DirectApiCapability, status: ModelWaitStatus): 
 /** Starts the detail of every lifecycle event that means a run is waiting on the person's own hardware. */
 export const HARDWARE_WAIT_PREFIX = 'Waiting for your hardware: ';
 
+/** When each balance endpoint was last fetched. A balance is asked for at most once a minute per provider. */
+const lastBalanceFetchAt = new Map<'deepseek' | 'openrouter', number>();
+
+/** A provider's name as a label reads: the preset's display name, with " API" when it does not already say it. */
+function usageLabel(provider: ProviderId): string {
+  let name: string;
+  try {
+    name = directProviderPreset(provider)?.displayName ?? provider;
+  } catch {
+    name = provider;
+  }
+  return /api$/i.test(name) ? name : `${name} API`;
+}
+
 interface DirectApiSettingsPort {
   load(): Promise<AppSettings>;
 }
@@ -940,14 +955,49 @@ export class DesktopDirectProviderRuntime {
       try { return holdGatewayLane(await send(), release); }
       catch (error) { release(); throw error; }
     }
-    if (!pacer) return send();
+    if (!pacer) {
+      const response = await send();
+      this.reportProviderUsage(response, capability, apiKey);
+      return response;
+    }
     await pacer.acquire(init.signal);
     try {
       const response = await send();
       pacer.report(response.status);
+      this.reportProviderUsage(response, capability, apiKey);
       return response;
     } finally {
       pacer.release();
+    }
+  }
+
+  /**
+   * Records what a provider's reply said about its allowance: rate-limit headers when they are there, and, on a
+   * successful reply, the key's balance when the provider has a balance endpoint. Fire and forget: reporting never
+   * throws and never delays the response.
+   */
+  private reportProviderUsage(response: Response, capability: DirectApiCapability & ModelRoute, apiKey: string): void {
+    try {
+      const host = capability.host ?? 'cloud';
+      if (host === 'own-hardware' || isLocalProvider(capability.provider)) return;
+      const label = usageLabel(capability.provider);
+      const snapshot = parseRateLimitHeaders(response.headers, capability.provider, label, Date.now());
+      if (snapshot) reportProviderUsage(snapshot);
+      if (!response.ok) return;
+      const kind = balanceProviderFor(capability.baseUrl);
+      if (!kind) return;
+      const last = lastBalanceFetchAt.get(kind) ?? 0;
+      if (Date.now() - last < 60_000) return;
+      lastBalanceFetchAt.set(kind, Date.now());
+      const fetchBalance = kind === 'deepseek' ? fetchDeepSeekBalance(apiKey, fetch) : fetchOpenRouterBalance(apiKey, fetch);
+      fetchBalance
+        .then((balance) => {
+          if (!balance) return;
+          reportProviderUsage({ key: `api:${capability.provider}`, source: 'api', label, windows: [], balance, observedAt: Date.now() });
+        })
+        .catch(() => undefined);
+    } catch {
+      // Usage reporting is beside the point of the response; a failure here changes nothing.
     }
   }
 

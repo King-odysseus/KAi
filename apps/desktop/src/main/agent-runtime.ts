@@ -15,7 +15,8 @@ import type {
   PolicySettings,
   ProviderRequestTimeline,
 } from '@kai/contracts';
-import { CLI_API_KEY_ENV, effortFitsAgent, policyDenies } from '@kai/contracts';
+import { CLI_API_KEY_ENV, effortFitsAgent, policyDenies, type ProviderUsageSnapshot } from '@kai/contracts';
+import { codexSessionsRoot, parseClaudeRateLimitEvent, readCodexSessionUsage, reportProviderUsage } from './provider-usage';
 import { buildGuard } from './build-guard';
 import { pushBlockEnv } from './build-safety';
 import { claudeCrewPermissions } from './crew-cli-commands';
@@ -188,6 +189,8 @@ interface ParsedAgentLine {
   changes?: ParsedFileChange[];
   /** What the CLI said the run cost, when it says so at all — claude reports the figure, codex only tokens. */
   cost?: { amountUsd?: number; inputTokens?: number; outputTokens?: number };
+  /** An allowance reading the CLI reported in this line, when it reports one. */
+  usage?: ProviderUsageSnapshot;
 }
 
 interface SignInLaunchOptions {
@@ -799,6 +802,14 @@ export class DesktopAgentRuntime {
       ),
     );
 
+    // Codex writes its allowance into the session rollout, not the stream, so it is read from there once the run ends.
+    // Fire and forget: the result must not wait on a file read.
+    if (request.agent === 'codex' && request.route !== 'proxy' && sessionId) {
+      readCodexSessionUsage(codexSessionsRoot(), sessionId)
+        .then((snapshot) => { if (snapshot) reportProviderUsage(snapshot); })
+        .catch(() => undefined);
+    }
+
     return {
       status: failed || cancelled ? 'failed' : 'completed',
       ...(cancelled ? { cancelled: true } : {}),
@@ -814,6 +825,8 @@ export class DesktopAgentRuntime {
     function consumeLine(line: string): void {
       if (!line.trim()) return;
       const parsed = parseAgentLine(line, request.agent);
+      // A proxy run's limits belong to the proxy's key, not the person's plan, so they are not recorded.
+      if (parsed.usage && request.route !== 'proxy') reportProviderUsage(parsed.usage);
       if (parsed.sessionId) sessionId = parsed.sessionId;
       if (parsed.error) errors.push(stripAnsi(parsed.error));
       if (parsed.text) {
@@ -1342,6 +1355,9 @@ export function parseAgentLine(line: string, agent: AgentId): ParsedAgentLine {
     if (value.type === 'user') {
       return { sessionId, toolResults: toolResultsFromClaudeMessage(value.message) };
     }
+    // Claude's allowance, read from the plan's own rate-limit events rather than guessed at from tokens.
+    const usage = parseClaudeRateLimitEvent(value, Date.now());
+    if (usage) return { sessionId, usage };
     return { sessionId, error: errorText(value) };
   }
 

@@ -437,6 +437,13 @@ const bridge: KaiDesktopBridge = {
     return () => ipcRenderer.removeListener('agents:run-state', handler);
   },
   usageSummary: (conversationId) => ipcRenderer.invoke('usage:summary', conversationId ? { conversationId } : {}),
+  providerUsage: () => ipcRenderer.invoke('usage:providers', {}),
+  refreshProviderUsage: () => ipcRenderer.invoke('usage:refresh-providers', {}),
+  onProviderUsageChanged: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshots: import('@kai/contracts').ProviderUsageSnapshot[]): void => listener(snapshots);
+    ipcRenderer.on('usage:providers-changed', handler);
+    return () => ipcRenderer.removeListener('usage:providers-changed', handler);
+  },
   reportView: (view, conversationId) => ipcRenderer.invoke('ui:report-view', { view, conversationId }),
   coordinationOverview: () => ipcRenderer.invoke('coordination:overview', {}),
   coordinationPreflight: (projectId, files) => ipcRenderer.invoke('coordination:preflight', { projectId, files }),

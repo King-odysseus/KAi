@@ -471,6 +471,7 @@ import {
 import { recoveryListingSchema, recoveryRecapSchema, recoveryRecordSchema, recoveryResumeSchema, stopAllRunsResultSchema, type RecoveryListing, type RecoveryRecap, type RecoveryRecord, type RecoveryResume, type StopAllRunsResult } from './recovery';
 import { notificationSettingsSchema, viewReportSchema, type OpenConversationEvent } from './notifications';
 import { usageBudgetSchema, usageSummarySchema, type UsageSummary } from './usage';
+import { providerUsageSnapshotSchema, type ProviderUsageSnapshot } from './provider-usage';
 import {
   checkpointRejectInputSchema,
   checkpointRestoreResultSchema,
@@ -828,6 +829,8 @@ export const ipcChannels = [
   'preview:start',
   'preview:stop',
   'usage:summary',
+  'usage:providers',
+  'usage:refresh-providers',
   'ui:report-view',
   'coordination:overview',
   'coordination:preflight',
@@ -1382,6 +1385,8 @@ export const ipcInputSchemas = {
   'preview:start': previewStartInputSchema,
   'preview:stop': previewProjectInputSchema,
   'usage:summary': z.object({ conversationId: z.string().min(1).optional() }).strict(),
+  'usage:providers': emptyInputSchema,
+  'usage:refresh-providers': emptyInputSchema,
   'ui:report-view': viewReportSchema,
   'coordination:overview': emptyInputSchema,
   'coordination:preflight': preflightInputSchema,
@@ -1545,6 +1550,8 @@ export const conversationBranchResultResponseSchema = conversationBranchResultSc
 export const connectorCatalogResponseSchema = z.array(connectorCatalogEntrySchema);
 export const contextPreviewResponseSchema = contextPreviewSchema;
 export const usageSummaryResponseSchema = usageSummarySchema;
+/** The last reading of every agent's allowance: CLI sessions, API rate-limit headers and key balances. */
+export const providerUsageListResponseSchema = z.array(providerUsageSnapshotSchema);
 export const projectFileTreeResponseSchema = projectFileTreeSchema;
 export const openedFileResponseSchema = openedFileSchema;
 export const writtenFileResponseSchema = writtenFileSchema;
@@ -2249,6 +2256,11 @@ export interface KaiDesktopBridge {
    */
   onAgentRunState(listener: (payload: AgentRunState) => void): () => void;
   usageSummary(conversationId?: string): Promise<IpcResponse<UsageSummary>>;
+  /** Every agent's last allowance reading, newest first: CLI sessions, API rate limits and key balances. */
+  providerUsage(): Promise<IpcResponse<ProviderUsageSnapshot[]>>;
+  /** Re-reads the newest Codex log and the configured providers' balances, and returns the new list. */
+  refreshProviderUsage(): Promise<IpcResponse<ProviderUsageSnapshot[]>>;
+  onProviderUsageChanged(listener: (snapshots: ProviderUsageSnapshot[]) => void): () => void;
   reportView(view: string, conversationId: string | null): Promise<IpcResponse<boolean>>;
   coordinationOverview(): Promise<IpcResponse<CoordinationOverview>>;
   coordinationPreflight(projectId: string, files: string[]): Promise<IpcResponse<PreflightResult>>;

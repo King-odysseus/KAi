@@ -17,6 +17,7 @@ import { installKaiProjectMcpForAgents, installKaiTerminalMcpForAgents, installK
 import { PLAYWRIGHT_HOST_PORT, realPlaywrightHostPorts, startPlaywrightHost, type PlaywrightHost } from './playwright-host';
 import { installCrashRecord } from './crash-record';
 import { UsageLedger } from './usage-ledger';
+import { codexSessionsRoot, ProviderUsageStore, readCodexSessionUsage, setProviderUsageSink } from './provider-usage';
 import { ComposerQueueStore } from './composer-queue-store';
 import { PromptPresetStore } from './prompt-preset-store';
 import { startSharedBrowser } from './shared-browser';
@@ -1090,6 +1091,17 @@ async function startApplication(): Promise<void> {
     createWindow: (projectId) => createMainWindow(projectId),
     remote,
   };
+  // Provider usage: each agent's last allowance reading (CLI limits, API headers, key balances) kept in one file.
+  // Runs report through the sink, so no runtime needs a reference to the store.
+  const providerUsageStore = new ProviderUsageStore(path.join(paths.root, 'provider-usage.json'));
+  setProviderUsageSink((partial) => void providerUsageStore.record(partial));
+  providerUsageStore.onChange((list) => desktopWindows.broadcast('usage:providers-changed', list));
+  void providerUsageStore.load().catch(() => undefined);
+  // Read the newest Codex log once at startup, so a reading from before this launch shows without waiting for a run.
+  void readCodexSessionUsage(codexSessionsRoot())
+    .then((snapshot) => { if (snapshot) return providerUsageStore.record(snapshot); })
+    .catch(() => undefined);
+  ipcContext!.providerUsage = providerUsageStore;
   async function createBlankConversation(projectId: string, firstPrompt: string, origin?: ConversationOrigin) {
     const now = new Date().toISOString();
     const conversation = {

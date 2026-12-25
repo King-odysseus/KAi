@@ -1,5 +1,16 @@
 # KAI Agent Workbench — Updates
 
+## 2026-12-25
+
+### How much of your plan and API allowance is left (1.3.84)
+
+- **Plan and API limits** at the top of the Usage page. Codex shows its 5-hour and weekly windows from its own session log, Claude Code shows the windows it reports while it runs, and API providers show the requests and tokens left from the rate-limit headers on each reply. Each window has a bar, a reset time and when it was last read; amber from 80%, red at 100%.
+- **Balances where the provider tells us.** DeepSeek and OpenRouter keys show the money left on the key (read at most once a minute, or with Refresh). Anthropic and OpenAI have no balance endpoint, so the budget limits still estimate spend for those.
+- **A usage chip in the composer**, next to the model, shows the selected agent's tightest window (for example "Codex 12% · 5h"). It appears only once there is a reading, and opens the Usage page.
+- Readings from runs through the proxy are not recorded: their limits belong to the proxy's key, not your plan.
+- **Key files:** `apps/desktop/src/main/provider-usage.ts`, `agent-runtime.ts`, `direct-provider-runtime.ts`, `ipc.ts`; `packages/contracts/src/provider-usage.ts`; `apps/desktop/src/renderer/src/components/UsageView.tsx`, `provider-usage-view.ts`, `Workspace.tsx`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ## 2026-12-24
 
 ### Keep going until it passes, helpers of helpers, and policies on command-line runs (1.3.83)

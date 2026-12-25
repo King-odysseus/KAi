@@ -88,6 +88,8 @@ import {
 } from '@kai/contracts';
 import type { ConversationStore, NodeFileSystem, RedactedLogger, SettingsService } from '@kai/runtime';
 import type { CredentialVault } from './credential-vault';
+import type { ProviderUsageStore } from './provider-usage';
+import { balanceProviderFor, codexSessionsRoot, fetchDeepSeekBalance, fetchOpenRouterBalance, readCodexSessionUsage } from './provider-usage';
 import { AGENT_ORDER, cliProxyEnvironment, supportsProxy, type AgentExecutionResult, type DesktopAgentRuntime } from './agent-runtime';
 import { launchDesktopApp } from './launch-app';
 import { createSpawnRunner, updateAgents } from './cli-autoupdate';
@@ -286,6 +288,8 @@ export interface IpcContext {
   repairPlaywrightViewport(): Promise<PlaywrightViewportStatus>;
   /** What the paid runs have cost, kept up to date as conversations are saved, so no run has to load them all to check the budget. */
   usageLedger?: UsageLedger;
+  /** Each agent's last allowance reading — CLI limits, API rate-limit headers, key balances — kept on disk. */
+  providerUsage?: ProviderUsageStore;
   credentials: CredentialVault;
   services: DesktopServiceController;
   cognitive1: Cognitive1Client;
@@ -1557,6 +1561,38 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   });
   handle(context, 'usage:summary', async ({ conversationId }) =>
     summarizeUsageFromRuns(await paidRunsFor(context), (await context.settings.load()).usageBudget, new Date(), conversationId));
+  handle(context, 'usage:providers', async () => context.providerUsage?.list() ?? []);
+  handle(context, 'usage:refresh-providers', async () => {
+    const store = context.providerUsage;
+    if (!store) return [];
+    // Re-read the newest Codex log, then ask each configured provider with a balance endpoint for its key's balance.
+    const codex = await readCodexSessionUsage(codexSessionsRoot());
+    if (codex) await store.record(codex);
+    const settings = await context.settings.load();
+    const connections = [settings.directApi, settings.learningTutor];
+    for (const connection of connections) {
+      const kind = connection.enabled ? balanceProviderFor(connection.baseUrl) : null;
+      if (!kind) continue;
+      try {
+        const apiKey = await context.credentials.get(connection.credentialId);
+        if (!apiKey) continue;
+        const balance = kind === 'deepseek' ? await fetchDeepSeekBalance(apiKey, fetch) : await fetchOpenRouterBalance(apiKey, fetch);
+        if (!balance) continue;
+        const displayName = directProviderPreset(connection.provider).displayName;
+        await store.record({
+          key: `api:${connection.provider}`,
+          source: 'api',
+          label: /api$/i.test(displayName) ? displayName : `${displayName} API`,
+          windows: [],
+          balance,
+          observedAt: Date.now(),
+        });
+      } catch {
+        // A balance that cannot be read is no reading; the rest still answer.
+      }
+    }
+    return store.list();
+  });
   handle(context, 'ui:report-view', async ({ view, conversationId }, request) => {
     const owner = request.ownerWindowId;
     const session = context.windows.get(owner);
