@@ -2871,7 +2871,7 @@ export function WorkspaceView({
             </>}
           />
           <ArchitectStatusLine status={architectStatus} />
-          {advancedComposerOpen && <div className="mt-2.5 flex flex-col gap-4 border-t border-[color:var(--border)] pt-3" aria-label="More run options">
+          {advancedComposerOpen && <div className="composer-run-options mt-2.5 flex flex-col gap-4 border-t border-[color:var(--border)] pt-3" role="region" tabIndex={0} aria-label="More run options">
             <OptionSection title="Task type and recipe">
               <OptionMenu ariaLabel="Task type" disabled={busy} icon={<Sparkles size={14} />} onChange={chooseTaskIntent} options={PERSONAS.map((persona) => ({ value: persona.id, label: persona.label, description: persona.description }))} title="Choose a task guide" value={taskIntent} />
               {activeRecipes.length > 1 && <OptionMenu ariaLabel="Recipe" disabled={busy} icon={<ListChecks size={14} />} onChange={(value) => { const recipe = activeRecipes.find((entry) => entry.id === value); if (recipe) chooseRecipe(recipe); }} options={activeRecipes.map((recipe) => ({ value: recipe.id, label: recipe.label, description: recipe.description }))} title={`Choose the kind of ${activePersona.label.toLowerCase()} task`} value={activeRecipe?.id ?? activeRecipes[0]?.id ?? ''} />}
@@ -2897,7 +2897,16 @@ export function WorkspaceView({
               {architect.split.enabled && <ArchitectParticipation mode={architect.split.participation ?? 'automatic'} onChange={architect.setParticipation} disabled={busy || running} />}
               <ArchitectRow state={architect} disabled={busy || running} />
             </OptionSection>
-
+            {selectedAutonomy === 'custom' && activeProject && (
+              <div className="permission-grid">
+                {PERMISSIONS.map((permission) => (
+                  <label key={permission.key} title={permission.description}>
+                    <Switch checked={Boolean(projectPreferences?.customPermissions?.[permission.key])} onChange={(event) => void togglePermission(permission.key, event.target.checked)} />
+                    <span><strong>{permission.label}</strong><small>{permission.description}</small></span>
+                  </label>
+                ))}
+              </div>
+            )}
           </div>}
         </Composer>
         {isAutoLikeIntent(taskIntent) && autoAccessNote(selectedAutonomy) && (
@@ -2908,16 +2917,6 @@ export function WorkspaceView({
         )}
         {taskIntent === 'build' && selectedAutonomy === 'plan' && (
           <p className="composer-task-guidance" role="note">With Plan only access, KAI can plan this build but cannot edit files.</p>
-        )}
-        {advancedComposerOpen && selectedAutonomy === 'custom' && activeProject && (
-          <div className="permission-grid">
-            {PERMISSIONS.map((permission) => (
-              <label key={permission.key} title={permission.description}>
-                <Switch checked={Boolean(projectPreferences?.customPermissions?.[permission.key])} onChange={(event) => void togglePermission(permission.key, event.target.checked)} />
-                <span><strong>{permission.label}</strong><small>{permission.description}</small></span>
-              </label>
-            ))}
-          </div>
         )}
         <div className="composer-status-line">
           <UiButton type="button" aria-expanded={composerStatusOpen} onClick={() => setComposerStatusOpen((open) => !open)}><ChevronDown size={12} className={composerStatusOpen ? 'rotate-180' : ''} /> {awaitingApproval || (activity.kind === 'waiting' && !activity.label.startsWith('Waiting on Mac')) ? 'Needs you' : running && activity.kind === 'waiting' ? activity.label : running ? 'Running' : 'Ready'} · {split ? `${workingRole === 'architect' ? 'Architect' : 'Implementer'} · ${roleText(workingTarget)}` : `${apiRun ? 'API' : 'CLI'} · ${runLabel}`}</UiButton>

@@ -1083,6 +1083,15 @@ div.composer > .plan-strip .plan-strip-head { justify-content: flex-start; text-
 .context-popover-list > button:disabled { opacity: 0.5; cursor: default; }
 .context-popover .context-file-search { margin: 0 2px; }
 .context-popover .context-file-results { min-height: 0; max-height: 168px; }
+/* The composer never runs off the bottom of a short window. The transcript gives up its room first (it starts from
+   nothing and takes what is left), then the open run options scroll inside the box, so the message, the Send and Stop
+   buttons and the status line stay on screen whatever is open. */
+.workspace-view > .conversation-canvas { flex: 1 1 0; }
+.workspace-view > div.composer { flex: 0 1 auto; min-height: 0; }
+div.composer:has(> .kai-composer > .composer-run-options) > * { flex-shrink: 0; }
+div.composer > .kai-composer:has(> .composer-run-options) { display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; }
+.kai-composer:has(> .composer-run-options) > * { flex-shrink: 0; }
+.kai-composer > .composer-run-options { flex: 0 1 auto; min-height: 0; max-height: 50vh; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .composer-drop-target { outline: 2px dashed var(--accent); outline-offset: -4px; }
 .attachment-file-tile { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border-radius: 6px; color: var(--accent); background: var(--selection); }
 .composer-attachments { margin-bottom: 8px; }

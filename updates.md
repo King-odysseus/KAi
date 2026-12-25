@@ -12,6 +12,7 @@
 - **An approval clears the count of earlier failures.** The run asks you when nothing new is getting done, not because of trouble in steps already approved.
 - **A stronger model gets one turn** when a local builder is stuck, before you are asked: the Fallback, or else the Architect's model.
 - **A model reviewing its own work is a last resort, and is said.** The split warns when the Fallback shares the Architect's account, since both then run out together.
+- **The composer fits a small window.** With its options open it ran off the bottom, and the last rows could not be reached. The options now scroll inside the box, and the message, Send, Stop and the status line stay on screen.
 - **Key files:** `apps/desktop/src/main/architect-loop.ts`, `architect-reply.ts`, `architect-ledger.ts`, `review-evidence.ts`, `auto-session.ts`; `packages/contracts/src/forgiving.ts`
 - **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
 
