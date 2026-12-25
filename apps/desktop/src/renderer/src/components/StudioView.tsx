@@ -18,6 +18,7 @@ import { buildFoundationPrompt, buildPagePrompt, filterScreens, parseFlows, pars
 import { Markdown } from './Markdown';
 import { AssistantMarkdown, ThinkingBox } from './AssistantMarkdown';
 import { useModelStream } from '../use-model-stream';
+import { ChatJumpButtons } from './ChatJumpButtons';
 import {
   ARTIFACT_KINDS,
   ARTIFACT_PATHS,
@@ -3216,6 +3217,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                 {open.length === 0 && !state.pending && <p className="studio-note">No questions this round.</p>}
                 {busy === 'answer' && <div className="studio-bubble ai"><Loader2 className="spin" size={13} /> Thinking about what to ask next…</div>}
                 <div ref={threadEnd} />
+                <ChatJumpButtons userSelector=".studio-bubble.user" />
               </div>
               {(open[step] !== undefined || correcting !== null) && (
                 <div className="studio-reply">
@@ -3855,6 +3857,7 @@ export function StudioView({ activeProject, projects: desktopProjects, planReque
                     </p>
                   </div>
                 )}
+                <ChatJumpButtons userSelector=".studio-chat-message.user" />
               </div>
               <div className="studio-chat-dock">
                 <div className="studio-chat-intents" role="group" aria-label="What do you want to do?">

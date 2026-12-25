@@ -344,7 +344,8 @@ export function ArchitectStatusLine({ status }: { status: ArchitectStatus | null
   if (!status) return null;
   const active = ARCHITECT_ACTIVE.has(status.phase);
   if (!active && dismissed === status.updatedAt) return null;
-  const who = status.role === 'architect' ? `Architect · ${status.architectLabel}` : status.role === 'implementer' ? `Implementer · ${status.implementerLabel}` : 'Architect and Implementer';
+  // Both models are always named, the one working now in bold, so neither is mistaken for the composer's model.
+  const sides = ([['architect', 'Architect', status.architectLabel], ['implementer', 'Implementer', status.implementerLabel]] as const).filter(([, , label]) => label);
   const waiting = status.phase === 'waiting-for-you';
   const bad = status.phase === 'failed';
   // What each side last said, so the back-and-forth is visible: the Architect's guidance, then what the Implementer answered.
@@ -364,7 +365,10 @@ export function ArchitectStatusLine({ status }: { status: ArchitectStatus | null
     <div>
     <div className={`flex flex-wrap items-center gap-2 pt-1.5 text-xs ${bad ? 'text-[var(--failed)]' : 'text-[var(--text-muted)]'}`} role="status" aria-live="polite">
       {active && <Loader2 size={12} className="spin" aria-hidden="true" />}
-      <strong>{who}</strong>
+      {sides.map(([role, name, label], index) => {
+        const text = `${index ? '· ' : ''}${name}: ${label}`;
+        return status.role === role ? <strong key={role}>{text}</strong> : <span key={role}>{text}</span>;
+      })}
       <span>{status.message || PHASE_WORDS[status.phase]}{status.round > 0 && active ? ` · round ${status.round}` : ''}</span>
       {status.fallbackUsed && <span title="The Architect was not available, so its stand-in worked instead">· stand-in working</span>}
       {status.architectCostUsd + status.implementerCostUsd > 0 && (

@@ -14,6 +14,7 @@ import { Toggle } from './ui/Toggle';
 import { UiTextInput } from './UiTextInput';
 import { Composer, ComposerInput, ComposerPause, ComposerSend, ComposerStop, ComposerToolbar } from './ui/Composer';
 import { UiButton } from './UiButton';
+import { ChatJumpButtons } from './ChatJumpButtons';
 import { PromptWandButton, usePromptWand } from './PromptWand';
 
 /** What the person picked: let the Lead work it out, or force one kind of message. */
@@ -299,6 +300,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
         ))}
         {sending && <div className="studio-bubble ai">The Lead is working on it…</div>}
         <div ref={end} />
+        <ChatJumpButtons userSelector=".studio-bubble.user" />
       </div>
 
       <Composer

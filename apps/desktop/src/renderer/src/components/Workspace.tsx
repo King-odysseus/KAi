@@ -137,6 +137,8 @@ import { confirmDialog, promptDialog } from './AppDialog';
 import { deriveAgentActivity } from './AgentActivity';
 import { ActivityCard } from './ActivityCard';
 import { PlanPanel } from './PlanPanel';
+import { ChatJumpButtons } from './ChatJumpButtons';
+import { NoticeLine } from './NoticeLine';
 import { latestPlanItems } from '../plan-items';
 import { currentStep, deriveActivitySteps } from '../activity-steps';
 import { BlockedActionsStrip } from './BlockedActionsStrip';
@@ -2402,6 +2404,7 @@ export function WorkspaceView({
         {/* When the split run is parked on a decision, the question lives here in the conversation, after the last
             message, so it is read where the work is instead of crowded into the composer line. */}
         <ArchitectDecisionCard status={architectStatus} />
+        <ChatJumpButtons userSelector=".message.user" onLatest={() => { stickToBottomRef.current = true; }} />
       </div>
 
       <div className="composer">
@@ -2674,7 +2677,8 @@ export function WorkspaceView({
             if (files.length > 0) void attachComposerFiles(files);
           }}
         />
-        {activeProject && <PlanStrip projectId={activeProject.id} conversationId={activeConversation?.id ?? null} refreshKey={activeConversation?.updatedAt} />}
+        {/* One plan on screen: the strip stands in only when the thread has none to show. */}
+        {activeProject && currentPlan.length === 0 && <PlanStrip projectId={activeProject.id} conversationId={activeConversation?.id ?? null} refreshKey={activeConversation?.updatedAt} />}
         {activeProject && planAwaitsApproval && (
           <PlanApprovalBar
             projectId={activeProject.id}
@@ -3180,7 +3184,7 @@ function RunEventCardBase({ event, originalRequest, projectId, reviewMode, defau
     return <div className="run-event memory"><span>Memory</span><strong>{event.action.replace('_', ' ')}</strong><small>{event.summary}</small></div>;
   }
   if (event.type === 'notice') {
-    return <div className="run-event notice"><ShieldCheck size={12} /><span>{event.message}</span></div>;
+    return <div className="run-event notice"><ShieldCheck size={12} /><NoticeLine text={event.message} /></div>;
   }
   if (event.type === 'cost.update') {
     const details = [event.amountUsd != null ? `$${event.amountUsd.toFixed(4)}` : '', event.inputTokens != null ? `${event.inputTokens} in` : '', event.outputTokens != null ? `${event.outputTokens} out` : '', event.cachedInputTokens && event.inputTokens ? `${Math.min(100, Math.round((event.cachedInputTokens / event.inputTokens) * 100))}% cached${event.cacheSavedUsd ? `, saved $${event.cacheSavedUsd.toFixed(4)}` : ''}` : ''].filter(Boolean).join(' · ');
