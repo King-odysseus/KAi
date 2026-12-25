@@ -158,6 +158,7 @@ import { Select } from './ui/Select';
 import { Composer, ComposerInput, ComposerPause, ComposerSend, ComposerStop, ComposerToolbar } from './ui/Composer';
 import { IconButton } from './ui/IconButton';
 import { hasArchitectConversation } from '@kai/contracts';
+import { modelOf } from './architect-settings';
 import { ARCHITECT_ACTIVE, ArchitectChip, ArchitectParticipation, ArchitectRow, ArchitectStatusLine, ArchitectToggle, useArchitectSplit, useArchitectStatus } from './ArchitectControls';
 import { ArchitectDecisionCard } from './ArchitectDecisionCard';
 import { ActionsMenu } from './ui/ActionsMenu';
@@ -628,28 +629,48 @@ export function WorkspaceView({
   const selectedApiProvider = apiProviders.find((item) => `${item.provider}:${item.credentialId}` === selectedApiProviderKey);
   // The composer usage gauge: shown for every agent or provider that reports usage, even before its first reading.
   const providerSnapshots = useProviderUsage();
-  const usageSnapshot = providerSnapshots.find((snapshot) => snapshot.key === usageKeyFor(apiRun, selectedAgent, selectedApiProvider?.provider));
-  const usageGaugeVisible = apiRun || selectedAgent === 'claude' || selectedAgent === 'codex';
-  const usageGaugeRing = ringFor(usageSnapshot, Date.now());
-  const usageGaugeLabel = apiRun ? selectedApiProvider?.label || directApiCapability?.displayName || 'the API' : selectedCapability?.displayName || selectedAgent;
-  const usageGaugeTitle = usageSnapshot
-    ? chipFullTitle(usageSnapshot, Date.now()) ?? `No usage reading yet for ${usageGaugeLabel}. It appears after the next run.`
-    : `No usage reading yet for ${usageGaugeLabel}. It appears after the next run.`;
   // Acknowledged allowance warnings: the same window and level is not asked again until it resets or gets worse.
   const allowanceAckRef = useRef<Set<string>>(new Set());
   // The Architect / Implementer split: its own choices, remembered per tab and per window.
   const architect = useArchitectSplit({ conversationId: activeConversation?.id, recorded: activeConversation?.architect, windowId, capabilities: agentCapabilities });
   const architectStatus = useArchitectStatus(activeConversation?.id);
+  // With the split on, its roles say who runs: the composer's own agent and model play no part, so the screen
+  // follows the role working now, and the Implementer between runs.
+  const split = architect.split.enabled ? architect.split : null;
+  const workingRole = architectStatus && ARCHITECT_ACTIVE.has(architectStatus.phase) && architectStatus.role ? architectStatus.role : 'implementer';
+  const workingTarget = split ? split[workingRole] ?? split.implementer ?? null : null;
+  const roleText = (target: RoleTarget | null | undefined): string => {
+    if (!target) return 'not chosen';
+    const who = target.execution === 'cli'
+      ? agentCapabilities.find((agent) => agent.id === target.agent)?.displayName ?? target.agent ?? 'CLI'
+      : apiProviders.find((item) => item.provider === target.api?.provider)?.label ?? target.api?.provider ?? 'API';
+    const model = modelOf(target);
+    return model ? (target.execution === 'api' && model.startsWith('gateway/') ? model : `${who} ${model}`) : who;
+  };
+  const splitSummary = split ? `Architect: ${roleText(split.architect)} · Implementer: ${roleText(split.implementer)}` : '';
+  const gaugeApi = split ? workingTarget?.execution === 'api' : apiRun;
+  const gaugeAgent = split ? (workingTarget?.execution === 'cli' ? workingTarget.agent ?? selectedAgent : selectedAgent) : selectedAgent;
+  const gaugeProvider = split ? workingTarget?.api?.provider : selectedApiProvider?.provider;
+  const usageSnapshot = providerSnapshots.find((snapshot) => snapshot.key === usageKeyFor(gaugeApi, gaugeAgent, gaugeProvider));
+  // Your own gateway has no allowance to show.
+  const usageGaugeVisible = split
+    ? Boolean(workingTarget) && (gaugeApi ? gaugeProvider !== 'openai-compatible' : gaugeAgent === 'claude' || gaugeAgent === 'codex')
+    : apiRun || selectedAgent === 'claude' || selectedAgent === 'codex';
+  const usageGaugeRing = ringFor(usageSnapshot, Date.now());
+  const usageGaugeLabel = split ? roleText(workingTarget) : apiRun ? selectedApiProvider?.label || directApiCapability?.displayName || 'the API' : selectedCapability?.displayName || selectedAgent;
+  const usageGaugeTitle = usageSnapshot
+    ? chipFullTitle(usageSnapshot, Date.now()) ?? `No usage reading yet for ${usageGaugeLabel}. It appears after the next run.`
+    : `No usage reading yet for ${usageGaugeLabel}. It appears after the next run.`;
   const brainReady = settings.cognitive1.enabled;
   const profile = experienceProfile(settings.experienceLevel);
   const cliProxySupported = Boolean(selectedCapability?.supportsRoutes.includes('proxy'));
   const routeAvailable = apiRun || (cliProxySupported && proxyReady);
   const effectiveRoute = apiRun ? 'direct' : cliProxySupported ? selectedRoute : 'direct';
   // A signed-out CLI can still run through the proxy, which supplies its own key.
-  const ready = apiRun
+  const ready = split ? !architect.problem : apiRun
     ? Boolean(selectedApiProvider ? selectedApiProvider.available : directApiCapability?.available)
     : Boolean(selectedCapability?.available || (effectiveRoute === 'proxy' && selectedCapability?.state === 'signed_out'));
-  const unavailableReason = apiRun
+  const unavailableReason = split ? architect.problem ?? '' : apiRun
     ? selectedApiProvider?.unavailableReason ?? directApiCapability?.unavailableReason ?? 'Direct API status is unavailable.'
     : selectedCapability?.unavailableReason ?? 'No agent CLI is available.';
   const refineTarget = promptGuideReadiness?.ready
@@ -660,7 +681,9 @@ export function WorkspaceView({
   const refineReason = refineTarget
     ? null
     : promptGuideReadiness?.reason ?? directApiCapability?.unavailableReason ?? 'Checking the available model connection.';
-  const visibleModelLabel = effectiveRoute === 'proxy'
+  const visibleModelLabel = split
+    ? splitSummary
+    : effectiveRoute === 'proxy'
     ? settings.proxy.defaultModel || selectedCapability?.displayName || runAgent
     : apiRun
       ? selectedModel || selectedApiProvider?.defaultModel || directApiCapability?.model || selectedApiProvider?.label || 'Provider default'
@@ -2430,7 +2453,7 @@ export function WorkspaceView({
         )}
         {activeConversation && <BlockedActionsStrip conversationId={activeConversation.id} events={activeConversation.events} />}
         {/* A missing CLI is explained even before a project is open, so the user knows how to get it. */}
-        {(activeProject || (!apiRun && selectedCapability?.state === 'not_installed')) && !ready && (apiRun ? directApiCapability : selectedCapability) && (
+        {(activeProject || (!apiRun && selectedCapability?.state === 'not_installed')) && !split && !ready && (apiRun ? directApiCapability : selectedCapability) && (
           <div className="agent-setup-banner" role="status">
             <div className="agent-setup-copy">
               <strong>{apiRun ? 'API setup required' : setupTitle(selectedCapability!)}</strong>
@@ -2812,11 +2835,12 @@ export function WorkspaceView({
               <OptionMenu ariaLabel="Access level" disabled={busy} icon={<ShieldCheck size={13} />} onChange={onSelectAutonomy} options={ACCESS_OPTIONS} title="Choose how much access KAI has" value={selectedAutonomy} />
               <label className="ml-1 inline-flex shrink-0 items-center gap-1.5 text-xs text-[var(--text-muted)]" title={!activeConversation ? 'Open a conversation first (the + above), then turn this on' : selectedAutonomy === 'plan' ? 'Not available in Plan access' : 'Other command-line agents keep asking.'}><span>On its own</span><Switch checked={runOnItsOwn} disabled={!activeConversation || busy || selectedAutonomy === 'plan'} onChange={(event) => void changeRunOnItsOwn(event.target.checked)} /></label>
               <ArchitectChip state={architect} onOpen={() => setAdvancedComposerOpen(true)} />
-              {apiRun && apiProviders.length > 1 && <OptionMenu ariaLabel="API provider" disabled={busy} icon={<Cloud size={14} />} onChange={onSelectApiProvider} options={[...apiProviders].sort((left, right) => {
+              {!split && apiRun && apiProviders.length > 1 && <OptionMenu ariaLabel="API provider" disabled={busy} icon={<Cloud size={14} />} onChange={onSelectApiProvider} options={[...apiProviders].sort((left, right) => {
                 const isOwnedGateway = (item: LeadApiProviderChoice): boolean => item.provider === 'openai-compatible' && Boolean(item.baseUrl) && [settings.gatewayAwayUrl, settings.gatewayHomeUrl].includes(item.baseUrl ?? null);
                 return Number(isOwnedGateway(right)) - Number(isOwnedGateway(left)) || Number(right.tier === 'Local') - Number(left.tier === 'Local') || left.label.localeCompare(right.label);
               }).map((item) => ({ value: `${item.provider}:${item.credentialId}`, label: item.label, description: item.tier, disabled: !item.available }))} title="Provider for this conversation" value={selectedApiProviderKey} />}
-              {<OptionMenu ariaLabel="Model" disabled={busy} icon={<Cpu size={14} />} searchable starred={new Set(modelPicks.favorites)} onToggleStar={(model) => updateModelPicks((picks) => toggleFavorite(picks, model))} onChange={(value) => { if (value !== CUSTOM_MODEL) { chooseModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) chooseModel(typed); }); }} options={arrangeModelOptions(modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels, selectedApiProvider?.provider, selectedApiProvider?.defaultModel), modelPicks, modelTiers(modelLevels, apiRun ? selectedApiProvider?.provider : undefined), (value) => value !== '' && value !== CUSTOM_MODEL)} title="Model for this conversation" value={selectedModel} />}
+              {split && <UiButton type="button" className="composer-text-button max-w-[26rem]" title={`${splitSummary}. Change either under More run options.`} onClick={() => setAdvancedComposerOpen(true)}><Cpu size={14} aria-hidden="true" /><span className="truncate">{splitSummary}</span></UiButton>}
+              {!split && <OptionMenu ariaLabel="Model" disabled={busy} icon={<Cpu size={14} />} searchable starred={new Set(modelPicks.favorites)} onToggleStar={(model) => updateModelPicks((picks) => toggleFavorite(picks, model))} onChange={(value) => { if (value !== CUSTOM_MODEL) { chooseModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) chooseModel(typed); }); }} options={arrangeModelOptions(modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels, selectedApiProvider?.provider, selectedApiProvider?.defaultModel), modelPicks, modelTiers(modelLevels, apiRun ? selectedApiProvider?.provider : undefined), (value) => value !== '' && value !== CUSTOM_MODEL)} title="Model for this conversation" value={selectedModel} />}
               {usageGaugeVisible && (
                 <UiButton type="button" className={`composer-text-button usage-gauge ${usageGaugeRing.level}`} onClick={onOpenUsage} title={usageGaugeTitle}>
                   <UsageRing share={usageGaugeRing.share} level={usageGaugeRing.level} size={16} stroke={2.5} />
@@ -2854,9 +2878,10 @@ export function WorkspaceView({
               {activeRecipe?.id.startsWith('saved_') && <IconButton aria-label="Remove saved recipe" title="Remove this saved recipe" disabled={busy} onClick={() => void removeSavedRecipe(activeRecipe.id)} icon={<Trash2 size={14} />} />}
             </OptionSection>
             <OptionSection title="How it runs">
-              <OptionMenu ariaLabel="Route" tone={effectiveRoute === 'proxy' && !proxyReady ? 'unavailable' : undefined} disabled={busy || !routeAvailable} icon={<Route size={14} />} onChange={onSelectRoute} options={[{ value: 'direct', label: 'Direct' }, { value: 'proxy', label: proxyReady ? 'Proxy' : 'Proxy (not ready)', disabled: !routeAvailable || !proxyReady }]} title={!routeAvailable ? 'This agent does not support the Universal Proxy route' : proxyReady ? 'Choose direct provider access or the KAI Universal Proxy route' : 'Start Universal Proxy in Settings to use the proxy route'} value={effectiveRoute} />
+              {split && <p className="m-0 w-full text-xs text-[var(--text-muted)]">Set by Architect and Implementer below.</p>}
+              {!split && <><OptionMenu ariaLabel="Route" tone={effectiveRoute === 'proxy' && !proxyReady ? 'unavailable' : undefined} disabled={busy || !routeAvailable} icon={<Route size={14} />} onChange={onSelectRoute} options={[{ value: 'direct', label: 'Direct' }, { value: 'proxy', label: proxyReady ? 'Proxy' : 'Proxy (not ready)', disabled: !routeAvailable || !proxyReady }]} title={!routeAvailable ? 'This agent does not support the Universal Proxy route' : proxyReady ? 'Choose direct provider access or the KAI Universal Proxy route' : 'Start Universal Proxy in Settings to use the proxy route'} value={effectiveRoute} />
               <div className="mode-toggle" role="group" aria-label="Execution mode"><UiButton type="button" className={!apiRun ? 'active' : ''} aria-pressed={!apiRun} onClick={() => onSelectExecution('cli')} disabled={busy}>CLI</UiButton><UiButton type="button" className={apiRun ? 'active' : ''} aria-pressed={apiRun} onClick={() => onSelectExecution('api')} disabled={busy}>API</UiButton></div>
-              {!apiRun && <OptionMenu ariaLabel="Agent" tone={ready ? undefined : 'unavailable'} disabled={busy || running} icon={<Cpu size={14} />} onChange={onSelectAgent} options={agentCapabilities.map((agent) => ({ value: agent.id, label: `${agent.displayName}${setupSuffix(agent)}` }))} title={running ? 'The current run is using its original agent; stop it before switching' : (selectedCapability?.unavailableReason ?? 'Which agent works on this conversation')} value={selectedAgent} />}
+              {!apiRun && <OptionMenu ariaLabel="Agent" tone={ready ? undefined : 'unavailable'} disabled={busy || running} icon={<Cpu size={14} />} onChange={onSelectAgent} options={agentCapabilities.map((agent) => ({ value: agent.id, label: `${agent.displayName}${setupSuffix(agent)}` }))} title={running ? 'The current run is using its original agent; stop it before switching' : (selectedCapability?.unavailableReason ?? 'Which agent works on this conversation')} value={selectedAgent} />}</>}
               {reasoningLevels.length > 0 && <OptionMenu ariaLabel="Thinking effort" disabled={busy} icon={<Brain size={14} />} onChange={(value) => onSelectReasoning(value as ReasoningEffort | '')} options={[{ value: '', label: 'Effort: default' }, ...reasoningLevels.map((level) => ({ value: level, label: REASONING_LABEL[level] }))]} title="How hard the agent thinks on this conversation's next runs" value={selectedReasoning} />}
             </OptionSection>
             <OptionSection title="Replies and helpers">
@@ -2895,7 +2920,7 @@ export function WorkspaceView({
           </div>
         )}
         <div className="composer-status-line">
-          <UiButton type="button" aria-expanded={composerStatusOpen} onClick={() => setComposerStatusOpen((open) => !open)}><ChevronDown size={12} className={composerStatusOpen ? 'rotate-180' : ''} /> {awaitingApproval || (activity.kind === 'waiting' && !activity.label.startsWith('Waiting on Mac')) ? 'Needs you' : running && activity.kind === 'waiting' ? activity.label : running ? 'Running' : 'Ready'} · {apiRun ? 'API' : 'CLI'} · {runLabel}</UiButton>
+          <UiButton type="button" aria-expanded={composerStatusOpen} onClick={() => setComposerStatusOpen((open) => !open)}><ChevronDown size={12} className={composerStatusOpen ? 'rotate-180' : ''} /> {awaitingApproval || (activity.kind === 'waiting' && !activity.label.startsWith('Waiting on Mac')) ? 'Needs you' : running && activity.kind === 'waiting' ? activity.label : running ? 'Running' : 'Ready'} · {split ? `${workingRole === 'architect' ? 'Architect' : 'Implementer'} · ${roleText(workingTarget)}` : `${apiRun ? 'API' : 'CLI'} · ${runLabel}`}</UiButton>
           <span>{cost > 0 ? `$${cost.toFixed(4)} session` : activeConversation?.compaction ? `Context compacted ${relativeTime(activeConversation.compaction.createdAt)}` : activeConversation ? `${activeConversation.turns.length} messages` : 'New conversation'}</span>
           {limitPolicy && <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2" title={limitPolicy}>{limitPolicy}<UiButton type="button" className="composer-text-button" onClick={onOpenUsage}>Usage</UiButton></span>}
         </div>
