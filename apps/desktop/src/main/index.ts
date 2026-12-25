@@ -1777,6 +1777,7 @@ async function startApplication(): Promise<void> {
     await conversations.save({ ...conversation, activeAgent: composer.agent, execution: composer.execution, route: composer.route, autonomy: composer.autonomy });
   };
   const architectPorts = {
+    onItsOwn: async (conversationId: string) => (await conversations.get(conversationId))?.runOnItsOwn === true,
     ...architectConversationPorts(conversations, (conversationId) => desktopWindows.broadcast('app:conversation-changed', { conversationId })),
     runIsolated: async (request: AgentRunRequest, signal?: AbortSignal) => {
       const conversation = await conversations.get(request.conversationId);

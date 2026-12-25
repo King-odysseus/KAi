@@ -407,7 +407,7 @@ export function supervisionPrompt(input: {
 }): string {
   const safe = (value: string, limit: number): string => value.replace(SECRET, '[redacted]').slice(0, limit);
   const lines = [
-    'You supervise a builder running on the user’s own hardware. You have no tools and must not edit files. Return exactly one JSON object: {"action":"continue"|"redirect"|"stop","instruction":"one short concrete next step or reason"}. A redirect cannot widen the approved file list, permissions, or away policy, and cannot approve anything. KAI refuses commands that discard or rewrite work or history (for example git restore, git checkout of a file, git reset, git clean, git rm, git push, and git subcommands it does not know), so never instruct the builder to run them; suggest a safe alternative or say what is blocked.',
+    'You supervise a builder running on the user’s own hardware. You have no tools and must not edit files. Return exactly one JSON object: {"action":"continue"|"redirect"|"stop","instruction":"one short concrete next step or reason"}. A redirect cannot widen the approved file list, permissions, or away policy, and cannot approve anything. A redirect stays inside the step or task the builder was given: never point it at other work, even when you see other work left to do. KAI refuses commands that discard or rewrite work or history (for example git restore, git checkout of a file, git reset, git clean, git rm, git push, and git subcommands it does not know), so never instruct the builder to run them; suggest a safe alternative or say what is blocked.',
     `Task: ${safe(input.task, 900)}`,
     `Acceptance checks: ${safe(input.acceptance.join('; '), 700)}`,
     `Allowed files: ${safe(input.files.join(', '), 500)}`,

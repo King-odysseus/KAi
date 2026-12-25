@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ARCHITECT_VERDICT_SENTINEL, type ArchitectBrief, type ArchitectVerdict } from '@kai/contracts';
-import { dropDoneSteps, parseVerdict, settleVerdict, stepReviewNote, verdictRetryPrompt } from '../apps/desktop/src/main/architect-loop';
+import { dropDoneSteps, onItsOwnAnswer, parseVerdict, settleVerdict, stepReviewNote, verdictRetryPrompt } from '../apps/desktop/src/main/architect-loop';
 
 const revise = (patch: Partial<ArchitectVerdict> = {}): ArchitectVerdict => ({ verdict: 'revise', summary: 'Not yet.', corrections: [], ...patch });
 const brief: ArchitectBrief = {
@@ -29,6 +29,20 @@ describe('settleVerdict', () => {
     expect(settleVerdict(fix, true)).toBe(fix);
     const replan = revise({ verdict: 'replan' });
     expect(settleVerdict(replan, true)).toBe(replan);
+  });
+});
+
+describe('onItsOwnAnswer', () => {
+  const facts = { kind: 'rounds' as const, rounds: 6, unchangedTurns: 0, stuckReason: null, planAllDone: false, builderSaysDone: true, hasCorrections: true, lastVerdict: { verdict: 'revise', summary: 's', label: 'A' } };
+  it('finishes only on a done plan with nothing changing and no failed check', () => {
+    const still = { ...facts, unchangedTurns: 3, planAllDone: true };
+    expect(onItsOwnAnswer(still, false, 0)).toBe('finish');
+    expect(onItsOwnAnswer(still, true, 0)).toBeNull();
+    expect(onItsOwnAnswer({ ...still, planAllDone: false }, false, 0)).toBeNull();
+  });
+  it('carries on twice while work is moving, then asks', () => {
+    expect(onItsOwnAnswer(facts, false, 0)).toBe('continue');
+    expect(onItsOwnAnswer(facts, false, 2)).toBeNull();
   });
 });
 

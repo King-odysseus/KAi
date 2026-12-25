@@ -551,6 +551,16 @@ export function askSuggestion(facts: AskFact): 'finish' | 'continue' | null {
   return null;
 }
 
+/**
+ * What KAI answers its own round question with while the person has it running on its own, or null to ask them.
+ * Finish only when the plan is all done, nothing is changing and no check failed: the builder saying so is not enough.
+ * Continue only while files are still changing, and only twice in a run, so a circle still reaches the person.
+ */
+export function onItsOwnAnswer(facts: AskFact, checkFailed: boolean, continued: number): 'finish' | 'continue' | null {
+  if (facts.unchangedTurns >= 2) return facts.planAllDone && !checkFailed ? 'finish' : null;
+  return askSuggestion(facts) === 'continue' && continued < 2 ? 'continue' : null;
+}
+
 /** The `ask` field of the status: the facts of the parked question, inside the contract's caps. */
 export function askData(facts: AskFact): NonNullable<ArchitectStatus['ask']> {
   return {
@@ -723,6 +733,7 @@ export function planPrompt(task: string, label: string, workerLabel?: string, sm
     `[Architect · ${label}]`,
     'You are the Architect. Another agent, the Implementer, will write the code; you only plan. You are read-only: do not edit files or run commands that change anything. Read what you need to plan well.',
     `Task:\n${task}`,
+    'If a number or word in the request could mean two different things (for example "44 buttons" could be a count or a size), do not guess silently: say in "goal" which reading you took and why.',
     `Write a brief the Implementer can work from without asking you anything. Keep it short and concrete. Finish your reply with its own line:\n${ARCHITECT_BRIEF_SENTINEL} ${briefShape(workerLabel, smallBuilder)}`,
     'Every item in "doneChecks" must be something a reviewer can check against the files or a command, not a feeling.',
     TASK_SCOPE_NOTE,
@@ -1516,6 +1527,8 @@ ${ARCHITECT_BRIEF_SENTINEL} {"goal": "one or two sentences", "files": ["path/to/
 export interface ArchitectLoopPorts extends ArchitectCoachPorts {
   settings?(): Promise<AppSettings>;
   cancelAgent(conversationId: string): boolean;
+  /** True while the person has this conversation set to run on its own. */
+  onItsOwn?(conversationId: string): Promise<boolean>;
   /**
    * A bounded, read-only question asked in isolation: a fresh conversation the person's transcript never sees, no
    * tools, no saving, and cancelled when the run is. This is how the Architect reads a typed message or answers a
@@ -2618,6 +2631,8 @@ export class ArchitectLoop {
       // Rounds in a row whose tree did not change, and the builder's own last words, for the same question.
       let unchangedTurns = 0;
       let lastBuilderReply = '';
+      // Round questions KAI has answered for the person by carrying on.
+      let selfContinues = 0;
 
       for (;;) {
         if (stopped()) return this.settle(conversationId, owner, 'stopped', 'Stopped.');
@@ -2752,6 +2767,11 @@ export class ArchitectLoop {
         // A turn that changed nothing is only stuck when the review does not approve it: the job may have needed
         // no file edits, such as a rebuild, install, launch, check, commit or push.
         const changedNothing = unchanged && verdict.verdict !== 'approve';
+        // Said in words while it happens, with what it has cost, so a circle is seen before the round question.
+        if (changedNothing && unchangedTurns >= 2) {
+          const spent = this.state(conversationId).architectCostUsd + this.state(conversationId).implementerCostUsd;
+          this.record(conversationId, owner, null, `Why it is not finishing: ${unchangedTurns} rounds in a row changed no files${spent > 0 ? ` ($${spent.toFixed(2)} spent so far)` : ''}, and the review still asks: ${(verdict.corrections[0] ?? verdict.summary).slice(0, 200)}`);
+        }
         const stuck = stuckBefore || changedNothing;
         const reason = asked ? stuckReason(builtOutput) : looping ? 'its reply repeats the same paragraphs' : changedNothing ? 'its turn changed nothing in the project' : null;
         if (changedNothing) this.record(conversationId, owner, 'implementer', 'The Implementer\'s turn changed nothing in the project, so it is treated as stuck.');
@@ -2834,7 +2854,17 @@ export class ArchitectLoop {
             ? ` Last review (${lastVerdict.label}): ${lastVerdict.verdict.toLowerCase()} — ${lastVerdict.summary.trim().slice(0, 200)}`
             : '';
           const noChangeLine = unchangedTurns >= 2 ? ' The last turns changed no files; if the work was already done, choose Finish here.' : '';
-          const carryOn = await this.ask(conversationId, active, `${state.round} rounds without the Architect's approval.${lastReview}${noChangeLine} Continue, or finish here?`, await this.blockerOffer(input.projectId, builtOutput), askData(facts('rounds', reason)));
+          const own = await this.ports.onItsOwn?.(conversationId).catch(() => false)
+            ? onItsOwnAnswer(facts('rounds', reason), reviewed.check?.ran === true && reviewed.check.passed === false, selfContinues)
+            : null;
+          if (own === 'finish') {
+            return this.settle(conversationId, owner, 'finished', `Finished on its own: the plan is done and the last turns changed no files, but the Architect had not signed off.${lastReview}`, 'partial');
+          }
+          if (own === 'continue') {
+            selfContinues += 1;
+            this.record(conversationId, owner, null, `${state.round} rounds without approval; running on its own, so it carries on with the Architect's corrections.`);
+          }
+          const carryOn = own === 'continue' || await this.ask(conversationId, active, `${state.round} rounds without the Architect's approval.${lastReview}${noChangeLine} Continue, or finish here?`, await this.blockerOffer(input.projectId, builtOutput), askData(facts('rounds', reason)));
           if (!carryOn) return this.settle(conversationId, owner, active.controller.signal.aborted ? 'stopped' : 'finished', 'Finished at your request, without the Architect\'s approval.', active.controller.signal.aborted ? 'stopped' : 'partial');
           roundsSinceAsk = 0;
           askedThisRound = true;
