@@ -97,6 +97,7 @@ import { composerSettingsFor } from './components/composer-settings';
 import { TourGuide } from './components/TourGuide';
 import { TOUR_STORAGE_KEY, parseTourProgress, type TourProgress } from './tour-lessons';
 import { clamp, unwrap, type ViewId } from './types';
+import { rememberAgentModels } from './model-choices';
 import { liveOpenTabs, readOpenTabs, writeOpenTabs } from './open-tabs';
 import { rememberClosedTab, takeClosedTab } from './closed-tabs';
 import { usePersistentChoice, usePersistentFlag } from './persistent-choice';
@@ -516,6 +517,7 @@ export function App(): ReactNode {
   shortcutsRef.current = bootstrap?.settings.shortcuts ?? {};
   // U8: every message box in this window reads the chosen send key from here.
   setSendKey(bootstrap?.settings.sendKey);
+  rememberAgentModels(bootstrap?.settings.agentModelOptions);
   shortcutSheetOpenRef.current = shortcutSheetOpen;
 
   const activeProject = bootstrap?.projects.find((project) => project.id === bootstrap.activeProjectId) ?? null;

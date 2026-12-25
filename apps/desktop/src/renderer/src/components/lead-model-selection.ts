@@ -1,3 +1,4 @@
+import { cliModelChoices } from '../model-choices';
 import {
   CLI_MODEL_SUGGESTIONS,
   directProviderPreset,
@@ -157,7 +158,7 @@ export function buildLeadModelInventory(input: {
   }
   const cliAgents = configuredAgents.map((agent): LeadCliAgentChoice => {
     const models = agent.id in CLI_MODEL_SUGGESTIONS
-      ? [...CLI_MODEL_SUGGESTIONS[agent.id as keyof typeof CLI_MODEL_SUGGESTIONS]]
+      ? cliModelChoices(agent.id as keyof typeof CLI_MODEL_SUGGESTIONS)
       : [];
     const savedModel = input.settings.agentModels[agent.id];
     if (savedModel && !models.includes(savedModel)) models.unshift(savedModel);

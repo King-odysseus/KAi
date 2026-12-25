@@ -10,6 +10,16 @@ export const DIRECT_PROVIDER_FOR_AGENT: Partial<Record<AgentId, ProviderId>> = {
   gemini: 'google',
 };
 
+/** The models Codex itself downloaded and shows, from its own cache file; empty when the file is not as expected. */
+export function codexCachedModels(text: string): string[] {
+  try {
+    const list = (JSON.parse(text) as { models?: Array<{ slug?: unknown; visibility?: unknown }> }).models ?? [];
+    return list.flatMap((model) => (typeof model.slug === 'string' && model.slug.length <= 100 && model.visibility === 'list' ? [model.slug] : []));
+  } catch {
+    return [];
+  }
+}
+
 export interface AgentModelOptionsInput {
   agentIds: readonly AgentId[];
   /** The live model list for one agent, or null when its source is unavailable or not configured. */

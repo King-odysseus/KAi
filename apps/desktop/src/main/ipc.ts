@@ -93,7 +93,7 @@ import { balanceProviderFor, codexSessionsRoot, fetchDeepSeekBalance, fetchOpenR
 import { AGENT_ORDER, cliProxyEnvironment, supportsProxy, type AgentExecutionResult, type DesktopAgentRuntime } from './agent-runtime';
 import { launchDesktopApp } from './launch-app';
 import { createSpawnRunner, updateAgents } from './cli-autoupdate';
-import { refreshAgentModelOptions, resolveAgentModelCatalog } from './agent-models';
+import { refreshAgentModelOptions, resolveAgentModelCatalog, codexCachedModels } from './agent-models';
 import { brainProjectNote, resolveBrainProject, type BrainProjectResolution, type KnownBrainProject } from './brain-project';
 import { describeRunOutcome, outstandingLine } from './run-summary';
 import { planBriefingFor, readPlan } from './plan-store';
@@ -469,7 +469,14 @@ export async function refreshAgentModelOptionsNow(context: IpcContext): Promise<
     agentIds: AGENT_ORDER,
     chosenModels: settings.agentModels,
     previous: settings.agentModelOptions,
-    fetchModels: (agentId) => resolveAgentModelCatalog({
+    fetchModels: async (agentId) => {
+      // Codex keeps its own list on disk, so a new model shows up without a KAI release.
+      if (agentId === 'codex') {
+        const home = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex');
+        const models = codexCachedModels(await fs.readFile(path.join(home, 'models_cache.json'), 'utf8').catch(() => ''));
+        if (models.length) return providerModelCatalogSchema.parse({ provider: 'openai', models, source: 'live', fetchedAt: new Date().toISOString(), error: null });
+      }
+      return resolveAgentModelCatalog({
       agentId,
       settings,
       supportsProxy: supportsProxy(agentId),
@@ -503,7 +510,8 @@ export async function refreshAgentModelOptionsNow(context: IpcContext): Promise<
           observe,
         ),
       ),
-    }),
+      });
+    },
   });
   await context.settings.update((current) => ({ ...current, agentModelOptions: options }));
   return options;

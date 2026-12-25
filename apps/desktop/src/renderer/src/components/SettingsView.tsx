@@ -1,3 +1,4 @@
+import { cliModelChoices } from '../model-choices';
 import { reconcileSettingsDraft } from './settings-draft';
 
 import { Switch } from './ui/Switch';
@@ -12,7 +13,7 @@ import { ModelLevelsCard } from './ModelLevelsCard';
 import { SaveToBrainDialog } from './SaveToBrain';
 import { changedGroups, SETTINGS_GROUP_NAMES, updateForGroups, type SettingsGroup } from './settings-groups';
 import { ThemeColors } from './ThemeColors';
-import { ACCESS_LEVELS, GATEWAY_EFFORTS, capabilityBundleSchema, CLI_MODEL_SUGGESTIONS, cliApiKeyCredentialId, DIRECT_PROVIDER_ORDER, EXPERIENCE_PROFILES, experienceProfile, KAI_TERMINAL_MCP_SERVER_ID, KAI_WINDOW_MCP_SERVER_ID, OPENPENCIL_MCP_SERVER_ID, PLAYWRIGHT_MCP_SERVER_ID, WORK_LEVELS, WORK_LEVEL_LABEL, THEME_MODES, WEB_SEARCH_SOURCES, WEB_SEARCH_SOURCE_LABEL, directProviderPreset, isLocalProvider, localProviderGuide, nativeSearchProvider, pickLocalModel, searchCredentialId, gatewayContextFor, modelProbeGate } from '@kai/contracts';
+import { ACCESS_LEVELS, GATEWAY_EFFORTS, capabilityBundleSchema, cliApiKeyCredentialId, DIRECT_PROVIDER_ORDER, EXPERIENCE_PROFILES, experienceProfile, KAI_TERMINAL_MCP_SERVER_ID, KAI_WINDOW_MCP_SERVER_ID, OPENPENCIL_MCP_SERVER_ID, PLAYWRIGHT_MCP_SERVER_ID, WORK_LEVELS, WORK_LEVEL_LABEL, THEME_MODES, WEB_SEARCH_SOURCES, WEB_SEARCH_SOURCE_LABEL, directProviderPreset, isLocalProvider, localProviderGuide, nativeSearchProvider, pickLocalModel, searchCredentialId, gatewayContextFor, modelProbeGate } from '@kai/contracts';
 import type { AgentConfigImportPreview, AppSettings, ConnectorCatalogEntry, MemoryImprovementSuggestion, ProjectAutomation as ProjectAutomationSettings, ConfigBackup, CredentialStatus, DataLocation, LogEntry, ModelProbeInput, ModelProbeResult, ProviderModelCatalog, ServiceState, SettingsUpdate, WebSearchTestResult } from '@kai/contracts';
 import { confirmDialog } from './AppDialog';
 import { ModelField } from './ModelField';
@@ -745,7 +746,7 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
             <p className="settings-note">The model each CLI agent is asked to use when Auto model has none for the job. Leave a field empty to keep that CLI's own default (for example the model in ~/.codex/config.toml).</p>
             <div className="field-grid">
               {(['claude', 'codex', 'qwen', 'gemini', 'kimi'] as const).map((agent) => (
-                <ModelField key={agent} label={`${agent} model`} value={draft.agentModels[agent] ?? ''} models={CLI_MODEL_SUGGESTIONS[agent]} emptyLabel="CLI default" onChange={(value) => setAgentModel(agent, value)} />
+                <ModelField key={agent} label={`${agent} model`} value={draft.agentModels[agent] ?? ''} models={cliModelChoices(agent)} emptyLabel="CLI default" onChange={(value) => setAgentModel(agent, value)} />
               ))}
             </div>
           </div>
@@ -783,14 +784,14 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
                 <fieldset key={agent} className="auto-model-row">
                   <legend>{agent}</legend>
                   {WORK_LEVELS.map((level) => (
-                    <ModelField key={level} label={WORK_LEVEL_LABEL[level]} value={draft.autoModel.tiers[agent]?.[level] ?? ''} models={CLI_MODEL_SUGGESTIONS[agent]} emptyLabel="Unchanged" onChange={(value) => setTierModel(agent, level, value)} />
+                    <ModelField key={level} label={WORK_LEVEL_LABEL[level]} value={draft.autoModel.tiers[agent]?.[level] ?? ''} models={cliModelChoices(agent)} emptyLabel="Unchanged" onChange={(value) => setTierModel(agent, level, value)} />
                   ))}
                 </fieldset>
               ))}
             </div>}
             <NotificationToggle label="Fast mode" hint="Use a faster, lighter model for every run until you turn this off. The model you pick here replaces the run's normal model." checked={draft.fastMode} onChange={(fastMode) => setDraft({ ...draft, fastMode })} />
             {draft.fastMode && <div className="field-grid">
-              <ModelField label="Fast model" value={draft.fastModel ?? ''} models={CLI_MODEL_SUGGESTIONS[draft.defaultAgent] ?? []} emptyLabel="Choose a model" onChange={(value) => setDraft({ ...draft, fastModel: value.trim() ? value.trim() : null })} />
+              <ModelField label="Fast model" value={draft.fastModel ?? ''} models={cliModelChoices(draft.defaultAgent)} emptyLabel="Choose a model" onChange={(value) => setDraft({ ...draft, fastModel: value.trim() ? value.trim() : null })} />
             </div>}
           </div>
           <div className="settings-subsection">

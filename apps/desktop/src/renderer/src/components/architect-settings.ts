@@ -1,3 +1,4 @@
+import { cliModelChoices } from '../model-choices';
 import {
   CLI_MODEL_SUGGESTIONS,
   DIRECT_PROVIDER_ORDER,
@@ -262,7 +263,7 @@ export const CUSTOM_ROLE_MODEL = '__custom__';
 export function roleModelOptions(role: ArchitectRole, target: RoleTarget | null, live: readonly string[] | undefined): OptionMenuOption<string>[] {
   if (!target) return [{ value: '', label: 'Default' }];
   const suggestions: readonly string[] = target.execution === 'cli'
-    ? (target.agent && target.agent in CLI_MODEL_SUGGESTIONS ? CLI_MODEL_SUGGESTIONS[target.agent as keyof typeof CLI_MODEL_SUGGESTIONS] : [])
+    ? (target.agent && target.agent in CLI_MODEL_SUGGESTIONS ? cliModelChoices(target.agent) : [])
     : (live && live.length ? live : directProviderPreset(target.api!.provider).models);
   const current = modelOf(target);
   const known = new Set(suggestions);

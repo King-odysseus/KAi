@@ -1,3 +1,4 @@
+import { cliModelChoices } from '../model-choices';
 import { Textarea } from 'flowbite-react';
 import { AssistantMarkdown, ThinkingBox } from './AssistantMarkdown';
 import { Switch } from './ui/Switch';
@@ -6,7 +7,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  CLI_MODEL_SUGGESTIONS, CREW_ROLE_INFO, directProviderPreset, CREW_ROLE_KINDS, MAX_CREW_ROLES, MAX_SUB_AGENTS_PER_ROLE, buildCrewMorningSummary, buildReport, createDefaultCrewConfig, crewConfigSchema, crewTaskPassedProjectCheck, roleAccess, studioBriefChangeDiff,
+  CREW_ROLE_INFO, directProviderPreset, CREW_ROLE_KINDS, MAX_CREW_ROLES, MAX_SUB_AGENTS_PER_ROLE, buildCrewMorningSummary, buildReport, createDefaultCrewConfig, crewConfigSchema, crewTaskPassedProjectCheck, roleAccess, studioBriefChangeDiff,
 } from '@kai/contracts';
 import { apiChoices, targetFromValue, targetValue } from './architect-settings';
 import type { PersistedEvent, RoleTarget } from '@kai/contracts';
@@ -1031,7 +1032,7 @@ function CrewTab({ directApi, config, readOnly, capabilityOf, agentCapabilities,
                     {(proxyOk || choice === 'cli-proxy') && <option value="cli-proxy">Proxy (CLI)</option>}
                   </Select>
                 </label>
-                <ModelField labelClassName="workflow-field crew-field-wide" label="Model" disabled={readOnly} value={role.model ?? ''} models={choice === 'api' ? directProviderPreset(apiTarget.api!.provider).models : CLI_MODEL_SUGGESTIONS[role.agent]} emptyLabel={choice === 'api' ? 'Default for this provider' : 'Default for this agent'} onChange={(value) => onRole(role.id, { model: value.trim() || undefined })} />
+                <ModelField labelClassName="workflow-field crew-field-wide" label="Model" disabled={readOnly} value={role.model ?? ''} models={choice === 'api' ? directProviderPreset(apiTarget.api!.provider).models : cliModelChoices(role.agent)} emptyLabel={choice === 'api' ? 'Default for this provider' : 'Default for this agent'} onChange={(value) => onRole(role.id, { model: value.trim() || undefined })} />
                 {choice === 'api' && <label className="workflow-field"><span>Reasoning</span><Select disabled={readOnly} value={role.reasoning ?? 'default'} onChange={(event) => onRole(role.id, { reasoning: event.target.value === 'default' ? undefined : event.target.value as 'none' | 'low' })}><option value="default">Provider default</option><option value="none">None for routine tool steps</option><option value="low">Low for routine tool steps</option></Select></label>}
               </div>
               <div className="crew-subagents">
