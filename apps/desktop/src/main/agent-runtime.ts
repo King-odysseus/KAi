@@ -402,7 +402,7 @@ export class DesktopAgentRuntime {
     if (inFlight) return inFlight;
     const request = this.capability(id)
       .then((value) => {
-        this.capabilityCache.set(id, { value, expires: Date.now() + CAPABILITY_CACHE_MS });
+        if (value.state !== 'unavailable') this.capabilityCache.set(id, { value, expires: Date.now() + CAPABILITY_CACHE_MS });
         return value;
       })
       .finally(() => this.capabilityRequests.delete(id));
@@ -434,18 +434,22 @@ export class DesktopAgentRuntime {
       };
     }
 
-    const auth = id === 'kimi'
+    let auth: CommandInfo = id === 'kimi'
       ? { available: kimiSignedIn() }
-      : await commandInfo(id, command, definition.authArgs);
+      : await commandInfo(id, command, definition.authArgs, AUTH_CHECK_MS);
+    // A check that never answered says nothing about the account, so it is asked once more before anything is said.
+    if (auth.timedOut) auth = await commandInfo(id, command, definition.authArgs, AUTH_CHECK_MS);
     return {
       id,
       displayName: definition.displayName,
       available: auth.available,
-      state: auth.available ? 'ready' : 'signed_out',
+      state: auth.available ? 'ready' : auth.timedOut ? 'unavailable' : 'signed_out',
       version: info.version,
       unavailableReason: auth.available
         ? undefined
-        : `${definition.displayName} is installed but not signed in. Use Sign in to connect your account.`,
+        : auth.timedOut
+          ? `KAI could not check the ${definition.displayName} sign-in because it did not answer in time. Send your message again.`
+          : `${definition.displayName} is installed but not signed in. Use Sign in to connect your account.`,
       command,
       signInCommand: definition.signInCommand,
       installUrl: definition.installUrl,
@@ -1542,11 +1546,17 @@ async function launchDetachedSignIn(
   });
 }
 
+/** A sign-in check reads the account over the network, and a busy machine is slow to start the CLI at all. */
+const AUTH_CHECK_MS = 20_000;
+
+interface CommandInfo { available: boolean; version?: string; detail?: string; output?: string; timedOut?: boolean }
+
 async function commandInfo(
   agent: AgentId,
   command: string,
   args: string[],
-): Promise<{ available: boolean; version?: string; detail?: string; output?: string }> {
+  timeoutMs = 5_000,
+): Promise<CommandInfo> {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
       shell: process.platform === 'win32',
@@ -1556,7 +1566,7 @@ async function commandInfo(
     let output = '';
     let error = '';
     let settled = false;
-    const finish = (detail: { available: boolean; version?: string; detail?: string; output?: string }): void => {
+    const finish = (detail: CommandInfo): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -1564,8 +1574,8 @@ async function commandInfo(
     };
     const timer = setTimeout(() => {
       try { child.kill(); } catch { /* already exited */ }
-      finish({ available: false, detail: `${command} ${args.join(' ')} timed out.` });
-    }, 5_000);
+      finish({ available: false, detail: `${command} ${args.join(' ')} timed out.`, timedOut: true });
+    }, timeoutMs);
     timer.unref?.();
     child.stdout?.on('data', (chunk) => { output += chunk.toString(); });
     child.stderr?.on('data', (chunk) => { error += chunk.toString(); });

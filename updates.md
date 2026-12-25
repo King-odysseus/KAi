@@ -10,6 +10,7 @@
 - **Cloud supervision stays on the current step.**
 - **Chat:** long notices wrap and fold behind "more", "Latest" and "Your last message" buttons appear when you scroll up, the run line names both models, and the plan shows once.
 - **Models:** Claude Fable 5.2, Opus 5.6 and Sonnet 5.6 and the newer Codex models are in the menus; menus also take names from each provider's own list, including Codex's. Settings has **Check for new models**: DeepSeek reads web search results and you pick what to add.
+- **Sign-in check:** a slow command-line tool is no longer reported as signed out. The check waits 20 seconds, tries again, and says it could not check.
 
 ### Usage gauges that say something, and a question before a run on a nearly spent plan (1.3.85)
 
