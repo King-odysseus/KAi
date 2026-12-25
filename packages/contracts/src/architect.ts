@@ -171,6 +171,13 @@ export const architectVerdictSchema = z
      * approve that omits it is still a clean finish.
      */
     closing: z.string().trim().max(2_000).optional(),
+    /** One entry per "Done when" item: whether it holds, and the evidence the reviewer checked. */
+    checklist: z
+      .array(z.object({ item: z.string().trim().min(1).max(400), met: z.boolean(), evidence: z.string().trim().max(400).default('') }).strict())
+      .max(30)
+      .optional(),
+    /** When one step of a stepped brief is reviewed: problems that belong to later work, not to this step. */
+    laterIssues: z.array(z.string().trim().min(1).max(600)).max(20).optional(),
   })
   .strict();
 export type ArchitectVerdict = z.infer<typeof architectVerdictSchema>;

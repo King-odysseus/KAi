@@ -192,6 +192,48 @@ export function parseVerdict(output: string): ArchitectVerdict | null {
   return parsed.success ? scopeServerRules(parsed.data) : null;
 }
 
+/**
+ * The verdict the facts in it support. A "revise" that names nothing wrong is what kept a run going round: every item
+ * marked met with no correction is an approval, and on one step of a stepped brief, problems that all belong to later
+ * work do not fail the step.
+ */
+export function settleVerdict(verdict: ArchitectVerdict, stepMode: boolean): ArchitectVerdict {
+  if (verdict.verdict !== 'revise' || verdict.corrections.length > 0) return verdict;
+  const checklist = verdict.checklist ?? [];
+  const unmet = checklist.filter((entry) => !entry.met);
+  if (unmet.length) {
+    return { ...verdict, corrections: unmet.map((entry) => `Not met: ${entry.item}${entry.evidence ? ` (${entry.evidence})` : ''}`.slice(0, 600)) };
+  }
+  if (checklist.length) return { ...verdict, verdict: 'approve', summary: `${verdict.summary} (every Done when item was marked met)`.slice(0, 1_000) };
+  if (stepMode && verdict.laterIssues?.length) return { ...verdict, verdict: 'approve' };
+  return verdict;
+}
+
+/** Asked once when a review ends without a readable verdict line, before it is treated as a send-back. */
+export function verdictRetryPrompt(label: string, previous: string, withWorker: boolean): string {
+  return [
+    `[Architect · ${label}]`,
+    'Your review above ended without a readable verdict line.',
+    `Your review:\n${previous.slice(-1_500) || '(empty)'}`,
+    `Reply with only this line, nothing else:\n${ARCHITECT_VERDICT_SENTINEL} ${withWorker ? VERDICT_SHAPE_WITH_WORKER : VERDICT_SHAPE}`,
+  ].join('\n\n');
+}
+
+/**
+ * A new brief without the steps already approved, so a step-in cannot send the builder back to finished work and have
+ * the run start over from step one.
+ */
+export function dropDoneSteps(brief: ArchitectBrief, done: readonly string[]): ArchitectBrief {
+  if (!brief.steps?.length || !done.length) return brief;
+  const finished = done.map(normalizeText).filter(Boolean);
+  const left = brief.steps.filter((step) => {
+    const text = normalizeText(step);
+    return !finished.some((past) => past === text || (Math.min(past.length, text.length) >= 20 && (past.includes(text) || text.includes(past))));
+  });
+  if (left.length === brief.steps.length) return brief;
+  return { ...brief, steps: left.length ? left : undefined };
+}
+
 /** True when the Implementer asked for help with the exact marker. */
 export function implementerIsStuck(output: string): boolean {
   return output.includes(ARCHITECT_STUCK_SENTINEL);
@@ -584,7 +626,7 @@ export function briefWithinTask(brief: ArchitectBrief, task: string): { brief: A
 // ---------------------------------------------------------------------------------------------------------------------
 
 const BRIEF_SHAPE = `{"goal": "one or two sentences", "files": ["path/to/touch"], "avoid": ["things to leave alone"], "doneChecks": ["a checkable statement that must be true when done"], "checkCommand": "optional: one plain test or typecheck command, for example npm test", "oneTestCommand": "optional: the exact command that runs one test file here, with {file} where the path goes", "buildCommand": "optional: what must run before the tests see a change, when they read built output"}`;
-const VERDICT_SHAPE = `{"verdict": "approve" | "revise" | "replan", "summary": "one or two sentences", "corrections": ["a specific fix"], "brief": <a new brief, only for "replan">, "closing": <for "approve" only, the person's closing words: what was asked, what was done, what was checked, what is left>}`;
+const VERDICT_SHAPE = `{"verdict": "approve" | "revise" | "replan", "summary": "one or two sentences", "corrections": ["a specific fix"], "checklist": [{"item": "each Done when item, word for word", "met": true or false, "evidence": "file and line, command and exit code, or what the screenshot shows"}], "laterIssues": ["only when reviewing one step: a problem that belongs to later work"], "brief": <a new brief, only for "replan">, "closing": <for "approve" only, the person's closing words: what was asked, what was done, what was checked, what is left>}`;
 /** The brief and verdict shapes when a Worker is in the split: the brief may list routine steps, and a verdict may say its fixes are mechanical. */
 const BRIEF_SHAPE_WITH_WORKER = BRIEF_SHAPE.replace('"checkCommand"', '"routine": ["a mechanical step for the Worker, specific enough to do without judgement"], "checkCommand"');
 const VERDICT_SHAPE_WITH_WORKER = VERDICT_SHAPE.replace('"brief"', '"routine": true only when every correction is mechanical and the Worker may apply it, "brief"');
@@ -625,7 +667,7 @@ export function testCommandLines(brief: ArchitectBrief): string[] {
 export function stepReviewNote(brief: ArchitectBrief, step: { index: number; of: number } | undefined): string {
   if (!step) return '';
   const text = brief.steps?.[step.index]?.trim().replace(/\s+/g, ' ').slice(0, 200);
-  return `KAI's own check: this turn was step ${step.index + 1} of ${step.of} only${text ? ` ("${text}")` : ''}. Judge whether that step is done. Later steps have not run yet, so their absence is not a fault; do not send the work back for one.`;
+  return `KAI's own check: this turn was step ${step.index + 1} of ${step.of} only${text ? ` ("${text}")` : ''}. Judge only whether that step's change is in place in the project. It may have been done in an earlier round, so read the files: if the change is there, approve the step even though this turn changed nothing. Later steps have not run yet, so their absence is not a fault; do not send the work back for one. Put any problem that belongs to other work in "laterIssues", not in "corrections".`;
 }
 
 export function briefText(brief: ArchitectBrief): string {
@@ -850,6 +892,7 @@ export function reviewPrompt(brief: ArchitectBrief, task: string, material: stri
       '- "approve": every "Done when" item holds. Then write "closing": two to six plain sentences for the person, saying what they asked for, what was done, what was checked and how it came out (only claim a check passed if the evidence above shows it did), and anything left for them. This closing is what they read when the task ends, so it must be truthful and must not read as a cost or round report.',
       '- "revise": the approach is right but specific things are wrong; list them in "corrections", each one fixable on its own.',
       '- "replan": the approach itself is wrong or the Implementer is going in circles; give a new "brief".',
+      '- Fill "checklist" with every "Done when" item and whether it holds, with the evidence you checked (read the files, do not take the Implementer\'s word). "revise" must name at least one item that does not hold or one specific correction.',
       ...(withWorker ? ['A Worker model is available for mechanical fixes. For "revise", set "routine": true only if every correction is mechanical (a rename, a missing line, a listed edit); anything needing judgement stays with the Implementer.'] : []),
       `Finish your reply with its own line:\n${ARCHITECT_VERDICT_SENTINEL} ${withWorker ? VERDICT_SHAPE_WITH_WORKER : VERDICT_SHAPE}`,
     ].join('\n'),
@@ -1394,6 +1437,8 @@ ${ARCHITECT_BRIEF_SENTINEL} {"goal": "one or two sentences", "files": ["path/to/
     signal?: AbortSignal,
     /** The check, when the loop already ran it before asking for a review. */
     ranCheck?: BriefCheck | null,
+    /** True when the turn under review was one step of a stepped brief. */
+    stepMode = false,
   ): Promise<{ verdict: ArchitectVerdict; readable: boolean; label: string; fallbackUsed: boolean; costUsd: number; check: BriefCheck | null }> {
     await this.publishing(context, task);
     const rawMaterial = await this.ports.reviewMaterial(context.projectId).catch(() => '');
@@ -1404,7 +1449,14 @@ ${ARCHITECT_BRIEF_SENTINEL} {"goal": "one or two sentences", "files": ["path/to/
     const guard = testGuardNote(weakenedTestFlags(rawMaterial));
     const note = `${implementerNote.slice(-2_500) || '(none)'}\n\n${crossCheck.lines.join('\n')}${guard ? `\n\n${guard}` : ''}`;
     const answer = await this.ask(context, (label) => reviewPrompt(brief, task, material, note, label, check, splitWorker(context.split) !== null, context.publishNote), { splitRole: 'architect', taskText: task });
-    const parsed = parseVerdict(answer.output);
+    let read = parseVerdict(answer.output);
+    let costUsd = answer.costUsd;
+    if (!read) {
+      const again = await this.ask(context, (label) => verdictRetryPrompt(label, answer.output, splitWorker(context.split) !== null), { splitRole: 'architect', taskText: task });
+      costUsd += again.costUsd;
+      read = parseVerdict(again.output);
+    }
+    const parsed = read ? settleVerdict(read, stepMode) : null;
     // A failing check overrules an approval: the Architect read the diff, but the work does not do what the brief said.
     // So does a report that names changes the working tree does not have: an approval cannot rest on a claim nothing backs.
     const verdict = parsed && parsed.verdict === 'approve' && check?.ran && check.passed === false && !check.auto
@@ -1422,7 +1474,7 @@ ${ARCHITECT_BRIEF_SENTINEL} {"goal": "one or two sentences", "files": ["path/to/
         title: brief.goal,
         lines: [verdict.summary, ...verdict.corrections.map((correction) => `- ${correction}`)],
       });
-      return { verdict, readable: true, label: answer.label, fallbackUsed: answer.fallbackUsed, costUsd: answer.costUsd, check };
+      return { verdict, readable: true, label: answer.label, fallbackUsed: answer.fallbackUsed, costUsd, check };
     }
     // An unreadable verdict is not an approval. Sending it back with the Architect's own words is firmer than letting
     // unreviewed work through, and it is said in the log.
@@ -1432,7 +1484,7 @@ ${ARCHITECT_BRIEF_SENTINEL} {"goal": "one or two sentences", "files": ["path/to/
       readable: false,
       label: answer.label,
       fallbackUsed: answer.fallbackUsed,
-      costUsd: answer.costUsd,
+      costUsd,
       check,
     };
   }
@@ -2534,6 +2586,8 @@ export class ArchitectLoop {
 
       // What one round builds: the Implementer first, then the Worker for the brief's routine steps when there are any.
       let stepCursor = 0;
+      // Steps a review has approved, so no later brief sends the builder back to them.
+      const doneSteps: string[] = [];
       const turnsFor = (forBrief: ArchitectBrief): BuildTurn[] => {
         const steps = worker ? (forBrief.routine ?? []) : [];
         const stepped = context.smallBuilder && (forBrief.steps?.length ?? 0) >= 2;
@@ -2668,7 +2722,8 @@ export class ArchitectLoop {
           // The person's kept words travel with the work into the review too, so a correction is judged against.
           // A turn that changed nothing is reviewed like any other, with the fact stated so the approval needs a reason.
           let reviewedMaterial = kept ? `${builtOutput}\n\nThe person said during this round, and it holds: ${kept}` : builtOutput;
-          if (unchanged) reviewedMaterial += '\n\nKAI\'s own check: this turn left every file in the project exactly as it was. Approve only if the brief\'s work needed no file edits (for example it was a build, install, launch, check, commit or push and the turn shows it was done); otherwise send it back.';
+          if (unchanged && stepNote) reviewedMaterial += '\n\nKAI\'s own check: this turn left every file in the project exactly as it was. That is fine if this step\'s change was already in place from earlier work: read the files to confirm, and approve the step if so; otherwise send it back.';
+          else if (unchanged) reviewedMaterial += '\n\nKAI\'s own check: this turn left every file in the project exactly as it was. Approve only if the brief\'s work needed no file edits (for example it was a build, install, launch, check, commit or push and the turn shows it was done); otherwise send it back.';
           // A UI turn must say what it saw in the browser: the fact travels with the work, so the review judges the line itself.
           if (isUiTask(input.prompt, brief)) {
             const seen = seenLine(builtOutput);
@@ -2677,7 +2732,7 @@ export class ArchitectLoop {
               : '\n\nKAI\'s own check: the builder\'s report has no "SEEN:" line and no "NOT SEEN:" line.';
           }
           const reviewWords = [reviewedMaterial, stepNote, stepNotes ? `The builder's notes from its steps:\n${stepNotes}` : ''].filter(Boolean).join('\n\n');
-          reviewed = await this.coach.review(context, brief, input.prompt, reviewWords, active.controller.signal, precheck);
+          reviewed = await this.coach.review(context, brief, input.prompt, reviewWords, active.controller.signal, precheck, !!stepNote);
         }
         this.addCost(conversationId, 'architect', reviewed.costUsd);
         if (reviewed.check) {
@@ -2723,6 +2778,16 @@ export class ArchitectLoop {
           const approvedStep = turns.find((turn) => turn.step)?.step;
           if (approvedStep) await this.ports.tickStep?.(input.projectId, conversationId, approvedStep.index).catch(() => undefined);
           planDone += 1;
+          const approvedText = approvedStep ? brief.steps?.[approvedStep.index] : undefined;
+          if (approvedText) doneSteps.push(approvedText);
+          // Problems the step review found elsewhere become steps of their own, next in line.
+          const later = context.smallBuilder && approvedStep ? verdict.laterIssues ?? [] : [];
+          if (later.length && brief.steps) {
+            brief = { ...brief, steps: [...brief.steps.slice(0, stepCursor + 1), ...later.map((issue) => `Fix: ${issue}`.slice(0, 600)), ...brief.steps.slice(stepCursor + 1)].slice(0, 15) };
+            rememberRunBrief(conversationId, brief);
+            await writeSteps(brief);
+            this.record(conversationId, owner, 'architect', `The step passed; ${later.length} later issue${later.length === 1 ? ' was' : 's were'} added as ${later.length === 1 ? 'a step' : 'steps'}.`);
+          }
           if (context.smallBuilder && stepCursor + 1 < (brief.steps?.length ?? 0)) {
             stepCursor += 1;
             turns = turnsFor(brief);
@@ -2792,19 +2857,24 @@ export class ArchitectLoop {
               : `The Implementer has failed review ${revisionsInARow} times in a row. Latest problems: ${verdict.corrections.join('; ') || verdict.summary}`;
           // A replacement brief in the verdict is taken as it stands — inside the task's limits; otherwise the Architect is asked for one.
           if (verdict.verdict === 'replan' && verdict.brief) {
-            brief = this.coach.withinTaskLimits(context, verdict.brief, input.prompt);
+            brief = dropDoneSteps(this.coach.withinTaskLimits(context, verdict.brief, input.prompt), doneSteps);
             rememberRunBrief(conversationId, brief);
             stepCursor = 0;
             this.record(conversationId, owner, 'architect', 'New brief issued.');
           } else {
             const notes = context.smallBuilder ? scopedServerRule(await this.ports.stepNotes?.(input.projectId, conversationId).catch(() => '') ?? '') : '';
-            const why = drift ? `${whyBase}\n\n${drift}` : whyBase;
+            const why = [
+              whyBase,
+              drift,
+              doneSteps.length ? `Steps already approved, do not list them again:\n${doneSteps.map((step) => `- ${step}`).join('\n')}` : '',
+              verdict.corrections.length ? `Make the last review's corrections the first steps: ${verdict.corrections.join('; ')}` : '',
+            ].filter(Boolean).join('\n\n');
             // The person's kept words go with the step-in, so the new brief accounts for what they said.
             const withKept = kept ? `${why}\n\nThe person said during the run, and the new brief must account for it: ${kept}` : why;
             const stepped = await this.coach.stepIn(context, brief, input.prompt, notes ? `${withKept}\n\nWhat the builder noted in its steps:\n${notes}` : withKept);
             this.addCost(conversationId, 'architect', stepped.costUsd);
             if (stopped()) return this.settle(conversationId, owner, 'stopped', 'Stopped.');
-            brief = stepped.brief;
+            brief = dropDoneSteps(stepped.brief, doneSteps);
             stepCursor = 0;
             this.record(conversationId, owner, 'architect', stepped.readable ? `Stepped in with a new brief (${stepped.label}).` : 'Stepped in, but the new brief could not be read; the old one stands.');
           }
@@ -2816,10 +2886,12 @@ export class ArchitectLoop {
           continue;
         }
 
+        // A correction of one step is still that step: it is judged as the step, and its approval records it as done.
+        const currentStep = turns.find((turn) => turn.step)?.step;
         // Corrections the Architect calls mechanical go to the Worker; anything needing judgement stays with the Implementer.
         turns = worker && workerLabel && verdict.verdict === 'revise' && verdict.routine
-          ? [{ role: 'worker', prompt: workerCorrectionPrompt(verdict, brief, workerLabel) }]
-          : [{ role: 'implementer', prompt: correctionPrompt(verdict, brief, implementerLabel) }];
+          ? [{ role: 'worker', prompt: workerCorrectionPrompt(verdict, brief, workerLabel), step: currentStep }]
+          : [{ role: 'implementer', prompt: correctionPrompt(verdict, brief, implementerLabel), step: currentStep }];
       }
     } catch (error) {
       if (active.controller.signal.aborted || error instanceof RunStoppedError) return this.settle(conversationId, owner, 'stopped', 'Stopped.');
