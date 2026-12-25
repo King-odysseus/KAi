@@ -404,6 +404,34 @@ html[data-theme]:root .composer textarea {
   .usage-layout > .usage-table-card { grid-column: span 3; }
 }
 
+/* Plan and API limits: one card per agent or provider in a responsive grid, a ring gauge per card, and the
+   composer gauge that mirrors the selected run's tightest window. Room at the bottom of the page. */
+.usage-layout > .usage-providers { grid-column: 1 / -1; }
+.usage-providers-title .secondary-button { margin-left: auto; }
+.page-view.usage-view { padding-bottom: 48px; }
+.usage-layout { padding-bottom: 32px; }
+.usage-unpriced-note { margin: 0 20px 14px; padding: 10px 14px; border: 1px solid var(--border-soft); border-radius: 10px; }
+.usage-plan-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+.usage-plan-card { padding: 14px 16px; border: 1px solid var(--border-soft); border-radius: 12px; background: var(--bg-panel); }
+.usage-plan-head { display: flex; align-items: center; gap: 12px; }
+.usage-plan-head-copy { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.usage-plan-head-copy strong { color: var(--text); font-size: var(--text-chat); font-weight: var(--weight-title); }
+.usage-plan-updated { color: var(--text-dim); font-size: 11px; }
+.usage-plan-source { margin-left: auto; color: var(--text-dim); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }
+.usage-plan-ring-text { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text); font-size: 11px; font-weight: 600; }
+.usage-plan-windows { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: 8px; margin-top: 12px; }
+.usage-plan-window-label { color: var(--text-muted); font-size: 12px; }
+.usage-plan-window-amount { color: var(--text); font-size: 12px; text-align: right; white-space: nowrap; }
+.usage-plan-window-reset { grid-column: 1 / -1; color: var(--text-dim); font-size: 11px; }
+.usage-plan-window-bar.usage-plan-window-warning > span { background: var(--amber); }
+.usage-plan-window-bar.usage-plan-window-exceeded > span { background: var(--red); }
+.usage-plan-card .settings-note { margin: 10px 0 0; }
+.usage-gauge { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 12px; color: var(--text-muted); }
+.usage-gauge.warning { color: var(--amber); }
+.usage-gauge.exceeded { color: var(--red); }
+.usage-gauge.none { color: var(--text-dim); }
+.usage-gauge-window { color: var(--text-dim); }
+
 /* Projects follow their board: two roomy cards across, the full path on show, named buttons under it. */
 .project-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 14px 20px 24px; }
 .project-card { display: block; padding: 16px 18px; border-radius: 14px; }

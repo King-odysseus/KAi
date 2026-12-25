@@ -1,9 +1,10 @@
 import { AlertTriangle, Check, RefreshCw, Wallet } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DIRECT_PROVIDER_ORDER, directProviderPreset, isLocalProvider } from '@kai/contracts';
 import type { AppSettings, ProviderUsageSnapshot, SettingsUpdate, UsageBudget, UsageLimitStatus, UsageSummary } from '@kai/contracts';
 import { relativeTime, unwrap } from '../types';
-import { balanceText, formatReset, windowShare, windowSummary } from './provider-usage-view';
+import { balanceText, formatReset, isMissingUsageCard, resetPassedText, ringFor, usageCards, windowShare } from './provider-usage-view';
+import { UsageRing } from './UsageRing';
 
 import { Select } from './ui/Select';
 import { UiButton } from './UiButton';
@@ -26,12 +27,6 @@ export function useProviderUsage(): ProviderUsageSnapshot[] {
   return snapshots;
 }
 
-function usageWindowLevel(share: number): 'ok' | 'warning' | 'exceeded' {
-  if (share >= 1) return 'exceeded';
-  if (share >= 0.8) return 'warning';
-  return 'ok';
-}
-
 /** Plan and API allowance readings: one card per agent or provider, one bar per window, coloured on its own share. */
 function ProviderUsageSection(): ReactNode {
   const snapshots = useProviderUsage();
@@ -41,6 +36,7 @@ function ProviderUsageSection(): ReactNode {
     setRefreshing(true);
     void window.kaiDesktop.refreshProviderUsage().catch(() => undefined).finally(() => setRefreshing(false));
   }, []);
+  const cards = usageCards(snapshots);
 
   return (
     <section className="settings-section usage-providers">
@@ -48,42 +44,73 @@ function ProviderUsageSection(): ReactNode {
         <span>Plan and API limits</span>
         <UiButton type="button" className="secondary-button" disabled={refreshing} onClick={onRefresh}><RefreshCw size={13} /><span>Refresh</span></UiButton>
       </div>
-      {snapshots.length === 0 ? (
-        <p className="settings-note">No readings yet. Codex and Claude Code report their plan windows after a run; API providers report rate limits with each reply. DeepSeek and OpenRouter keys also show their balance.</p>
-      ) : (
-        <>
-          <div className="usage-limits">
-            {snapshots.map((snapshot) => (
-              <div key={snapshot.key} className={`usage-limit ${snapshot.level}`}>
-                <div className="usage-limit-head">
-                  <strong>{snapshot.label}</strong>
-                  <span className="usage-updated">updated {relativeTime(new Date(snapshot.observedAt).toISOString())}</span>
+      <div className="usage-plan-grid">
+        {cards.map((card) => {
+          if (isMissingUsageCard(card)) {
+            return (
+              <div key={card.key} className="usage-plan-card">
+                <div className="usage-plan-head">
+                  <UsageRing level="none" size={40} stroke={4} />
+                  <div className="usage-plan-head-copy">
+                    <strong>{card.label}</strong>
+                    <span className="usage-plan-updated">No reading yet</span>
+                  </div>
+                  <span className="usage-plan-source">Plan</span>
                 </div>
-                <div className="usage-window-rows">
-                  {snapshot.windows.map((window) => {
-                    const share = windowShare(window);
-                    const reset = formatReset(window.resetsAt, now);
-                    return (
-                      <div key={window.id} className={`usage-window-line ${usageWindowLevel(share ?? 0)}`}>
-                        <span className="usage-window-line-text">{windowSummary(window)}{reset ? ` · ${reset}` : ''}</span>
-                        {share !== undefined && (
-                          <div className="usage-bar" role="img" aria-label={`${snapshot.label} ${window.label} ${Math.round(share * 100)}% used`}><span style={{ width: `${Math.min(100, share * 100)}%` }} /></div>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {snapshot.balance && (
-                    <div className="usage-window-line">
-                      <span className="usage-window-line-text">Balance {balanceText(snapshot.balance)}</span>
-                    </div>
-                  )}
-                </div>
+                <p className="settings-note">Shows after the next {card.label} run.</p>
               </div>
-            ))}
-          </div>
-          <p className="settings-note">Anthropic and OpenAI do not report a prepaid balance; the budget limits below estimate spend instead.</p>
-        </>
-      )}
+            );
+          }
+          const snapshot = card;
+          const ring = ringFor(snapshot, now);
+          return (
+            <div key={snapshot.key} className="usage-plan-card">
+              <div className="usage-plan-head">
+                <UsageRing share={ring.share} level={ring.level} size={40} stroke={4}>
+                  <span className="usage-plan-ring-text">{ring.text}</span>
+                </UsageRing>
+                <div className="usage-plan-head-copy">
+                  <strong>{snapshot.label}</strong>
+                  <span className="usage-plan-updated">updated {relativeTime(new Date(snapshot.observedAt).toISOString())}</span>
+                </div>
+                <span className="usage-plan-source">{snapshot.source === 'cli' ? 'Plan' : 'API'}</span>
+              </div>
+              <div className="usage-plan-windows">
+                {snapshot.windows.map((window) => {
+                  const share = windowShare(window);
+                  const reset = window.resetPassed ? resetPassedText(window, now) : formatReset(window.resetsAt, now);
+                  const level = window.resetPassed || share === undefined ? 'ok' : share >= 1 ? 'exceeded' : share >= 0.8 ? 'warning' : 'ok';
+                  const amount = typeof window.usedPercent === 'number'
+                    ? `${Math.round(window.usedPercent)}% used`
+                    : typeof window.remaining === 'number' && typeof window.limit === 'number'
+                      ? `${window.remaining.toLocaleString()} / ${window.limit.toLocaleString()} left`
+                      : typeof window.remaining === 'number'
+                        ? `${window.remaining.toLocaleString()} left`
+                        : '';
+                  return (
+                    <Fragment key={window.id}>
+                      <span className="usage-plan-window-label">{window.label}</span>
+                      {share !== undefined ? (
+                        <div className={`usage-bar usage-plan-window-bar usage-plan-window-${level}`} role="img" aria-label={`${snapshot.label} ${window.label} ${Math.round(share * 100)}% used`}><span style={{ width: `${Math.min(100, share * 100)}%` }} /></div>
+                      ) : <span />}
+                      <span className="usage-plan-window-amount">{amount}</span>
+                      {reset && <span className="usage-plan-window-reset">{reset}</span>}
+                    </Fragment>
+                  );
+                })}
+                {snapshot.balance && (
+                  <Fragment key="balance">
+                    <span className="usage-plan-window-label">Balance</span>
+                    <span />
+                    <span className="usage-plan-window-amount">{balanceText(snapshot.balance)}</span>
+                  </Fragment>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="settings-note">Anthropic and OpenAI do not report a prepaid balance; the budget limits below estimate spend instead.</p>
     </section>
   );
 }
@@ -178,7 +205,7 @@ export function UsageView({ settings, activeConversationId, busy, onSave }: { se
 
   return (
     <div className="page-view usage-view">
-      <PageHeader title="Usage" detail="Estimated spend from paid API runs only. Claude and Codex subscription usage is never counted." actions={<><UiButton type="button" className="secondary-button" onClick={() => void refresh()}><RefreshCw size={14} /><span>Refresh</span></UiButton></>} />
+      <PageHeader title="Usage" detail="Estimated spend from paid API runs only. Plan limits for Claude Code and Codex are under Plan and API limits." actions={<><UiButton type="button" className="secondary-button" onClick={() => void refresh()}><RefreshCw size={14} /><span>Refresh</span></UiButton></>} />
       {error && <div className="workbench-error" role="alert">{error}</div>}
 
       <div className="metric-strip usage-metrics">
@@ -190,7 +217,7 @@ export function UsageView({ settings, activeConversationId, busy, onSave }: { se
         <div className="metric"><span className="metric-icon"><Wallet size={16} /></span><div><small>Unpriced runs</small><strong>{summary?.unpricedRuns ?? 0}</strong></div></div>
       </div>
       {summary && summary.unpricedRuns > 0 && (
-        <p className="settings-note">Some runs used a model with no known price, so they count as $0. Their token counts are still listed below.</p>
+        <p className="settings-note usage-unpriced-note">Some runs used a model with no known price, so they count as $0. Their token counts are still listed below.</p>
       )}
 
       <div className="usage-layout">
@@ -260,8 +287,9 @@ export function UsageView({ settings, activeConversationId, busy, onSave }: { se
   );
 }
 
-/** 1,234 as "1.2K", 2,500,000 as "2.5M": the table rows carry the exact counts. */
+/** 1,234 as "1.2K", 2,500,000 as "2.5M", 1,400,000,000 as "1.4B": the table rows carry the exact counts. */
 function formatTokens(value: number): string {
+  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)}B`;
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
   return String(value);

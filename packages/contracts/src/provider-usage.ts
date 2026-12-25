@@ -10,6 +10,7 @@ export const providerUsageWindowSchema = z
     limit: z.number().optional(),
     unit: z.enum(['percent', 'requests', 'tokens']).optional(),
     resetsAt: z.number().optional(),
+    resetPassed: z.boolean().optional(),
   })
   .strict();
 

@@ -2,6 +2,16 @@
 
 ## 2026-12-25
 
+### Usage gauges that say something, and a question before a run on a nearly spent plan (1.3.85)
+
+- **A usage gauge in the composer**, next to the model: a ring with the tightest window, for example "44% Week". It shows for Claude Code, Codex and API runs even before the first reading (grey "–"), turns amber from 80% and red at 100%, and opens the Usage page.
+- **Claude Code now shows its percentages.** Claude reports its 5-hour and weekly windows as a list; KAI read only the top line and so stored Claude with no number.
+- **Plan and API limits redone:** one card per agent with a ring gauge, a Plan or API tag, and aligned rows (window, bar, "31% used", reset time). Claude Code and Codex always have a card ("No reading yet" until their first run). A window that has reset now says "reset at 07:58 · updates after the next run" instead of vanishing.
+- **Before a run on a nearly spent plan**, the composer asks: "Codex has used 92% of its 5h allowance. It resets 14:02." Start anyway, or cancel and switch agent. It asks once per window and never blocks.
+- **Usage page tidied:** the unpriced-runs note sits inside the page instead of clipped at the edge, the page has room at the bottom, and token totals read in billions (23.1B, not 23141.6M).
+- **Key files:** `apps/desktop/src/main/provider-usage.ts`; `apps/desktop/src/renderer/src/components/UsageView.tsx`, `UsageRing.tsx`, `provider-usage-view.ts`, `Workspace.tsx`, `ui-upgrade.css`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### How much of your plan and API allowance is left (1.3.84)
 
 - **Plan and API limits** at the top of the Usage page. Codex shows its 5-hour and weekly windows from its own session log, Claude Code shows the windows it reports while it runs, and API providers show the requests and tokens left from the rate-limit headers on each reply. Each window has a bar, a reset time and when it was last read; amber from 80%, red at 100%.

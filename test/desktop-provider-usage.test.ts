@@ -182,6 +182,43 @@ describe('parseClaudeRateLimitEvent', () => {
     expect(snapshot!.windows[0].resetsAt).toBe(Date.parse('2026-12-30T00:00:00Z'));
   });
 
+  it('builds one window per unifiedWindows entry from a real event', () => {
+    const snapshot = parseClaudeRateLimitEvent(
+      {
+        type: 'rate_limit_event',
+        rate_limit_info: {
+          status: 'allowed',
+          resetsAt: 1798230000,
+          rateLimitType: 'five_hour',
+          overageStatus: 'rejected',
+          isUsingOverage: false,
+          unifiedWindows: {
+            five_hour: { utilization: 0.31, resetsAt: 1798230000, status: 'allowed' },
+            seven_day: { utilization: 0.44, resetsAt: 1798272000, status: 'allowed' },
+          },
+          usageScopes: { others: {} },
+        },
+      },
+      1_700_000_000_000,
+    );
+    expect(snapshot).not.toBeNull();
+    expect(snapshot!.key).toBe('cli:claude');
+    expect(snapshot!.label).toBe('Claude Code');
+    expect(snapshot!.windows).toHaveLength(2);
+    expect(snapshot!.windows[0]).toMatchObject({ id: 'five_hour', label: '5h', usedPercent: 31, resetsAt: 1_798_230_000_000 });
+    expect(snapshot!.windows[1]).toMatchObject({ id: 'seven_day', label: 'Week', usedPercent: 44, resetsAt: 1_798_272_000_000 });
+    expect(snapshot!.level).toBe('ok');
+  });
+
+  it('falls back to one window when unifiedWindows is absent', () => {
+    const snapshot = parseClaudeRateLimitEvent(
+      { type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.31, resetsAt: 1798230000 } },
+      1,
+    );
+    expect(snapshot!.windows).toHaveLength(1);
+    expect(snapshot!.windows[0].id).toBe('five_hour');
+  });
+
   it('returns null for anything that is not a rate_limit_event', () => {
     expect(parseClaudeRateLimitEvent(null, 1)).toBeNull();
     expect(parseClaudeRateLimitEvent({ type: 'assistant' }, 1)).toBeNull();
@@ -331,7 +368,7 @@ describe('ProviderUsageStore', () => {
     expect(store.get('cli:claude')!.balance).toEqual({ amount: 4, currency: 'USD' });
   });
 
-  it('drops windows whose reset has passed, omitting empty snapshots without a balance', async () => {
+  it('flags reset-passed windows instead of dropping them, and keeps every snapshot', async () => {
     const now = 1_700_000_000_000;
     const store = new ProviderUsageStore(path.join(await tempDir(), 'usage.json'), () => now);
     await store.load();
@@ -342,16 +379,24 @@ describe('ProviderUsageStore', () => {
       windows: [{ id: 'primary', label: '5h', usedPercent: 10, unit: 'percent', resetsAt: now - 1000 }],
       observedAt: now,
     });
-    expect(store.list()).toHaveLength(0);
     await store.record({
       key: 'api:anthropic',
       source: 'api',
       label: 'Anthropic API',
-      windows: [{ id: 'requests', label: 'Requests', limit: 10, remaining: 9 }],
+      windows: [{ id: 'requests', label: 'Requests', limit: 10, remaining: 2, unit: 'requests', resetsAt: now - 1000 }],
       observedAt: now,
     });
-    expect(store.list()).toHaveLength(1);
-    expect(store.list()[0].key).toBe('api:anthropic');
+    const listing = store.list();
+    expect(listing.map((snapshot) => snapshot.key)).toEqual(['api:anthropic', 'cli:codex']);
+    const codex = listing[1].windows[0];
+    expect(codex.resetPassed).toBe(true);
+    expect(codex.usedPercent).toBe(0);
+    expect(codex.resetsAt).toBe(now - 1000);
+    expect(listing[1].level).toBe('ok');
+    const anthropic = listing[0].windows[0];
+    expect(anthropic.resetPassed).toBe(true);
+    expect(anthropic.remaining).toBe(10);
+    expect(anthropic.resetsAt).toBe(now - 1000);
   });
 
   it('notifies listeners on record', async () => {

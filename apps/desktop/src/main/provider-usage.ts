@@ -30,6 +30,8 @@ export function reportProviderUsage(partial: Omit<ProviderUsageSnapshot, 'level'
 export function usageLevel(windows: ProviderUsageWindow[], balance?: { amount: number; currency: string }): ProviderUsageSnapshot['level'] {
   let worst = 0;
   for (const window of windows) {
+    // A window whose reset already passed has reopened, so it counts as nothing.
+    if (window.resetPassed) continue;
     let share: number;
     if (typeof window.usedPercent === 'number') share = window.usedPercent / 100;
     else if (typeof window.limit === 'number' && typeof window.remaining === 'number' && window.limit > 0)
@@ -163,7 +165,23 @@ function claudeResetsAt(value: unknown): number | undefined {
   return undefined;
 }
 
-/** Reads Claude CLI's `rate_limit_event` stream line into a one-window snapshot, or null when it is not one. */
+/** One window from the unifiedWindows object: a fraction or percent utilization, an ISO, seconds or ms reset. */
+function claudeUnifiedWindow(key: string, entry: unknown): ProviderUsageWindow | null {
+  if (!entry || typeof entry !== 'object') return null;
+  const raw = entry as Record<string, unknown>;
+  const window: ProviderUsageWindow = { id: key, label: CLAUDE_RATE_TYPES[key] ?? key, unit: 'percent' };
+  if (typeof raw.utilization === 'number' && Number.isFinite(raw.utilization)) {
+    window.usedPercent = Math.min(Math.max(raw.utilization <= 1 ? raw.utilization * 100 : raw.utilization, 0), 100);
+  } else if (raw.status === 'rejected') {
+    window.usedPercent = 100;
+  }
+  const resets = claudeResetsAt(raw.resetsAt ?? raw.resets_at);
+  if (resets !== undefined) window.resetsAt = resets;
+  return window;
+}
+
+/** Reads Claude CLI's `rate_limit_event` stream line into a snapshot, or null when it is not one.
+ * The real events carry a unifiedWindows object with one entry per window; without it there is one window. */
 export function parseClaudeRateLimitEvent(value: unknown, observedAt: number): ProviderUsageSnapshot | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
@@ -172,18 +190,26 @@ export function parseClaudeRateLimitEvent(value: unknown, observedAt: number): P
   if (!info || typeof info !== 'object') return null;
   const inner = info as Record<string, unknown>;
 
-  const id = typeof inner.rateLimitType === 'string' ? inner.rateLimitType : typeof inner.rate_limit_type === 'string' ? inner.rate_limit_type : '';
-  const window: ProviderUsageWindow = { id: id || 'unknown', label: CLAUDE_RATE_TYPES[id] ?? id, unit: 'percent' };
-
-  if (typeof inner.utilization === 'number' && Number.isFinite(inner.utilization)) {
-    window.usedPercent = Math.min(Math.max(inner.utilization <= 1 ? inner.utilization * 100 : inner.utilization, 0), 100);
-  } else if (inner.status === 'rejected') {
-    window.usedPercent = 100;
+  let windows: ProviderUsageWindow[];
+  const unified = inner.unifiedWindows;
+  if (unified && typeof unified === 'object' && !Array.isArray(unified)) {
+    windows = Object.entries(unified as Record<string, unknown>)
+      .map(([key, entry]) => claudeUnifiedWindow(key, entry))
+      .filter((window): window is ProviderUsageWindow => window !== null);
+  } else {
+    const id = typeof inner.rateLimitType === 'string' ? inner.rateLimitType : typeof inner.rate_limit_type === 'string' ? inner.rate_limit_type : '';
+    const window: ProviderUsageWindow = { id: id || 'unknown', label: CLAUDE_RATE_TYPES[id] ?? id, unit: 'percent' };
+    if (typeof inner.utilization === 'number' && Number.isFinite(inner.utilization)) {
+      window.usedPercent = Math.min(Math.max(inner.utilization <= 1 ? inner.utilization * 100 : inner.utilization, 0), 100);
+    } else if (inner.status === 'rejected') {
+      window.usedPercent = 100;
+    }
+    const resets = claudeResetsAt(inner.resetsAt ?? inner.resets_at);
+    if (resets !== undefined) window.resetsAt = resets;
+    windows = [window];
   }
-  const resets = claudeResetsAt(inner.resetsAt ?? inner.resets_at);
-  if (resets !== undefined) window.resetsAt = resets;
 
-  return { key: 'cli:claude', source: 'cli', label: 'Claude Code', windows: [window], observedAt, level: usageLevel([window]) };
+  return { key: 'cli:claude', source: 'cli', label: 'Claude Code', windows, observedAt, level: usageLevel(windows) };
 }
 
 /** Reads "6m0s", "1h2m3.5s", "120ms", "1s" into milliseconds. Null when it does not parse. */
@@ -314,8 +340,8 @@ export function balanceProviderFor(baseUrl: string): 'deepseek' | 'openrouter' |
 
 /**
  * Keeps the last reading per agent on disk. Windows merge by id so a CLI that reports one window per event
- * accumulates its full set. Listings drop windows whose reset has passed: the window has reopened, so the reading
- * is stale and would mislead.
+ * accumulates its full set. Listings flag windows whose reset has passed: the window has reopened, so their
+ * share reads 0 and they show the moment the window reopens instead.
  */
 export class ProviderUsageStore {
   private snapshots: ProviderUsageSnapshot[] = [];
@@ -366,15 +392,22 @@ export class ProviderUsageStore {
     await this.writeQueue;
   }
 
-  /** Snapshots sorted by label, with reset-passed windows dropped. A snapshot left with no windows and no balance is omitted. */
+  /** Snapshots sorted by label. A window whose reset passed is kept and flagged resetPassed, so the UI can
+   * still show when the window reopens; nothing is dropped here. */
   list(): ProviderUsageSnapshot[] {
     const now = this.now();
     return this.snapshots
       .map((snapshot) => {
-        const windows = snapshot.windows.filter((window) => typeof window.resetsAt !== 'number' || window.resetsAt > now);
+        const windows = snapshot.windows.map((window) => {
+          if (typeof window.resetsAt !== 'number' || window.resetsAt > now) return window;
+          if (window.resetPassed) return window;
+          const passed: ProviderUsageWindow = { ...window, resetPassed: true, resetsAt: window.resetsAt };
+          if (typeof passed.usedPercent === 'number') passed.usedPercent = 0;
+          if (typeof passed.limit === 'number') passed.remaining = passed.limit;
+          return passed;
+        });
         return { ...snapshot, windows, level: usageLevel(windows, snapshot.balance) };
       })
-      .filter((snapshot) => snapshot.windows.length > 0 || snapshot.balance)
       .sort((a, b) => a.label.localeCompare(b.label));
   }
 
