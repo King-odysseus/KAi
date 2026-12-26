@@ -1281,6 +1281,19 @@ function geminiApproval(autonomy: AutonomyMode, customPermissions?: Partial<Reco
   return 'plan';
 }
 
+const codexCallId = (item: Record<string, unknown>): { callId?: string } => typeof item.id === 'string' ? { callId: item.id } : {};
+
+/** An outside tool's answer as short text. Pictures are named, not kept: one screenshot can be megabytes. */
+function codexToolOutput(item: Record<string, unknown>): string {
+  const content = asRecord(item.result)?.content;
+  const parts = (Array.isArray(content) ? content : []).map((part) => {
+    const record = asRecord(part);
+    return typeof record?.text === 'string' ? record.text : record?.type ? `[${String(record.type)}]` : '';
+  });
+  const error = asRecord(item.error)?.message ?? (typeof item.error === 'string' ? item.error : '');
+  return [String(error || ''), ...parts].filter(Boolean).join('\n').slice(0, 4_000);
+}
+
 export function parseAgentLine(line: string, agent: AgentId): ParsedAgentLine {
   let parsed: unknown;
   try {
@@ -1307,12 +1320,13 @@ export function parseAgentLine(line: string, agent: AgentId): ParsedAgentLine {
     if (item?.type === 'command_execution') {
       const command = typeof item.command === 'string' ? item.command : '';
       if (value.type === 'item.started' && command) {
-        return { tools: [{ name: 'run_command', status: 'started', input: { command } }] };
+        return { tools: [{ name: 'run_command', status: 'started', input: { command }, ...codexCallId(item) }] };
       }
       if (value.type === 'item.completed' && command) {
         return {
           tools: [{
             name: 'run_command',
+            ...codexCallId(item),
             status: item.exit_code === 0 ? 'completed' : 'failed',
             input: { command },
             output: {
@@ -1322,6 +1336,15 @@ export function parseAgentLine(line: string, agent: AgentId): ParsedAgentLine {
           }],
         };
       }
+    }
+    // A call to an outside tool, such as a design app. Named the way API runs name the same tool.
+    if (item?.type === 'mcp_tool_call' && (value.type === 'item.started' || value.type === 'item.completed')
+      && typeof item.server === 'string' && typeof item.tool === 'string') {
+      const call = { name: `mcp_${item.server}_${item.tool}`, ...codexCallId(item), ...(item.arguments === undefined || item.arguments === null ? {} : { input: item.arguments }) };
+      if (value.type === 'item.started') return { tools: [{ ...call, status: 'started' }] };
+      const failed = item.status === 'failed' || Boolean(item.error) || asRecord(item.result)?.isError === true;
+      const output = codexToolOutput(item);
+      return { tools: [{ ...call, status: failed ? 'failed' : 'completed', ...(output ? { output: { output } } : {}) }] };
     }
     if (value.type === 'item.completed' && item?.type === 'file_change') {
       const changes = Array.isArray(item.changes) ? item.changes : [];

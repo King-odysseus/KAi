@@ -2,6 +2,14 @@
 
 ## 2026-12-26
 
+### The writer can draw, chats carry on, and outside tool calls show (1.3.91)
+
+- **The code writer can work in connected tools** such as a design app, not only in files. Add the tool under MCP servers in Settings and give the chat Full access. The chat's model hands work over and checks it with a screenshot.
+- **A normal chat with a command-line agent carries on** while its own plan has unfinished steps. It stops after two turns that get nowhere, when you press Stop, when the model asks you something, and checks in after 12 turns.
+- **Codex's calls to outside tools show in the chat**, and its commands no longer leave a second card marked Interrupted.
+- **Key files:** `apps/desktop/src/main/plan-continue.ts`, `code-writer.ts`, `code-writer-brief.ts`, `direct-provider-runtime.ts`, `agent-runtime.ts`, `ipc.ts`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### A box for each hand-off, and follow-ups that wait their turn (1.3.90)
 
 - **Each hand-off has its own box where it happened.** A correction sent back appears further down, under the text that sent it. A box is also kept if KAI closes part way.

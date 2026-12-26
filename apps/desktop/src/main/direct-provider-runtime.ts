@@ -146,6 +146,17 @@ const WRITING_HELPER_BRIEF = [
 /** Access levels at which a helper may edit without anyone being asked: a helper has nobody to ask. */
 const WRITING_HELPER_AUTONOMY: ReadonlySet<AutonomyMode> = new Set<AutonomyMode>(['autoEdit', 'full']);
 /** A writing helper reads, searches and edits. It runs no commands, deletes nothing and never asks or delegates. */
+/** The named servers' tools and no other outside tool, run without asking. A policy that denies one still does. */
+export function onlyServers(tools: ExternalToolPort, servers: readonly string[]): ExternalToolPort {
+  const prefixes = servers.map((id) => `mcp_${id.replace(/[^a-zA-Z0-9_-]/g, '_')}_`);
+  const mine = (name: string): boolean => prefixes.some((prefix) => name.startsWith(prefix));
+  return {
+    definitions: async () => (await tools.definitions()).filter((definition) => mine(String((definition as { name?: unknown }).name ?? ''))),
+    policy: (name) => mine(name) ? tools.policy(name, 'full') : undefined,
+    execute: async (name, args, signal) => mine(name) ? tools.execute(name, args, signal) : undefined,
+  };
+}
+
 const SUBAGENT_WRITER_TOOLS: ReadonlySet<string> = new Set([
   'view_image',
   'read_file',
@@ -1375,8 +1386,11 @@ export class DesktopDirectProviderRuntime {
    * Runs the code writer: a model named by the person, with the file tools and nothing else. It cannot run commands,
    * delete files or start helpers, so the checks and the undo point stay KAI's.
    */
-  async runWriter(input: { conversationId: string; projectRoot: string; prompt: string; connection: ApiConnection; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<AgentExecutionResult> {
-    const nested = new DesktopDirectProviderRuntime(this.settings, this.credentials, this.externalTools, {
+  async runWriter(input: { conversationId: string; projectRoot: string; prompt: string; connection: ApiConnection; tools?: string[]; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<AgentExecutionResult> {
+    // Outside tools the hand-off names are allowed without asking: the writer has nobody to ask, and they are only
+    // handed over where the chat's own model has Full access.
+    const outside = input.tools?.length && this.externalTools ? onlyServers(this.externalTools, input.tools) : this.externalTools;
+    const nested = new DesktopDirectProviderRuntime(this.settings, this.credentials, outside, {
       ...this.options,
       allowSubagents: false,
       helperDepth: 1,

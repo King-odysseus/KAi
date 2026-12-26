@@ -265,6 +265,7 @@ import {
 import { CheckpointRedo } from './checkpoint-redo';
 import type { CodeWriterService } from './code-writer';
 import { placeMarkers } from './code-writer';
+import { continuePlan, continuesPlan } from './plan-continue';
 import {
   applyWorktreePatch,
   createCompareWorktree,
@@ -2261,6 +2262,15 @@ export async function runInteractiveAgent(
   let outcome: Awaited<ReturnType<typeof runWithAutomation>>;
   try {
     outcome = await runWithAutomation(ports, request);
+    if (continuesPlan(request, conversation)) {
+      outcome = await continuePlan({
+        conversation: () => context.conversations.get(request.conversationId),
+        plan: () => readPlan(project.path, request.conversationId).catch(() => null),
+        run: (turn) => runWithAutomation(ports, turn),
+        cancelled: () => stop.signal.aborted,
+        note: ports.note,
+      }, request, outcome, new Date(startedAt).toISOString());
+    }
   } finally {
     automationRuns.delete(request.conversationId);
     if (interactiveProjectRuns.get(project.id) === request.conversationId) interactiveProjectRuns.delete(project.id);
@@ -3153,6 +3163,8 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
       conversationId: conversation.id, projectId: project.id, root: workRoot, autonomy: request.autonomy, choice: writerChoice,
       mainLabel: executionMode === 'api' ? runModel || 'The main model' : request.agent === 'claude' ? 'Claude' : 'Codex',
       unattended: runOnItsOwn || ownerWindowId === null,
+      // Outside tools act beyond the project, so the writer is given them only where the chat's model has Full access.
+      toolServers: request.autonomy === 'full' ? settings.mcpServers.filter((server) => server.enabled && !/^kai-(terminal|window)$/.test(server.id)).map((server) => ({ id: server.id, name: server.name })) : [],
       // Where in the reply the hand-off happened, so its box is drawn there.
       handedOff: (taskId, writer) => {
         const marker: PersistedEvent = { schemaVersion: 1, id: `evt_writer_${taskId}`, taskId: conversation.id, timestamp: new Date().toISOString(), agent: request.agent, type: 'notice', message: `Handed to ${writer}` };

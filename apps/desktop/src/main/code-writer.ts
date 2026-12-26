@@ -31,7 +31,7 @@ export interface WriterRunResult {
 
 export interface CodeWriterPorts {
   store: CodeWriterStore;
-  write(input: { conversationId: string; root: string; prompt: string; target: CodeWriterTarget; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<WriterRunResult>;
+  write(input: { conversationId: string; root: string; prompt: string; target: CodeWriterTarget; tools?: string[]; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<WriterRunResult>;
   checkpoint(root: string): Promise<CheckpointRecord | null>;
   changes(root: string, checkpoint: CheckpointRecord): Promise<TurnFileChange[]>;
   diff(root: string, checkpoint: CheckpointRecord, file: string): Promise<string>;
@@ -50,6 +50,7 @@ export interface CodeWriterPorts {
 }
 
 interface OpenRun {
+  toolServers: ReadonlyArray<{ id: string; name: string }>;
   handedOff?: (taskId: string, writer: string) => void;
   key: string;
   conversationId: string;
@@ -144,15 +145,15 @@ export class CodeWriterService {
   constructor(private readonly ports: CodeWriterPorts) {}
 
   /** Opens hand-offs for one run and returns what the main model is told, or why it cannot be used. */
-  async open(input: { conversationId: string; projectId: string; root: string; autonomy: AutonomyMode; choice: CodeWriterChoice; mainLabel: string; unattended: boolean; permissionRules?: AgentRunRequest['permissionRules']; handedOff?(taskId: string, writer: string): void }): Promise<{ key: string; briefing: string } | { refused: string }> {
+  async open(input: { conversationId: string; projectId: string; root: string; autonomy: AutonomyMode; choice: CodeWriterChoice; mainLabel: string; unattended: boolean; permissionRules?: AgentRunRequest['permissionRules']; handedOff?(taskId: string, writer: string): void; toolServers?: ReadonlyArray<{ id: string; name: string }> }): Promise<{ key: string; briefing: string } | { refused: string }> {
     if (!WRITING_ACCESS.has(input.autonomy)) {
       return { refused: `The code writer (${input.choice.target.label}) was not used: it edits files without asking each time, so it needs Edit files or Full access. Change the access level in the composer to use it.` };
     }
     const key = `job_${randomUUID().slice(0, 12)}`;
-    this.runs.set(key, { key, conversationId: input.conversationId, projectId: input.projectId, root: input.root, choice: input.choice, mainLabel: input.mainLabel, unattended: input.unattended, ...(input.permissionRules?.length ? { permissionRules: input.permissionRules } : {}), target: input.choice.target, tasks: [], ...(input.handedOff ? { handedOff: input.handedOff } : {}) });
+    this.runs.set(key, { key, conversationId: input.conversationId, projectId: input.projectId, root: input.root, choice: input.choice, mainLabel: input.mainLabel, unattended: input.unattended, ...(input.permissionRules?.length ? { permissionRules: input.permissionRules } : {}), target: input.choice.target, tasks: [], toolServers: input.toolServers ?? [], ...(input.handedOff ? { handedOff: input.handedOff } : {}) });
     this.projectOf.set(input.conversationId, input.projectId);
     const memory = await this.ports.store.read(input.projectId);
-    return { key, briefing: codeWriterBriefing(input.choice, key, this.advice(memory, input.choice.target.label)) };
+    return { key, briefing: codeWriterBriefing(input.choice, key, this.advice(memory, input.choice.target.label), (input.toolServers ?? []).map((server) => server.name)) };
   }
 
   private advice(memory: WriterMemory, writer: string): string[] {
@@ -185,7 +186,7 @@ export class CodeWriterService {
     const wrote = tasks.reduce((total, task) => total + task.tokens, 0);
     const main = tokensOf(events);
     const writers = [...new Set(tasks.map((task) => task.writer))].join(' and ');
-    return `${writers} wrote ${lines.toLocaleString()} line${lines === 1 ? '' : 's'} in ${tasks.length} hand-off${tasks.length === 1 ? '' : 's'}${wrote ? ` (${short(wrote)} tokens)` : ''}. ${main ? `${run.mainLabel} used ${short(main)} tokens.` : `${run.mainLabel} did not report its tokens.`}`;
+    return `${writers} ${lines ? `wrote ${lines.toLocaleString()} line${lines === 1 ? '' : 's'} in` : 'did'} ${tasks.length} hand-off${tasks.length === 1 ? '' : 's'}${wrote ? ` (${short(wrote)} tokens)` : ''}. ${main ? `${run.mainLabel} used ${short(main)} tokens.` : `${run.mainLabel} did not report its tokens.`}`;
   }
 
   /** The `hand_to_writer` tool. */
@@ -198,6 +199,7 @@ export class CodeWriterService {
     if (busy) throw new Error(`The writer is still on ${busy}. Call writer_wait for it first; it does one task at a time.`);
     const problem = briefProblem(brief);
     if (problem) throw new Error(problem);
+    toolIds(run, brief);
     const memory = await this.ports.store.read(run.projectId);
     const earlier = brief.fixes ? memory.tasks.find((task) => task.id === brief.fixes && task.conversationId === run.conversationId) : undefined;
     if (brief.fixes && !earlier) throw new Error(`There is no hand-off ${brief.fixes} in this conversation.`);
@@ -265,13 +267,16 @@ export class CodeWriterService {
         if (earlier && brief.mistake) noteMistake(memory, brief.mistake, record.startedAt);
         return standingNotes(memory).map((note) => note.text);
       });
-      const checks = await this.ports.checks(run.root, brief.files.map(slash));
+      const tools = toolIds(run, brief);
+      // Work done only in an outside tool changes no project files, so there is nothing for the checks to judge.
+      const checks = brief.files.length ? await this.ports.checks(run.root, brief.files.map(slash)) : [];
+      let actions = 0;
       const before = await this.baseline(run.root, checks, signal, job);
       this.stopIfAsked(signal);
       // Taken after the first checks, so anything they write is not put down to the writer.
       const checkpoint = await this.ports.checkpoint(run.root);
-      if (!checkpoint) throw new Error('KAI could not save an undo point for this project, so nothing was handed over. Do this piece yourself.');
-      record.before = checkpoint;
+      if (!checkpoint && brief.files.length) throw new Error('KAI could not save an undo point for this project, so nothing was handed over. Do this piece yourself.');
+      if (checkpoint) record.before = checkpoint;
       await this.save(run.projectId, record);
 
       const prompt = writerPrompt(brief, notes, earlier ? { goal: earlier.goal, files: earlier.files.map((file) => file.path) } : undefined, Boolean(run.target.agent));
@@ -283,14 +288,15 @@ export class CodeWriterService {
         this.show(job, { state: record.selfFixes ? 'fixing' : 'writing', detail: record.selfFixes ? 'Fixing a failed check' : 'Reading the task' });
         // A Stop pressed while the checks or the undo point were running: the writer is not started at all.
         this.stopIfAsked(signal);
-        const result = await this.writeOrAsk(run, job, ask, written, checkpoint);
+        const result = await this.writeOrAsk(run, job, ask, written, checkpoint, tools);
         report = result.report.trim();
         record.tokens += tokensOf(result.events as never);
         for (const file of filesWritten(result.events, run.root)) written.add(file);
-        const changed = await this.ports.changes(run.root, checkpoint);
+        actions += actionsIn(result.events, tools);
+        const changed = checkpoint ? await this.ports.changes(run.root, checkpoint) : [];
         // A command-line agent also writes through its shell, which its events do not name, so what changed while it
         // worked is its own: the main model was told to leave the files alone meanwhile.
-        if (run.target.agent) for (const file of roundStart === checkpoint ? changed : await this.ports.changes(run.root, roundStart)) written.add(slash(file.path));
+        if (run.target.agent) for (const file of roundStart === checkpoint || !roundStart ? changed : await this.ports.changes(run.root, roundStart)) written.add(slash(file.path));
         record.files = changed.filter((file) => written.has(slash(file.path)));
         await this.save(run.projectId, record);
         this.stopIfAsked(signal);
@@ -308,7 +314,10 @@ export class CodeWriterService {
       }
       this.show(job, record.files.length
         ? { state: 'done', detail: failures.length ? `Finished, but ${failures.map((failure) => failure.name).join(' and ')} still fails` : 'Finished' }
-        : { state: 'failed', detail: 'It changed no files' });
+        // A command-line agent does not report its calls to outside tools, so its own word is taken and then checked.
+        : tools.length && (actions > 0 || run.target.agent)
+          ? { state: 'done', detail: actions ? `Finished: ${actions} action${actions === 1 ? '' : 's'} in ${brief.tools!.join(' and ')}` : 'Finished' }
+          : { state: 'failed', detail: tools.length ? `It did not use ${brief.tools!.join(' or ')}` : 'It changed no files' });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.show(job, signal.aborted ? { state: 'stopped', detail: 'Stopped' } : { state: 'failed', detail: message.slice(0, 900) });
@@ -332,15 +341,15 @@ export class CodeWriterService {
   }
 
   /** One turn of the writer. When it cannot be reached and wrote nothing, the person may agree to the paid backup. */
-  private async writeOrAsk(run: OpenRun, job: Working, prompt: string, written: ReadonlySet<string>, checkpoint: CheckpointRecord): Promise<WriterRunResult> {
+  private async writeOrAsk(run: OpenRun, job: Working, prompt: string, written: ReadonlySet<string>, checkpoint: CheckpointRecord | null, tools: string[]): Promise<WriterRunResult> {
     const once = (): Promise<WriterRunResult> => this.ports.write({
-      conversationId: run.conversationId, root: run.root, prompt, target: run.target, ...(run.permissionRules ? { permissionRules: run.permissionRules } : {}), signal: job.controller.signal,
+      conversationId: run.conversationId, root: run.root, prompt, target: run.target, ...(tools.length ? { tools } : {}), ...(run.permissionRules ? { permissionRules: run.permissionRules } : {}), signal: job.controller.signal,
       onProgress: (text) => this.show(job, { detail: text.slice(0, 200) }),
     }).catch((error: unknown): WriterRunResult => ({ ok: false, report: '', error: error instanceof Error ? error.message : String(error), events: [] }));
     const result = await once();
-    if (result.ok || job.controller.signal.aborted || written.size > 0 || filesWritten(result.events).size > 0 || !UNREACHABLE.test(result.error ?? '')) return result;
+    if (result.ok || job.controller.signal.aborted || written.size > 0 || filesWritten(result.events).size > 0 || actionsIn(result.events, tools) > 0 || !UNREACHABLE.test(result.error ?? '')) return result;
     // A command-line agent may have written through its shell before it failed; then its work is kept, not repeated.
-    if (run.target.agent && (await this.ports.changes(run.root, checkpoint)).length > 0) return result;
+    if (run.target.agent && checkpoint && (await this.ports.changes(run.root, checkpoint)).length > 0) return result;
     const backup = run.choice.backup;
     const gone = `${run.target.label} could not be reached (${(result.error ?? '').slice(0, 200)}).`;
     // It costs money, so nobody but the person may say yes: a run left on its own goes on without it.
@@ -443,6 +452,7 @@ export class CodeWriterService {
     const outside = brief ? record.files.map((file) => slash(file.path)).filter((file) => !allowed.has(file)) : [];
     const next = record.state !== 'done' ? 'Finish this piece yourself, or tell the person what stopped it.'
       : failures.length ? 'A check still fails after its own attempts. Send it back once with what to do differently, or fix it yourself.'
+      : brief?.tools?.length && !record.files.length ? `Look at the result in ${brief.tools.join(' and ')} yourself (take a screenshot). Delete anything old only after that. Send it back with \`fixes\` and \`mistake\` if it is wrong.`
       : 'Read the changes against the request. Accept them, make a small fix yourself, or send it back with `fixes` and `mistake`.';
     return {
       status: record.state, task_id: record.id, writer: record.writer, result: record.detail,
@@ -502,6 +512,22 @@ export class CodeWriterService {
     this.ports.announce(conversationId);
     return { undone: true, changedSince: [], message: `Put back ${task.files.length} file${task.files.length === 1 ? '' : 's'}.` };
   }
+}
+
+/** The connected servers a hand-off names, by id or name. */
+function toolIds(run: Pick<OpenRun, 'toolServers'>, brief: WriterBrief): string[] {
+  return (brief.tools ?? []).map((wanted) => {
+    const plain = wanted.trim().toLowerCase();
+    const server = run.toolServers.find((item) => item.id.toLowerCase() === plain || item.name.toLowerCase() === plain);
+    if (!server) throw new Error(run.toolServers.length ? `The writer cannot use ${wanted}. It can use: ${run.toolServers.map((item) => item.name).join(', ')}.` : 'The writer can use outside tools only when this chat has Full access and the tool is added in KAI\'s settings. Do this piece yourself.');
+    return server.id;
+  });
+}
+
+/** How many calls the writer made in the tools it was given. */
+function actionsIn(events: readonly PersistedEvent[], servers: readonly string[]): number {
+  const prefixes = servers.map((id) => `mcp_${id.replace(/[^a-zA-Z0-9_-]/g, '_')}_`);
+  return events.filter((event) => event.type === 'tool.call' && event.status === 'completed' && prefixes.some((prefix) => event.name.startsWith(prefix))).length;
 }
 
 const canUndo = (task: WriterTaskRecord): boolean => Boolean(task.before) && task.files.length > 0 && !WRITER_WORKING.has(task.state) && task.state !== 'undone';

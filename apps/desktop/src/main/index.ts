@@ -2107,9 +2107,9 @@ async function startApplication(): Promise<void> {
   ipcContext.architect = architect;
   codeWriter = new CodeWriterService({
     store: new CodeWriterStore(path.join(paths.root, 'code-writer')),
-    write: async ({ conversationId, root, prompt, target, permissionRules, signal, onProgress }) => {
+    write: async ({ conversationId, root, prompt, target, tools, permissionRules, signal, onProgress }) => {
       const result = target.connection
-        ? await directApi.runWriter({ conversationId, projectRoot: root, prompt, connection: target.connection, ...(permissionRules ? { permissionRules } : {}), signal, onProgress })
+        ? await directApi.runWriter({ conversationId, projectRoot: root, prompt, connection: target.connection, ...(tools ? { tools } : {}), ...(permissionRules ? { permissionRules } : {}), signal, onProgress })
         : await runCliWriter(agents, { conversationId, projectRoot: root, prompt, agent: target.agent!, ...(target.model ? { model: target.model } : {}), ...(permissionRules ? { permissionRules } : {}), signal, onProgress });
       return { ok: result.status === 'completed', report: result.output, ...(result.error ? { error: result.error } : {}), ...(result.cancelled ? { cancelled: true } : {}), events: result.events };
     },

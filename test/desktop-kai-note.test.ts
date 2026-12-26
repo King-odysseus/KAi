@@ -16,6 +16,7 @@ describe('a message KAI sent by itself', () => {
   it('reads the plan reminder, and falls back for anything else', () => {
     const reminder = openPlanReminder({ schemaVersion: 1, items: [{ text: 'Push', state: 'pending' }], updatedAt: new Date(0).toISOString() });
     expect(kaiNote(reminder).summary).toBe('KAI asked the agent to carry on: 1 plan item left');
+    expect(kaiNote('Carry on: your recorded plan is not finished.\n- Sign In\n- Home\nContinue.').summary).toBe('KAI asked the agent to carry on: 2 plan steps left');
     expect(kaiNote('Build step 2.').summary).toBe('KAI gave the agent its next step');
   });
 });

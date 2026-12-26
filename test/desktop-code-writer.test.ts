@@ -207,6 +207,35 @@ describe('a box for each hand-off, where it happened', () => {
   });
 });
 
+describe('work in a connected tool', () => {
+  const figma = [{ id: 'figcraft', name: 'FigCraft' }];
+  const drew: PersistedEvent[] = [{ type: 'tool.call', name: 'mcp_figcraft_create_node', status: 'completed' }] as unknown as PersistedEvent[];
+  const screens = (key: string, more: Record<string, unknown> = {}) => form(key, { goal: 'Redraw the Sign In screen in the new style, keeping every field it has', files: [], tools: ['FigCraft'], ...more });
+  it('goes to the writer with that tool, is done by what it did there, and runs no project checks', async () => {
+    const seen: Array<{ prompt: string; tools?: string[] }> = [];
+    let checked = 0;
+    const writer = service({ write: async ({ prompt, tools }) => { seen.push({ prompt, ...(tools ? { tools } : {}) }); return { ok: true, report: 'Drew it.', events: drew }; }, runCheck: async () => { checked += 1; return recorded(0); } });
+    const opened = await writer.open({ conversationId: 'c1', projectId: 'p1', root, autonomy: 'full', choice: { mode: 'on', target: gateway }, mainLabel: 'Codex', unattended: false, toolServers: figma });
+    if ('refused' in opened) throw new Error(opened.refused);
+    expect(opened.briefing).toContain('connected tools: FigCraft');
+    const answer = await writer.hand(screens(opened.key));
+    expect(answer).toMatchObject({ status: 'done', result: 'Finished: 1 action in FigCraft', checks: 'none found in this project' });
+    expect(String(answer.next)).toContain('screenshot');
+    expect(seen[0]).toMatchObject({ tools: ['figcraft'] });
+    expect(seen[0]!.prompt).toContain('find_tools');
+    expect(checked).toBe(0);
+  });
+  it('is not done when the writer never used the tool, and an unknown tool or none with no files is refused', async () => {
+    const writer = service({ write: async () => ({ ok: true, report: 'Sure.', events: [] }) });
+    const key = await open(writer, { autonomy: 'full', toolServers: figma });
+    expect(await writer.hand(screens(key))).toMatchObject({ status: 'failed', result: 'It did not use FigCraft' });
+    await expect(writer.hand(screens(key, { tools: ['Photoshop'] }))).rejects.toThrow(/It can use: FigCraft/);
+    await expect(writer.hand(screens(key, { tools: undefined }))).rejects.toThrow(/connected tool/);
+    const plain = service();
+    await expect(plain.hand(screens(await open(plain)))).rejects.toThrow(/Full access/);
+  });
+});
+
 describe('follow-up lines', () => {
   it('are left out of the reply that is shown', () => {
     expect(withoutFollowUps('Done.\n\nFOLLOW_UP: Fix the list :: Make it sort\n- FOLLOW_UP: Other :: x')).toBe('Done.');
