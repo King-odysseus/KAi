@@ -924,6 +924,11 @@ export class DesktopProjectToolRuntime {
     return result;
   }
 
+  /** For a run that has no way to run commands because KAI checks its work afterwards. */
+  noCheckReminder(): void {
+    this.checkAsked = true;
+  }
+
   /**
    * What to say to a model that is about to finish with changes it never checked, once per run, and only where the
    * project has something to check them with. Null otherwise.

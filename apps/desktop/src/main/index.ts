@@ -26,6 +26,9 @@ import { inspectPlaywrightViewport } from './playwright-viewport';
 import { PLAYWRIGHT_WINDOW_SYNC_SCRIPT, withWindowSync } from './playwright-window-sync';
 import { AgentTerminal } from './agent-terminal';
 import { startTerminalMcpHost, type TerminalMcpHost } from './terminal-mcp-host';
+import { CodeWriterService, projectChecks } from './code-writer';
+import { CodeWriterStore } from './code-writer-store';
+import { runCliWriter } from './code-writer-cli';
 import { startWindowMcpHost, type WindowMcpHost } from './window-mcp-host';
 import { WindowControl } from './window-control';
 import { DesktopConfigBackupStore } from './backups';
@@ -175,6 +178,7 @@ let serviceController: DesktopServiceController | null = null;
 let proxyRoutingRef: DesktopProxyRouting | null = null;
 let mcpRuntime: DesktopMcpRuntime | null = null;
 let terminalMcpHost: TerminalMcpHost | null = null;
+let codeWriter: CodeWriterService | null = null;
 let windowMcpHost: WindowMcpHost | null = null;
 /** The one Playwright browser every agent shares, once it is answering. Ended with KAI. */
 let playwrightHost: PlaywrightHost | null = null;
@@ -534,7 +538,7 @@ async function startApplication(): Promise<void> {
       },
       projectFolders: async () => (await projects.list()).flatMap((project) => (project.path ? [project.path] : [])),
     });
-    terminalMcpHost = await startTerminalMcpHost(agentTerminal);
+    terminalMcpHost = await startTerminalMcpHost(agentTerminal, () => codeWriter);
     await credentials.set(KAI_TERMINAL_CREDENTIAL_ID, terminalMcpHost.authorization);
     const terminalSetting = withKaiTerminalMcpSetting(await settings.load(), { endpoint: terminalMcpHost.endpoint });
     if (terminalSetting.changed) await settings.save(terminalSetting.settings);
@@ -2101,6 +2105,26 @@ async function startApplication(): Promise<void> {
     },
   });
   ipcContext.architect = architect;
+  codeWriter = new CodeWriterService({
+    store: new CodeWriterStore(path.join(paths.root, 'code-writer')),
+    write: async ({ conversationId, root, prompt, target, permissionRules, signal, onProgress }) => {
+      const result = target.connection
+        ? await directApi.runWriter({ conversationId, projectRoot: root, prompt, connection: target.connection, ...(permissionRules ? { permissionRules } : {}), signal, onProgress })
+        : await runCliWriter(agents, { conversationId, projectRoot: root, prompt, agent: target.agent!, ...(target.model ? { model: target.model } : {}), ...(permissionRules ? { permissionRules } : {}), signal, onProgress });
+      return { ok: result.status === 'completed', report: result.output, ...(result.error ? { error: result.error } : {}), ...(result.cancelled ? { cancelled: true } : {}), events: result.events };
+    },
+    checkpoint: createProjectCheckpoint,
+    changes: diffFromCheckpoint,
+    diff: textDiffFileFromCheckpoint,
+    restore: restoreCheckpointFile,
+    checks: (root) => projectChecks(root, suggestTestCommand),
+    // CI makes a test runner run once instead of watching for changes.
+    runCheck: (root, command, signal) => runCheckCommand(root, command, signal, { CI: '1' }, 20_000, 3 * 60_000),
+    record: (projectId, root, check) => recordVerification(ipcContext!.verification, projectId, root, check),
+    announce: (conversationId) => desktopWindows.broadcast('code-writer:changed', conversationId),
+    needsPerson: (conversationId, question) => { void notifications.notifyApproval(conversationId, 'Code writer', question).catch(() => undefined); },
+  });
+  ipcContext.codeWriter = codeWriter;
   ipcContext.architectReadiness = architectReadiness;
   desktopShell = shell;
 

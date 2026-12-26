@@ -74,6 +74,7 @@ import {
   Undo2,
   Wand2,
   X,
+  PenLine,
 } from 'lucide-react';
 import { PlanApprovalBar, PLAN_APPROVED_PROMPT } from './PlanApprovalBar';
 import { CUSTOM_ROLE_MODEL, modelOf as roleModelOf, roleModelOptions, targetFromValue, targetOptions, targetValue, withModel } from './architect-settings';
@@ -167,6 +168,9 @@ import { NoticeBanner } from './ui/NoticeBanner';
 import { OptionMenu, type OptionMenuOption } from './ui/OptionMenu';
 import { AnchoredPopover } from './ui/AnchoredPopover';
 import { OptionSection } from './ui/OptionSection';
+import { CodeWriterCard } from './CodeWriterCard';
+import type { LeadCliAgentChoice } from './lead-model-selection';
+import { writerKeyOf, writerModelOptions, writerOptions } from '../code-writer-choice';
 import type { LeadApiProviderChoice } from './lead-model-selection';
 import { withComposerModel } from '../conversation-api-provider';
 import { Toggle } from './ui/Toggle';
@@ -316,6 +320,11 @@ interface WorkspaceViewProps {
   selectedStyle: ResponseStyle;
   onSelectStyle: (style: ResponseStyle) => void;
   /** How many helper agents a run may use; auto lets the agent decide. */
+  /** The provider that writes the code in this chat (its key), or '' for none. */
+  selectedCodeWriter: string;
+  /** The command-line agents that can be chosen to write. */
+  writerAgents?: readonly LeadCliAgentChoice[];
+  onSelectCodeWriter: (key: string) => void;
   selectedHelpers: HelperChoice;
   onSelectHelpers: (helpers: HelperChoice) => void;
   /** The effort levels the selected agent's CLI accepts; empty hides the control. */
@@ -511,6 +520,9 @@ export function WorkspaceView({
   selectedReasoning,
   selectedStyle,
   onSelectStyle,
+  selectedCodeWriter,
+  writerAgents = [],
+  onSelectCodeWriter,
   selectedHelpers,
   onSelectHelpers,
   reasoningLevels,
@@ -661,6 +673,13 @@ export function WorkspaceView({
   const usageGaugeTitle = usageSnapshot
     ? chipFullTitle(usageSnapshot, Date.now()) ?? `No usage reading yet for ${usageGaugeLabel}. It appears after the next run.`
     : `No usage reading yet for ${usageGaugeLabel}. It appears after the next run.`;
+  const writerMenu = writerOptions(apiProviders, writerAgents);
+  const writerModels = writerModelOptions(apiProviders, writerAgents, selectedCodeWriter);
+  const writerProblem = !selectedCodeWriter ? null
+    : !writerMenu.some((item) => item.value === writerKeyOf(selectedCodeWriter) && !item.disabled) ? 'This code writer is not available now, so the model you chat with writes the code.'
+    : !apiRun && selectedAgent !== 'claude' && selectedAgent !== 'codex' ? 'The code writer works with Claude, Codex and API models. This agent writes the code itself.'
+    : selectedAutonomy !== 'autoEdit' && selectedAutonomy !== 'full' ? 'The code writer needs Edit files or Full access.'
+    : null;
   const brainReady = settings.cognitive1.enabled;
   const profile = experienceProfile(settings.experienceLevel);
   const cliProxySupported = Boolean(selectedCapability?.supportsRoutes.includes('proxy'));
@@ -2427,6 +2446,7 @@ export function WorkspaceView({
         {/* When the split run is parked on a decision, the question lives here in the conversation, after the last
             message, so it is read where the work is instead of crowded into the composer line. */}
         <ArchitectDecisionCard status={architectStatus} />
+        <CodeWriterCard conversationId={activeConversation?.id} running={running} />
         <ChatJumpButtons userSelector=".message.user" onLatest={() => { stickToBottomRef.current = true; }} />
       </div>
 
@@ -2841,6 +2861,7 @@ export function WorkspaceView({
               }).map((item) => ({ value: `${item.provider}:${item.credentialId}`, label: item.label, description: item.tier, disabled: !item.available }))} title="Provider for this conversation" value={selectedApiProviderKey} />}
               {split && <UiButton type="button" className="composer-text-button max-w-[26rem]" title={`${splitSummary}. Change either under More run options.`} onClick={() => setAdvancedComposerOpen(true)}><Cpu size={14} aria-hidden="true" /><span className="truncate">{splitSummary}</span></UiButton>}
               {!split && <OptionMenu ariaLabel="Model" disabled={busy} icon={<Cpu size={14} />} searchable starred={new Set(modelPicks.favorites)} onToggleStar={(model) => updateModelPicks((picks) => toggleFavorite(picks, model))} onChange={(value) => { if (value !== CUSTOM_MODEL) { chooseModel(value); return; } void promptDialog({ title: 'Use a custom model', label: 'Model name', initialValue: selectedModel, placeholder: 'provider/model-name', confirmLabel: 'Use model', validate: validateModelName }).then((typed) => { if (typed) chooseModel(typed); }); }} options={arrangeModelOptions(modelOptions(apiRun, selectedAgent, directApiCapability, selectedModel, providerModels, selectedApiProvider?.provider, selectedApiProvider?.defaultModel), modelPicks, modelTiers(modelLevels, apiRun ? selectedApiProvider?.provider : undefined), (value) => value !== '' && value !== CUSTOM_MODEL)} title="Model for this conversation" value={selectedModel} />}
+              {!split && selectedCodeWriter && <OptionMenu ariaLabel="Code writer" disabled={busy || running} tone={writerProblem ? 'unavailable' : undefined} icon={<PenLine size={14} />} onChange={onSelectCodeWriter} options={writerMenu} title={writerProblem ?? 'Which model writes the code. The model you chat with plans, hands over and checks'} value={writerKeyOf(selectedCodeWriter)} />}
               {usageGaugeVisible && (
                 <UiButton type="button" className={`composer-text-button usage-gauge ${usageGaugeRing.level}`} onClick={onOpenUsage} title={usageGaugeTitle}>
                   <UsageRing share={usageGaugeRing.share} level={usageGaugeRing.level} size={16} stroke={2.5} />
@@ -2884,6 +2905,11 @@ export function WorkspaceView({
               {!apiRun && <OptionMenu ariaLabel="Agent" tone={ready ? undefined : 'unavailable'} disabled={busy || running} icon={<Cpu size={14} />} onChange={onSelectAgent} options={agentCapabilities.map((agent) => ({ value: agent.id, label: `${agent.displayName}${setupSuffix(agent)}` }))} title={running ? 'The current run is using its original agent; stop it before switching' : (selectedCapability?.unavailableReason ?? 'Which agent works on this conversation')} value={selectedAgent} />}</>}
               {reasoningLevels.length > 0 && <OptionMenu ariaLabel="Thinking effort" disabled={busy} icon={<Brain size={14} />} onChange={(value) => onSelectReasoning(value as ReasoningEffort | '')} options={[{ value: '', label: 'Effort: default' }, ...reasoningLevels.map((level) => ({ value: level, label: REASONING_LABEL[level] }))]} title="How hard the agent thinks on this conversation's next runs" value={selectedReasoning} />}
             </OptionSection>
+            {!split && <OptionSection title="Code writer">
+              <OptionMenu ariaLabel="Code writer" disabled={busy || running} tone={writerProblem ? 'unavailable' : undefined} icon={<PenLine size={14} />} onChange={onSelectCodeWriter} options={writerMenu} title={writerProblem ?? 'Which model writes the code. The model you chat with plans, hands over and checks'} value={writerKeyOf(selectedCodeWriter)} />
+              {writerModels.length > 0 && <OptionMenu ariaLabel="Code writer model" disabled={busy || running} icon={<Cpu size={14} />} onChange={onSelectCodeWriter} options={writerModels} value={writerModels.some((item) => item.value === selectedCodeWriter) ? selectedCodeWriter : writerKeyOf(selectedCodeWriter)} />}
+              <p className="m-0 w-full text-xs text-[var(--text-muted)]">{writerProblem ?? (selectedCodeWriter ? 'The model you chat with plans and checks. This one writes the code, and KAI runs your project\'s checks after each piece.' : 'Pick your gateway, a cloud API or a command-line agent. It writes the code, and the model you chat with plans and checks it.')}</p>
+            </OptionSection>}
             <OptionSection title="Replies and helpers">
               <OptionMenu ariaLabel="Reply style" disabled={busy} icon={<Lightbulb size={14} />} onChange={(value) => onSelectStyle(value as ResponseStyle)} options={RESPONSE_STYLES.map((style) => ({ value: style, label: RESPONSE_STYLE_LABEL[style], description: RESPONSE_STYLE_DESCRIPTION[style] }))} title="How the agent words what it tells you" value={selectedStyle} />
               <OptionMenu ariaLabel="Agents" disabled={busy} icon={<Users size={14} />} onChange={(value) => onSelectHelpers(value as HelperChoice)} options={HELPER_CHOICES.map((choice) => ({ value: choice, label: HELPER_CHOICE_LABEL[choice], description: HELPER_CHOICE_DESCRIPTION[choice] }))} title="How many helper agents may work on a job at once" value={selectedHelpers} />

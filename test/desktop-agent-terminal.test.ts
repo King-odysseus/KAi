@@ -277,7 +277,7 @@ describe('KAI terminal MCP host', () => {
     const client = new Client({ name: 'test', version: '0.0.0' });
     await client.connect(new StreamableHTTPClientTransport(new URL(host.endpoint), { requestInit: { headers: { Authorization: host.authorization } } }));
     const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
-    expect(tools).toEqual(['project_servers', 'stop_project_server', 'terminal_list', 'terminal_read', 'terminal_run', 'terminal_start', 'terminal_stop', 'terminal_watch', 'terminal_write']);
+    expect(tools).toEqual(['hand_to_writer', 'project_servers', 'stop_project_server', 'terminal_list', 'terminal_read', 'terminal_run', 'terminal_start', 'terminal_stop', 'terminal_watch', 'terminal_write', 'writer_wait']);
     const result = await client.callTool({ name: 'terminal_run', arguments: { command: 'echo hello', shell: 'powershell' } });
     expect(JSON.parse(((result.content as Array<{ text: string }>)[0]).text)).toMatchObject({ exit_code: 0, shell: 'powershell', output: 'hello' });
     const bad = await client.callTool({ name: 'terminal_run', arguments: { command: 'ls', shell: 'cmd', session_id: 'term_nope' } });

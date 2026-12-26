@@ -2,6 +2,19 @@
 
 ## 2026-12-25
 
+### A code writer: your gateway writes, the model you chat with checks (1.3.88)
+
+- **Pick who writes the code** under "Code writer" in the composer's options: Off, your gateway or another local model, a signed-in command-line agent (Claude, Codex, Qwen and the rest), or a cloud API you have a key for, each with a choice of model. With it off, saying "use the gateway to write this" still works for one message. It works for Claude, Codex and API models, with Edit files or Full access.
+- **KAI runs your typecheck and tests after each piece** and gives the main model the real results. A check the writer broke goes back to the writer first, up to twice. What already failed before is not blamed on it.
+- **The hand-off is a form** (goal, files, what must not change, when it is done). A vague one is refused.
+- **Undo any piece.** KAI saves a point first, untracked files included, and asks if a file changed again since. Files Git ignores are not covered.
+- **One line at the end says who used what.**
+- **It learns per project.** A mistake corrected twice is added to the writer's instructions; a kind of work it mostly gets wrong is suggested back to the main model.
+- **A paid backup is only ever offered.** If the gateway cannot be reached, KAI asks before using another model, and never does on its own.
+- **Not in** the Architect split, Crew, Build with me or Autopilot, which choose their own writers.
+- **Key files:** `apps/desktop/src/main/code-writer.ts`, `code-writer-brief.ts`, `code-writer-store.ts`, `code-writer-cli.ts`, `terminal-mcp-host.ts`; `apps/desktop/src/renderer/src/components/CodeWriterCard.tsx`; `packages/contracts/src/code-writer.ts`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### The Architect review can no longer send good work round in circles (1.3.87)
 
 - **An approval is never lost over its form.** Three in ten saved reviews could not be read, from every model, mostly because of a `null` in an unused field or a sentence over a length limit. Those are now mended. A test replays the shape of 360 real replies.

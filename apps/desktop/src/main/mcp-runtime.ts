@@ -18,12 +18,17 @@ export function isExpectedSseDisconnect(error: { message?: string }): boolean {
   return error.message === 'SSE stream disconnected: TypeError: terminated';
 }
 
+/** The two hand-off tools. They check the run's own access level themselves, against the job key it was given. */
+export const WRITER_TOOL_NAME = /^(?:hand_to_writer|writer_wait)$/;
+
 /**
  * A terminal run or watch advertises a wait of up to five or ten minutes, but the MCP client stops waiting after 60
  * seconds unless the call names its own limit. Without this the client gives up as "Request timed out" while the
  * session is still building, and the agent reads that as a failed build. Other tools keep the SDK's default.
  */
 export function terminalCallTimeout(toolName: string, input: unknown): number | undefined {
+  // A hand-off answers within four minutes, finished or not.
+  if (WRITER_TOOL_NAME.test(toolName)) return 280_000;
   if (!/^terminal_(?:run|watch)$/.test(toolName)) return undefined;
   const asked = input && typeof input === 'object' && !Array.isArray(input)
     ? Number((input as { timeout_ms?: unknown }).timeout_ms)
@@ -115,6 +120,9 @@ export class DesktopMcpRuntime implements ExternalToolPort {
     if (autonomy === 'full') return { decision: 'allow' };
     // Closing a session runs no command, so there is nothing for a person (or a cloud approver) to review.
     if (tool.serverId === KAI_TERMINAL_MCP_SERVER_ID && tool.toolName === 'terminal_stop') return { decision: 'allow' };
+    if (tool.serverId === KAI_TERMINAL_MCP_SERVER_ID && WRITER_TOOL_NAME.test(tool.toolName)) {
+      return autonomy === 'autoEdit' ? { decision: 'allow' } : { decision: 'deny', reason: 'The code writer needs Edit files or Full access.' };
+    }
     // KAI's own terminal is a shell, so it follows the shell tool's rules: refused in Plan, asked about otherwise,
     // free in Full access. Only its read-only tools (listing and reading output) are allowed everywhere.
     if (tool.serverId === KAI_TERMINAL_MCP_SERVER_ID && !tool.readOnly) {

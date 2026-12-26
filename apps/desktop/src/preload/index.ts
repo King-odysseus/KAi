@@ -238,6 +238,16 @@ const bridge: KaiDesktopBridge = {
   architectRespond: (request) => ipcRenderer.invoke('architect:respond', request),
   architectStatus: (request) => ipcRenderer.invoke('architect:status', request),
   architectReady: (target) => ipcRenderer.invoke('architect:ready', { target }),
+  codeWriterStatus: (conversationId) => ipcRenderer.invoke('code-writer:status', { conversationId }),
+  stopCodeWriter: (conversationId, taskId) => ipcRenderer.invoke('code-writer:stop', { conversationId, taskId }),
+  undoCodeWriter: (conversationId, taskId, force) => ipcRenderer.invoke('code-writer:undo', { conversationId, taskId, ...(force ? { force } : {}) }),
+  answerCodeWriter: (conversationId, taskId, useBackup) => ipcRenderer.invoke('code-writer:answer', { conversationId, taskId, useBackup }),
+  forgetCodeWriterNote: (conversationId, noteId) => ipcRenderer.invoke('code-writer:forget-note', { conversationId, noteId }),
+  onCodeWriterChanged: (listener) => {
+    const handler = (_event: unknown, conversationId: string): void => listener(conversationId);
+    ipcRenderer.on('code-writer:changed', handler);
+    return () => ipcRenderer.removeListener('code-writer:changed', handler);
+  },
   onArchitectChanged: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: import('@kai/contracts').ArchitectStatus): void => listener(payload);
     ipcRenderer.on('architect:changed', handler);

@@ -74,6 +74,15 @@ import {
   type ApiConnection,
 } from './architect';
 import {
+  codeWriterAnswerInputSchema,
+  codeWriterForgetInputSchema,
+  codeWriterStatusInputSchema,
+  codeWriterStopInputSchema,
+  codeWriterUndoInputSchema,
+  type CodeWriterStatus,
+  type CodeWriterUndoResult,
+} from './code-writer';
+import {
   autoConversationInputSchema,
   autoStartInputSchema,
   autoStatusResponseSchema,
@@ -724,6 +733,11 @@ export const ipcChannels = [
   'architect:respond',
   'architect:status',
   'architect:ready',
+  'code-writer:status',
+  'code-writer:stop',
+  'code-writer:undo',
+  'code-writer:answer',
+  'code-writer:forget-note',
   'studio:design-pull',
   'studio:design-read',
   'studio:design-status',
@@ -1265,6 +1279,11 @@ export const ipcInputSchemas = {
   'architect:respond': architectRespondInputSchema,
   'architect:status': architectConversationInputSchema,
   'architect:ready': architectReadinessInputSchema,
+  'code-writer:status': codeWriterStatusInputSchema,
+  'code-writer:stop': codeWriterStopInputSchema,
+  'code-writer:undo': codeWriterUndoInputSchema,
+  'code-writer:answer': codeWriterAnswerInputSchema,
+  'code-writer:forget-note': codeWriterForgetInputSchema,
   'studio:design-pull': studioDesignPullInputSchema,
   'studio:design-read': studioProjectInputSchema,
   'studio:design-status': studioProjectInputSchema,
@@ -2041,6 +2060,13 @@ export interface KaiDesktopBridge {
   /** Whether one role's choice can run right now, and why not when it cannot. */
   architectReady(target: RoleTarget): Promise<IpcResponse<ArchitectReadiness>>;
   onArchitectChanged(listener: (status: ArchitectStatus) => void): () => void;
+  /** The hand-offs to the code writer in one conversation, with what it has learned in this project. */
+  codeWriterStatus(conversationId: string): Promise<IpcResponse<CodeWriterStatus>>;
+  stopCodeWriter(conversationId: string, taskId: string): Promise<IpcResponse<CodeWriterStatus>>;
+  undoCodeWriter(conversationId: string, taskId: string, force?: boolean): Promise<IpcResponse<CodeWriterUndoResult>>;
+  answerCodeWriter(conversationId: string, taskId: string, useBackup: boolean): Promise<IpcResponse<CodeWriterStatus>>;
+  forgetCodeWriterNote(conversationId: string, noteId: string): Promise<IpcResponse<CodeWriterStatus>>;
+  onCodeWriterChanged(listener: (conversationId: string) => void): () => void;
   /** What KAI last read from open-pencil. */
   studioDesign(projectId: string): Promise<IpcResponse<StudioDesign>>;
   studioDesignStatus(projectId: string): Promise<IpcResponse<StudioDesignStatus>>;

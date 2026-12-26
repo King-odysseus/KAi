@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import type { AgentShell, AgentTerminal } from './agent-terminal';
+import { handToWriterShape } from './code-writer-brief';
 
 /**
  * Hosts KAI's terminal as an MCP server inside the desktop app, on 127.0.0.1 behind a Bearer token minted at launch.
@@ -159,6 +160,33 @@ export function registerTerminalTools(server: McpServer, terminal: AgentTerminal
   });
 }
 
+/** What the hand-off tools need. Late-bound, because the host starts before the runtimes the writer works with. */
+export interface WriterTools {
+  hand(input: unknown): Promise<Record<string, unknown>>;
+  wait(input: unknown): Promise<Record<string, unknown>>;
+}
+
+/** Hand-offs to the code writer, on the same host because every agent KAI starts is already connected to it. */
+export function registerWriterTools(server: McpServer, writer: () => WriterTools | null): void {
+  const answer = async (work: (tools: WriterTools) => Promise<Record<string, unknown>>): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: true }> => {
+    try {
+      const tools = writer();
+      if (!tools) throw new Error('The code writer is not ready yet. Do this piece yourself.');
+      return { content: [{ type: 'text', text: JSON.stringify(await work(tools), null, 2) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true };
+    }
+  };
+  server.registerTool('hand_to_writer', {
+    description: 'Give one self-contained coding task to the person\'s code writer model. Only for a run whose instructions have a "Code writer" note with a job_key. KAI saves an undo point, the writer edits the project files, KAI runs the project\'s checks, and the answer brings the changes and the real check results.',
+    inputSchema: handToWriterShape,
+  }, (input) => answer((tools) => tools.hand(input)));
+  server.registerTool('writer_wait', {
+    description: 'Wait for a hand-off that is still working and get its result. Call it again while it answers still_working.',
+    inputSchema: { job_key: z.string(), task_id: z.string() },
+  }, (input) => answer((tools) => tools.wait(input)));
+}
+
 export interface TerminalMcpHost {
   /** `http://127.0.0.1:<port>/mcp`. */
   endpoint: string;
@@ -167,7 +195,7 @@ export interface TerminalMcpHost {
   close(): Promise<void>;
 }
 
-export async function startTerminalMcpHost(terminal: AgentTerminal): Promise<TerminalMcpHost> {
+export async function startTerminalMcpHost(terminal: AgentTerminal, writer: () => WriterTools | null = () => null): Promise<TerminalMcpHost> {
   const token = randomBytes(24).toString('hex');
   const expected = Buffer.from(`Bearer ${token}`);
   const httpServer = http.createServer((request, response) => {
@@ -196,6 +224,7 @@ export async function startTerminalMcpHost(terminal: AgentTerminal): Promise<Ter
     const raw = Buffer.concat(chunks).toString('utf8');
     const server = new McpServer({ name: 'kai-terminal', version: '0.1.0' });
     registerTerminalTools(server, terminal);
+    registerWriterTools(server, writer);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     response.once('close', () => {

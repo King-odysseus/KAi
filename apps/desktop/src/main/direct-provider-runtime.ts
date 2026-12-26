@@ -108,6 +108,18 @@ export function withoutTerminalTools(port: ExternalToolPort): ExternalToolPort {
   };
 }
 
+/** The hand-off tools, by the names an MCP tool is given here. */
+const WRITER_TOOL = /^mcp_kai[-_]terminal_(?:hand_to_writer|writer_wait)$/;
+
+/** Hand-off tools are only listed for a run that has a code writer: for any other they are words in the prompt for nothing. */
+export function withoutWriterTools(port: ExternalToolPort): ExternalToolPort {
+  return {
+    definitions: async () => (await port.definitions()).filter((definition) => !WRITER_TOOL.test(String((definition as { name?: unknown }).name ?? ''))),
+    policy: (name, autonomy) => (WRITER_TOOL.test(name) ? { decision: 'deny', reason: 'No code writer is chosen for this run.' } : port.policy(name, autonomy)),
+    execute: (name, input, signal) => port.execute(name, input, signal),
+  };
+}
+
 /** What a helper run gives back to the model that started it. */
 type TaskResult = { answer: string; costUsd: number; provider?: string; model?: string };
 
@@ -906,6 +918,8 @@ export interface DirectProviderRuntimeOptions {
   helperDepth?: number;
   /** When set, a nested helper is offered only these built-in tools. */
   allowedToolNames?: ReadonlySet<string>;
+  /** KAI runs the checks after this run itself (the code writer), so it is not asked to before it finishes. */
+  checkedByKai?: boolean;
 }
 
 export class DesktopDirectProviderRuntime {
@@ -1107,6 +1121,7 @@ export class DesktopDirectProviderRuntime {
     runtime.setPolicy({ permissionRules: [...permissionRules, ...(requestRules ?? [])], toolHook: this.options.runToolHook });
     runtime.referenceRoots = this.options.loadReferences ? await this.options.loadReferences(projectRoot).catch(() => []) : [];
     runtime.toolFilter = this.options.allowedToolNames;
+    if (this.options.checkedByKai) runtime.noCheckReminder();
     // The environment variable wins so a script can loosen or tighten the limit without touching settings.
     const fromSettings = loaded?.usageBudget.perRunUsd;
     const configured = this.options.maxRunCostUsd ?? maxRunCostFromEnvironment() ?? fromSettings ?? DEFAULT_MAX_RUN_COST_USD;
@@ -1245,7 +1260,8 @@ export class DesktopDirectProviderRuntime {
   private externalFor(projectRoot: string, request?: AgentRunRequest, smallModel = false, neverDefer = false): ExternalToolPort | undefined {
     // Lead reads with the bounded project tools; external tools can expose writes beyond the project.
     if (request?.permissionRules?.some((rule) => rule.id === 'lead-read-only')) return undefined;
-    const reachable = this.externalTools && isParallelCopy(projectRoot) ? withoutTerminalTools(this.externalTools) : this.externalTools;
+    const offered = this.externalTools && !request?.codeWriter ? withoutWriterTools(this.externalTools) : this.externalTools;
+    const reachable = offered && isParallelCopy(projectRoot) ? withoutTerminalTools(offered) : offered;
     // A run reads its earlier turns when it needs them rather than being sent them all; a helper's own short-lived
     // conversation has none to read.
     const historyTools = this.history && request && !request.conversationId.startsWith('sub_') ? withHistoryTools(reachable, request.conversationId, this.history) : reachable;
@@ -1266,7 +1282,7 @@ export class DesktopDirectProviderRuntime {
       keep: [READ_HISTORY_TOOL, BRAIN_RECALL_TOOL, BRAIN_REMEMBER_TOOL],
       // The terminal is how a model runs commands in any shell; a local model gets it in the first prompt, as a cloud
       // model does, rather than having to find it by search. Its policy is the shell tool's, whatever the model.
-      keepMatching: /^mcp[-_]kai[-_]terminal[-_]terminal[-_]/,
+      keepMatching: /^mcp[-_]kai[-_]terminal[-_](?:terminal[-_]|hand_to_writer$|writer_wait$)/,
       ...(request ? { task: request.prompt, remembered: this.loadedToolsFor(projectRoot) } : {}),
     });
   }
@@ -1355,6 +1371,41 @@ export class DesktopDirectProviderRuntime {
     return run;
   }
 
+  /**
+   * Runs the code writer: a model named by the person, with the file tools and nothing else. It cannot run commands,
+   * delete files or start helpers, so the checks and the undo point stay KAI's.
+   */
+  async runWriter(input: { conversationId: string; projectRoot: string; prompt: string; connection: ApiConnection; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<AgentExecutionResult> {
+    const nested = new DesktopDirectProviderRuntime(this.settings, this.credentials, this.externalTools, {
+      ...this.options,
+      allowSubagents: false,
+      helperDepth: 1,
+      allowedToolNames: SUBAGENT_WRITER_TOOLS,
+      checkedByKai: true,
+    });
+    const request: AgentRunRequest = {
+      conversationId: `sub_${input.conversationId}_${randomUUID()}`,
+      prompt: input.prompt.slice(0, 100_000),
+      agent: 'codex',
+      execution: 'api',
+      route: 'direct',
+      autonomy: 'autoEdit',
+      apiConnection: input.connection,
+      ...(input.connection.model ? { model: input.connection.model } : {}),
+      ...(input.permissionRules ? { permissionRules: input.permissionRules } : {}),
+    };
+    let finished = false;
+    const stop = (): void => { if (!finished && !nested.cancel(request.conversationId)) setTimeout(stop, 100); };
+    if (input.signal.aborted) throw new Error('Stopped before it started.');
+    input.signal.addEventListener('abort', stop, { once: true });
+    try {
+      return await nested.run(request, input.projectRoot, undefined, helperProgressReporter(input.onProgress));
+    } finally {
+      finished = true;
+      input.signal.removeEventListener('abort', stop);
+    }
+  }
+
   private async runTaskQuery(
     prompt: string,
     model: string | undefined,
@@ -1388,6 +1439,7 @@ export class DesktopDirectProviderRuntime {
     nested.setBrainAccess(this.brain);
     const childRequest: AgentRunRequest = {
       ...request,
+      codeWriter: undefined,
       conversationId: `sub_${request.conversationId}_${randomUUID()}`,
       prompt: write ? `${WRITING_HELPER_BRIEF}\n\nYOUR TASK:\n${prompt}` : prompt,
       execution: 'api',

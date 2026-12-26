@@ -19,6 +19,7 @@ import { startingTargets } from './model-team';
 import { LOCAL_BUILDER_ROUNDS, briefFromLaunchPrompt, describeRole, leadCoachPrompt, mergePlanProgress, stepModelChoices, type GuidedRunOverride } from './components/guided-build-engine';
 import { buildLeadModelInventory, hasLocalBuilderRun, shouldConfirmLeadDraftReplacement } from './components/lead-model-selection';
 import { providerChoiceKey, withComposerModel, workspaceConnection, workspaceProviders } from './conversation-api-provider';
+import { CODE_WRITER_KEY, codeWriterFor, loadLastCodeWriter } from './code-writer-choice';
 import { BuildWithMeView } from './components/BuildWithMeView';
 import { localFirstConnection } from '@kai/contracts';
 import { authoritativeLeadFiles, buildLeadRequestText, isLeadUiRequest, LEAD_DESIGN_FILES, LEAD_SPEC_FILES } from './components/lead-project-context';
@@ -142,6 +143,8 @@ interface ComposerSelection {
   style?: ResponseStyle;
   /** How many helper agents this conversation's runs may use; auto lets the agent decide. */
   helpers?: HelperChoice;
+  /** The provider that writes the code for this conversation; empty means the chat's own model does. */
+  codeWriter?: string;
   /** The composer's Task selector for this conversation. */
   intent?: TaskIntent;
   /** The chosen recipe inside each Task selector, for this conversation. */
@@ -669,6 +672,7 @@ export function App(): ReactNode {
   const notifyLeadCompletionRef = useRef(leadCompletion.notify);
   notifyLeadCompletionRef.current = leadCompletion.notify;
   const selectedWorkspaceHelpers: HelperChoice = activeComposerSelection?.helpers ?? loadDefaultHelperChoice();
+  const selectedCodeWriter = activeComposerSelection?.codeWriter ?? loadLastCodeWriter();
   const selectedWorkspaceReasoning = reasoningFor(selectedAgent, executionMode, selectionFits ? activeComposerSelection?.reasoning : '');
   const updateComposerDraft = useCallback((value: string) => {
     setComposerDrafts((current) => current[activeDraftKey] === value ? current : { ...current, [activeDraftKey]: value });
@@ -779,6 +783,7 @@ export function App(): ReactNode {
         ...(source?.reasoning ? { reasoning: source.reasoning } : {}),
         ...(source?.style ? { style: source.style } : {}),
         ...(source?.helpers ? { helpers: source.helpers } : {}),
+        ...(source?.codeWriter !== undefined ? { codeWriter: source.codeWriter } : {}),
         ...(source?.apiProvider ? { apiProvider: source.apiProvider } : {}),
         ...(source?.intent ? { intent: source.intent, recipes: source.recipes } : { intent: lastTaskChoice.intent, recipes: lastTaskChoice.recipes }),
       },
@@ -2095,6 +2100,10 @@ export function App(): ReactNode {
           })(),
           responseStyle: composerSelectionsRef.current[conversation.id]?.style ?? loadDefaultResponseStyle(),
           helpers: composerSelectionsRef.current[conversation.id]?.helpers ?? loadDefaultHelperChoice(),
+          ...(() => {
+            const codeWriter = codeWriterFor(composerProviders, composerSelectionsRef.current[conversation.id]?.codeWriter ?? loadLastCodeWriter(), leadModelInventory.cliAgents);
+            return codeWriter ? { codeWriter } : {};
+          })(),
           ...(() => {
             const saved = composerSelectionsRef.current[conversation.id];
             const savedFits = saved?.agent === runAgentId && saved?.execution === runExecution;
@@ -3465,6 +3474,12 @@ export function App(): ReactNode {
                 }
                 setModelChoices((current) => ({ ...current, [`${executionMode}:${selectedAgent}`]: model }));
                 updateComposerSelection({ model });
+              }}
+              selectedCodeWriter={selectedCodeWriter}
+              writerAgents={leadModelInventory.cliAgents}
+              onSelectCodeWriter={(codeWriter) => {
+                try { window.localStorage.setItem(CODE_WRITER_KEY, codeWriter); } catch { /* the choice still applies to this conversation */ }
+                updateComposerSelection({ codeWriter });
               }}
               selectedHelpers={selectedWorkspaceHelpers}
               onSelectHelpers={(helpers) => {

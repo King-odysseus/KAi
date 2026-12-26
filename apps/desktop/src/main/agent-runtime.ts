@@ -1125,8 +1125,10 @@ export function cliPolicyCheck(
   return { claudeDenied };
 }
 
+const WRITER_TOOLS = ['hand_to_writer', 'writer_wait'] as const;
+
 export function buildAgentArgs(
-  request: Pick<AgentRunRequest, 'agent' | 'prompt' | 'autonomy' | 'reasoning' | 'permissionRules' | 'crewCommands' | 'canCommit' | 'canPush'> & { route?: 'direct' | 'proxy' },
+  request: Pick<AgentRunRequest, 'agent' | 'prompt' | 'autonomy' | 'reasoning' | 'permissionRules' | 'crewCommands' | 'canCommit' | 'canPush' | 'codeWriter'> & { route?: 'direct' | 'proxy' },
   cwd: string,
   resumeSessionId?: string,
   customPermissions?: Partial<Record<PermissionKey, boolean>>,
@@ -1145,7 +1147,12 @@ export function buildAgentArgs(
     // Full access is an explicit user choice in the composer. Preserve it when a
     // conversation resumes, otherwise Codex falls back to interactive approvals.
     const fullAccessArgs = request.autonomy === 'full' ? ['--dangerously-bypass-approvals-and-sandbox'] : [];
-    const effortArgs = effort ? ['-c', `model_reasoning_effort="${effort}"`] : [];
+    // The hand-off tools only: the rest of KAI's terminal keeps the approvals this access level gives it.
+    const writerArgs = request.codeWriter ? [
+      ...WRITER_TOOLS.flatMap((tool) => ['-c', `mcp_servers.kai-terminal.tools.${tool}.approval_mode="approve"`]),
+      '-c', 'mcp_servers.kai-terminal.tool_timeout_sec=290',
+    ] : [];
+    const effortArgs = [...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...writerArgs];
     if (resumeSessionId) return ['exec', ...providerArgs, 'resume', resumeSessionId, '--json', ...fullAccessArgs, ...modelArgs, ...effortArgs, ...imageArgs, '-'];
     return [
       'exec',
@@ -1183,7 +1190,8 @@ export function buildAgentArgs(
     const denied = [...claudeDisallowedTools(request.permissionRules, { unattended: Boolean(request.crewCommands) }), ...(crew?.denied ?? [])];
     const policyDenied = cliPolicyCheck('claude', request.route === 'proxy' ? 'proxy' : 'direct', policies).claudeDenied;
     for (const name of policyDenied) if (!denied.includes(name)) denied.push(name);
-    if (crew) args.push('--allowedTools', ...crew.allowed);
+    const allowed = [...(crew?.allowed ?? []), ...(request.codeWriter ? WRITER_TOOLS.map((tool) => `mcp__kai-terminal__${tool}`) : [])];
+    if (allowed.length > 0) args.push('--allowedTools', ...allowed);
     const permissionDenied = denied.filter((name) => !policyDenied.includes(name));
     const alwaysDenied = denied.filter((name) => policyDenied.includes(name));
     if (permissionDenied.length + alwaysDenied.length > 0 && permissionMode !== 'bypassPermissions') {

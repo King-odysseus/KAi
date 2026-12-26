@@ -207,7 +207,7 @@ export function runCheckCommand(projectPath: string, command: string, signal?: A
     let output = '';
     let timedOut = false;
     // The output is read by people and models, never by a terminal: colour codes would reach both as stray characters.
-    const child = spawn(command, { cwd: projectPath, shell: true, windowsHide: true, signal, detached: process.platform !== 'win32', env: { ...process.env, FORCE_COLOR: '0', ...env } });
+    const child = spawn(command, { cwd: projectPath, shell: true, windowsHide: true, detached: process.platform !== 'win32', env: { ...process.env, FORCE_COLOR: '0', ...env } });
     // KAI stops the check itself so it can say plainly that it was cut off, rather than let an exit code read as a failure.
     // The whole tree goes: a test runner's workers keep the output pipes open, and a killed shell alone would leave them.
     const timer = setTimeout(() => {
@@ -220,8 +220,13 @@ export function runCheckCommand(projectPath: string, command: string, signal?: A
     };
     child.stdout?.on('data', append);
     child.stderr?.on('data', append);
+    // Stop ends the whole tree too: ending only the shell would leave a test run going after its window says stopped.
+    const stop = (): void => void terminateProcessTree(child);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
     const finish = (exitCode: number | null): void => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
       resolve({ command, source: 'user', exitCode, startedAt, durationMs: Date.now() - startedAt.getTime(), output: stripVTControlCharacters(output), ...(timedOut ? { timedOut: true } : {}) });
     };
     child.once('error', (error) => {

@@ -1,3 +1,4 @@
+import { codeWriterChoiceSchema } from './code-writer';
 import { z } from 'zod';
 import { cliModelNameSchema, conversationRecordV1Schema } from './domain';
 import { apiConnectionSchema } from './architect';
@@ -124,6 +125,8 @@ export const agentRunRequestSchema = z
     responseStyle: responseStyleSchema.optional(),
     // How many helper agents this run may use. Without it the agent decides.
     helpers: helperChoiceSchema.optional(),
+    // The model this run hands code writing to. Only a normal chat sends it.
+    codeWriter: codeWriterChoiceSchema.optional(),
     // How hard the agent thinks on this run. Only agents that take an effort setting (see CLI_EFFORT_LEVELS) use it.
     reasoning: reasoningEffortSchema.optional(),
     // How heavy the work is, when the caller already knows (a workflow step judged on its own prompt). Without it,

@@ -63,6 +63,7 @@ import {
   type ServiceState,
   type SharedDesktopState,
   type StudioBoard,
+  type CodeWriterStatus,
   type WorkflowTemplate,
   type WorkflowTemplateSaveInput,
   type CodeFormatResult,
@@ -262,6 +263,7 @@ import {
   restoreCheckpointFile,
 } from './checkpoints';
 import { CheckpointRedo } from './checkpoint-redo';
+import type { CodeWriterService } from './code-writer';
 import {
   applyWorktreePatch,
   createCompareWorktree,
@@ -350,6 +352,8 @@ export interface IpcContext {
   projectFolderStart?: { inspect(projectId: string): Promise<ProjectStart>; start(projectId: string): Promise<{ hash: string; committed: string[]; leftOut: string[] } | { note: string }> };
   /** The Architect / Implementer split for a normal send. Auto runs the same Architect through its own session. */
   architect: ArchitectLoop;
+  /** Hands code writing from the chat's model to the one the person chose. Absent in a context built for one run. */
+  codeWriter?: CodeWriterService;
   /** Whether one role's choice can run right now; the composer asks before a run and the engine asks during one. */
   architectReadiness: (target: RoleTarget) => Promise<ArchitectReadiness>;
   promptGuide: DesktopPromptGuide;
@@ -1259,6 +1263,25 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   handle(context, 'architect:answer', async ({ conversationId, carryOn, takeOffer, message }) => context.architect.answer(conversationId, carryOn, takeOffer === true, message));
   handle(context, 'architect:respond', async ({ conversationId, message, clientMessageId, composer }, request) => context.architect.respond(conversationId, message, request.ownerWindowId, clientMessageId, composer));
   handle(context, 'architect:status', async ({ conversationId }) => context.architect.status(conversationId));
+  const writerOf = (): CodeWriterService => {
+    if (!context.codeWriter) throw new Error('The code writer is not ready yet.');
+    return context.codeWriter;
+  };
+  const writerProject = async (conversationId: string): Promise<string | null> => (await context.conversations.get(conversationId))?.projectId ?? null;
+  const writerStatus = async (conversationId: string): Promise<CodeWriterStatus> => writerOf().status(conversationId, await writerProject(conversationId));
+  handle(context, 'code-writer:status', async ({ conversationId }) => writerStatus(conversationId));
+  handle(context, 'code-writer:stop', async ({ conversationId, taskId }) => { writerOf().stop(conversationId, taskId); return writerStatus(conversationId); });
+  handle(context, 'code-writer:answer', async ({ conversationId, taskId, useBackup }) => { writerOf().answer(conversationId, taskId, useBackup); return writerStatus(conversationId); });
+  handle(context, 'code-writer:undo', async ({ conversationId, taskId, force }) => {
+    const projectId = await writerProject(conversationId);
+    if (!projectId) throw new NotFoundError('This conversation has no project.');
+    return writerOf().undo(conversationId, projectId, taskId, force === true);
+  });
+  handle(context, 'code-writer:forget-note', async ({ conversationId, noteId }) => {
+    const projectId = await writerProject(conversationId);
+    if (projectId) await writerOf().forgetNote(projectId, noteId);
+    return writerStatus(conversationId);
+  });
   handle(context, 'architect:ready', async ({ target }) => context.architectReadiness(target));
   handle(context, 'studio:design-read', async ({ projectId }) => context.studio.design(projectId));
   handle(context, 'studio:design-status', async ({ projectId }) => context.studio.designStatus(projectId));
@@ -3114,6 +3137,29 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
   if (request.autonomy === 'full') effectivePrompt = `${fullAccessExecutionBriefing(executionMode, terminalTools)}\n\n${effectivePrompt}`;
   if (context.windowMcp === true) effectivePrompt = `${windowBriefing(executionMode)}\n\n${effectivePrompt}`;
   if (terminalTools) effectivePrompt = `${terminalBriefing(executionMode, availableShells())}\n\n${effectivePrompt}`;
+  // Only a normal chat hands writing over: the split, a crew, a build and Autopilot each decide for themselves who
+  // writes, and a run in a copy of the project has no terminal host to call the tools through.
+  const writerChoice = request.codeWriter;
+  const writerFits = writerChoice && context.codeWriter && terminalTools && !options.cwd && !request.splitRole
+    && !['autopilot', 'build', 'crew', 'lead'].includes(conversation.origin?.kind ?? '')
+    && (executionMode === 'api' || request.agent === 'claude' || request.agent === 'codex')
+    && !(executionMode === 'api' && writerChoice.target.connection && sameConnection(runConnection, writerChoice.target.connection));
+  let writerKey: string | undefined;
+  let writerNotice: string | undefined;
+  if (writerFits && writerChoice && context.codeWriter) {
+    const opened = await context.codeWriter.open({
+      conversationId: conversation.id, projectId: project.id, root: workRoot, autonomy: request.autonomy, choice: writerChoice,
+      mainLabel: executionMode === 'api' ? runModel || 'The main model' : request.agent === 'claude' ? 'Claude' : 'Codex',
+      unattended: runOnItsOwn || ownerWindowId === null,
+      permissionRules: [...(request.permissionRules ?? []), ...(preferences?.automation?.permissionRules ?? [])],
+    });
+    if ('refused' in opened) writerNotice = writerChoice.mode === 'on' ? opened.refused : undefined;
+    else {
+      writerKey = opened.key;
+      effectivePrompt = `${opened.briefing}\n\n${effectivePrompt}`;
+    }
+  }
+  if (!writerKey && request.codeWriter) request = { ...request, codeWriter: undefined };
   const promptWithoutProjectContext = effectivePrompt;
   // A route/agent switch starts a fresh CLI session. Carry enough transcript
   // forward that the new provider treats this as a continuation, not a new task.
@@ -3346,6 +3392,8 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
           // Read each round: a run with a check-only brief never spends a look on the write-stall warnings, and a
           // brief planned later in the run is picked up. The check inside consult stays as a second guard.
           expectsWrites: () => {
+            // Its writing is done by the code writer, so no edits of its own is not a stall.
+            if (writerKey) return false;
             const brief = runBriefFor(request.conversationId);
             return !brief || briefExpectsWrites(brief);
           },
@@ -3443,6 +3491,12 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
     await Promise.all([...liveDiffRefreshes, ...liveDiffTasks.values()]);
     execution.events.push(...liveDiffEvents);
     execution.events.push(...supervisionCostEvents);
+    const writerLine = writerKey ? await context.codeWriter!.close(writerKey, execution.events as never) : writerNotice;
+    if (writerLine) {
+      const note: PersistedEvent = { schemaVersion: 1, id: `evt_${crypto.randomUUID()}`, taskId: conversation.id, timestamp: new Date().toISOString(), agent: request.agent, type: 'notice', message: writerLine };
+      emit(note);
+      execution.events.push(note);
+    }
   } catch (error) {
     // A run that threw never reaches the save at the end, so it is announced here instead: a window left believing
     // the conversation is still running would show a spinner and a Stop button for work that is already over.
@@ -3453,6 +3507,8 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
     }
     throw error;
   } finally {
+    // Again on the way out of a run that threw; a closed job is left alone.
+    if (writerKey) await context.codeWriter?.close(writerKey).catch(() => undefined);
     await fileFollow?.stop();
     context.notifications.runEnded(conversation.id);
     context.runControl.forget(conversation.id);
@@ -3715,6 +3771,11 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
     // A crew counts these per card and splits a card that keeps looping.
     ...('replyCutoffs' in execution && execution.replyCutoffs ? { replyCutoffs: Math.min(20, execution.replyCutoffs) } : {}),
   };
+}
+
+/** Whether two connections reach the same model with the same key: handing work to itself would only cost time. */
+function sameConnection(main: { provider: string; model?: string | null; credentialId?: string }, writer: { provider: string; model?: string; credentialId?: string }): boolean {
+  return main.provider === writer.provider && (main.credentialId ?? '') === (writer.credentialId ?? '') && (!writer.model || main.model === writer.model);
 }
 
 function costResult(events: ReadonlyArray<Record<string, unknown>>): { costUsd?: number } {
