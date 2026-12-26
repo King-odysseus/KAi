@@ -2117,7 +2117,7 @@ async function startApplication(): Promise<void> {
     changes: diffFromCheckpoint,
     diff: textDiffFileFromCheckpoint,
     restore: restoreCheckpointFile,
-    checks: (root) => projectChecks(root, suggestTestCommand),
+    checks: (root, files) => projectChecks(root, suggestTestCommand, files),
     // CI makes a test runner run once instead of watching for changes.
     runCheck: (root, command, signal) => runCheckCommand(root, command, signal, { CI: '1' }, 20_000, 3 * 60_000),
     record: (projectId, root, check) => recordVerification(ipcContext!.verification, projectId, root, check),

@@ -1,5 +1,15 @@
 # KAI Agent Workbench — Updates
 
+## 2026-12-26
+
+### The code writer's box stays with its request (1.3.89)
+
+- **Each box sits under the message that asked for the work** and moves up as you carry on. It was pinned under the whole chat.
+- **Checks follow the files.** In a project with a React app in a subfolder, KAI ran only the top-level tests. It now runs that folder's typecheck and tests, or its build, too.
+- **"Not checked" after a passing check is fixed.** A turn that committed its work looked unchecked, and notes files counted against it.
+- **Key files:** `apps/desktop/src/main/code-writer.ts`, `verification.ts`; `apps/desktop/src/renderer/src/components/Workspace.tsx`, `CodeWriterCard.tsx`; `packages/contracts/src/verification.ts`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ## 2026-12-25
 
 ### A code writer: your gateway writes, the model you chat with checks (1.3.88)

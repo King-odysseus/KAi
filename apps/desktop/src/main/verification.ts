@@ -38,6 +38,11 @@ export async function currentFileHashes(projectPath: string): Promise<Array<{ pa
     // A rename lists the old path as the next entry; it no longer exists on disk.
     if (status.includes('R') || status.includes('C')) index += 1;
   }
+  return hashFiles(projectPath, paths);
+}
+
+/** The contents of these files now; one that is gone, or too large, is left out. */
+async function hashFiles(projectPath: string, paths: Iterable<string>): Promise<Array<{ path: string; hash: string }>> {
   const hashes: Array<{ path: string; hash: string }> = [];
   for (const relative of [...paths].sort()) {
     try {
@@ -155,11 +160,14 @@ export async function verificationOverview(store: VerificationStore, projectId: 
     suggestTestCommand(projectPath),
   ]);
   const latest = history[0] ?? null;
+  const uncommitted = new Set((hashes ?? []).map((file) => file.path));
+  const committed = hashes === null ? [] : (latest?.files ?? []).map((file) => file.path).filter((file) => !uncommitted.has(file));
   return {
     suggestedCommand,
     gitAvailable: hashes !== null,
     latest,
     files: verificationStatuses(latest, hashes ?? []),
+    settled: verificationStatuses(latest, await hashFiles(projectPath, committed)),
     history,
   };
 }

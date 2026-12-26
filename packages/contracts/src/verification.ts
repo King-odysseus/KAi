@@ -39,6 +39,8 @@ export const verificationOverviewSchema = z
     gitAvailable: z.boolean(),
     latest: verificationRunSchema.nullable(),
     files: z.array(verificationFileStatusSchema),
+    /** Files the latest check saw that are no longer uncommitted, so a turn that committed its work stays checked. */
+    settled: z.array(verificationFileStatusSchema).optional(),
     history: z.array(verificationRunSchema),
   })
   .strict();
@@ -86,6 +88,19 @@ export function verificationStatuses(
     if (before !== file.hash) return { path: file.path, status: 'stale' as const };
     return { path: file.path, status: latest.passed ? ('verified' as const) : ('failed' as const) };
   });
+}
+
+/** Notes and documents: no check covers them, so they do not make checked code look unchecked. */
+const PROSE_FILE = /\.(?:md|mdx|markdown|rst)$/i;
+
+/** The status of each file a turn changed, for judging whether the work was checked. */
+export function changedFileStatuses(
+  files: ReadonlyArray<{ path: string }>,
+  overview: Pick<VerificationOverview, 'files' | 'settled'> | null,
+): VerificationFileStatus['status'][] {
+  const known = new Map([...(overview?.settled ?? []), ...(overview?.files ?? [])].map((file) => [file.path, file.status]));
+  const code = files.filter((file) => !PROSE_FILE.test(file.path));
+  return (code.length ? code : files).map((file) => known.get(file.path) ?? 'unverified');
 }
 
 /** Explicit mock/stub evidence cannot prove project behaviour, even with exit code zero. */

@@ -3,7 +3,9 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { codeWriterStatusSchema, type CodeWriterChoice, type PersistedEvent } from '../packages/contracts/src';
+import { changedFileStatuses, codeWriterStatusSchema, type CodeWriterChoice, type PersistedEvent, type WriterTaskView } from '../packages/contracts/src';
+import { groupWriterTasks } from '../apps/desktop/src/renderer/src/components/CodeWriterCard';
+import { verificationOverview, VerificationStore, recordVerification } from '../apps/desktop/src/main/verification';
 import { buildAgentArgs } from '../apps/desktop/src/main/agent-runtime';
 import { createProjectCheckpoint, diffFromCheckpoint, restoreCheckpointFile, textDiffFileFromCheckpoint } from '../apps/desktop/src/main/checkpoints';
 import { CodeWriterService, filesWritten, judgeCheck, projectChecks, type CodeWriterPorts } from '../apps/desktop/src/main/code-writer';
@@ -119,6 +121,54 @@ describe('checks', () => {
   it('finds a project\'s typecheck and tests', async () => {
     await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ scripts: { typecheck: 'tsc' } }));
     expect((await projectChecks(root, async () => 'npm test')).map((check) => check.command)).toEqual(['npm run typecheck', 'npm test']);
+  });
+});
+
+describe('checks that follow the files', () => {
+  const part = async (): Promise<void> => {
+    await fs.mkdir(path.join(root, 'frontend', 'src'), { recursive: true });
+    await fs.writeFile(path.join(root, 'frontend', 'package.json'), JSON.stringify({ scripts: { dev: 'vite', build: 'vite build' } }));
+  };
+  it('also runs the checks of the folder the files are in, such as a React app beside a Python one', async () => {
+    await part();
+    const python = async (): Promise<string> => 'python -m pytest';
+    expect((await projectChecks(root, python, ['frontend/src/App.jsx'])).map((check) => check.command)).toEqual(['python -m pytest', 'npm --prefix frontend run build']);
+    expect((await projectChecks(root, python, ['accounts/api.py'])).map((check) => check.command)).toEqual(['python -m pytest']);
+  });
+  it('records a failed check last, so a later pass cannot hide it', async () => {
+    const recordedOrder: string[] = [];
+    let turn = 0;
+    const writer = new CodeWriterService({
+      store: new CodeWriterStore(path.join(folder, 'memory')),
+      write: async () => { turn += 1; await fs.writeFile(path.join(root, 'app.txt'), `${turn}\n`); return { ok: true, report: '', events: wrote('app.txt') }; },
+      checkpoint: createProjectCheckpoint, changes: diffFromCheckpoint, diff: textDiffFileFromCheckpoint, restore: restoreCheckpointFile,
+      checks: async () => [{ name: 'a', command: 'a' }, { name: 'b', command: 'b' }],
+      runCheck: async (_root, command) => ({ ...recorded(command === 'a' && turn > 0 ? 1 : 0), command }),
+      record: async (_project, _root, check) => { recordedOrder.push(check.command); },
+      announce: () => undefined, needsPerson: () => undefined,
+    });
+    await writer.hand(form(await open(writer)));
+    expect(recordedOrder.slice(-2)).toEqual(['b', 'a']);
+  });
+  it('keeps committed work checked, and does not count notes against it', async () => {
+    const store = new VerificationStore(path.join(folder, 'checks'));
+    await fs.writeFile(path.join(root, 'app.txt'), 'two\n');
+    await recordVerification(store, 'p1', root, recorded(0));
+    execFileSync('git', ['-c', 'user.email=a@b.c', '-c', 'user.name=T', 'commit', '-am', 'work'], { cwd: root, stdio: 'ignore' });
+    const overview = await verificationOverview(store, 'p1', root);
+    expect(changedFileStatuses([{ path: 'app.txt' }, { path: 'docs/notes.md' }], overview)).toEqual(['verified']);
+    await fs.writeFile(path.join(root, 'app.txt'), 'three\n');
+    expect(changedFileStatuses([{ path: 'app.txt' }], await verificationOverview(store, 'p1', root))).toEqual(['stale']);
+  });
+});
+
+describe('where the writer\'s box sits', () => {
+  it('stays with the request that asked for the work', () => {
+    const turns = [{ id: 'u1', role: 'user', createdAt: '2026-01-01T10:00:00Z' }, { id: 'a1', role: 'assistant', createdAt: '2026-01-01T10:05:00Z' }, { id: 'u2', role: 'user', createdAt: '2026-01-01T11:00:00Z' }];
+    const task = (id: string, startedAt: string) => ({ id, startedAt }) as WriterTaskView;
+    const groups = groupWriterTasks([task('old', '2026-01-01T10:01:00Z'), task('new', '2026-01-01T11:01:00Z')], turns);
+    expect(groups.before.get('u2')?.map((item) => item.id)).toEqual(['old']);
+    expect(groups.trailing.map((item) => item.id)).toEqual(['new']);
   });
 });
 

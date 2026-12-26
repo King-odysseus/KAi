@@ -42,12 +42,35 @@ function StateIcon({ task }: { task: WriterTaskView }): ReactNode {
   return <XCircle size={14} className="text-[var(--failed)]" aria-hidden="true" />;
 }
 
-/** What the code writer did in this chat: live while it works, with Stop, and Undo for each piece afterwards. */
-export function CodeWriterCard({ conversationId, running }: { conversationId: string | null | undefined; running: boolean }): ReactNode {
-  const [status, reload] = useCodeWriterStatus(conversationId);
+/**
+ * Splits hand-offs by the request that asked for them: `before` is keyed by the next request, so a box is drawn just
+ * above it, and `trailing` belongs to the newest request.
+ */
+export function groupWriterTasks(
+  tasks: readonly WriterTaskView[],
+  turns: ReadonlyArray<{ id: string; role: string; createdAt: string }>,
+): { before: Map<string, WriterTaskView[]>; trailing: WriterTaskView[] } {
+  const before = new Map<string, WriterTaskView[]>();
+  const trailing: WriterTaskView[] = [];
+  for (const task of tasks) {
+    const next = turns.find((turn) => turn.role === 'user' && turn.createdAt > task.startedAt);
+    if (next) before.set(next.id, [...(before.get(next.id) ?? []), task]);
+    else trailing.push(task);
+  }
+  return { before, trailing };
+}
+
+/** What the code writer did for one request: live while it works, with Stop, and Undo for each piece afterwards. */
+export function CodeWriterCard({ conversationId, running, tasks, status, reload, showLearned }: {
+  conversationId: string;
+  running: boolean;
+  tasks: readonly WriterTaskView[];
+  status: CodeWriterStatus;
+  reload: () => void;
+  /** What KAI has learned is shown once, on the newest box. */
+  showLearned: boolean;
+}): ReactNode {
   const [message, setMessage] = useState('');
-  useEffect(() => setMessage(''), [conversationId]);
-  if (!status || !conversationId || status.tasks.length === 0) return null;
   const act = (work: Promise<unknown>): void => {
     void work.then(reload).catch((error: unknown) => setMessage(error instanceof Error ? error.message : String(error)));
   };
@@ -57,12 +80,12 @@ export function CodeWriterCard({ conversationId, running }: { conversationId: st
     const sure = await confirmDialog({ title: 'Undo later changes too?', detail: `${first.message}\n\n${first.changedSince.join('\n')}`, confirmLabel: 'Undo anyway' });
     if (sure) setMessage(unwrap(await window.kaiDesktop.undoCodeWriter(conversationId, task.id, true)).message);
   };
-  const waiting = status.tasks.some((task) => task.state === 'needs-you');
+  const waiting = tasks.some((task) => task.state === 'needs-you');
   return (
     <section className={`my-3 flex flex-col gap-2 rounded-[var(--radius-card)] border bg-[var(--bg-panel)] p-3 text-xs text-[var(--text)] ${waiting ? 'border-[color:var(--waiting)]' : 'border-[color:var(--border)]'}`} aria-label="Code writer">
       <header className="flex items-center gap-2 font-semibold"><PenLine size={14} aria-hidden="true" /><span>Code writer</span></header>
       <ol className="m-0 flex list-none flex-col gap-2 p-0">
-        {status.tasks.map((task) => (
+        {tasks.map((task) => (
           <li key={task.id} className="flex flex-wrap items-start gap-2">
             <span className="mt-0.5 shrink-0"><StateIcon task={task} /></span>
             <span className="flex min-w-0 flex-[1_1_16rem] flex-col gap-0.5">
@@ -83,7 +106,7 @@ export function CodeWriterCard({ conversationId, running }: { conversationId: st
         ))}
       </ol>
       {message && <p className="m-0 text-[var(--text-muted)]" role="status">{message}</p>}
-      {(status.notes.length > 0 || status.advice.length > 0) && (
+      {showLearned && (status.notes.length > 0 || status.advice.length > 0) && (
         <details className="text-[var(--text-muted)]">
           <summary className="cursor-pointer">What KAI has learned in this project</summary>
           <ul className="m-0 flex list-none flex-col gap-1.5 p-0 pt-1.5">

@@ -37,7 +37,8 @@ export interface CodeWriterPorts {
   diff(root: string, checkpoint: CheckpointRecord, file: string): Promise<string>;
   restore(root: string, checkpoint: CheckpointRecord, file: string): Promise<unknown>;
   /** The project's own checks, quickest first. */
-  checks(root: string): Promise<Array<{ name: string; command: string }>>;
+  /** The checks that cover these files. */
+  checks(root: string, files: readonly string[]): Promise<Array<{ name: string; command: string }>>;
   runCheck(root: string, command: string, signal: AbortSignal): Promise<RecordedCheck>;
   /** Keeps a check KAI ran after a hand-off, so the chat shows the work as checked. */
   record?(projectId: string, root: string, check: RecordedCheck): Promise<unknown>;
@@ -248,7 +249,7 @@ export class CodeWriterService {
         if (earlier && brief.mistake) noteMistake(memory, brief.mistake, record.startedAt);
         return standingNotes(memory).map((note) => note.text);
       });
-      const checks = await this.ports.checks(run.root);
+      const checks = await this.ports.checks(run.root, brief.files.map(slash));
       const before = await this.baseline(run.root, checks, signal, job);
       this.stopIfAsked(signal);
       // Taken after the first checks, so anything they write is not put down to the writer.
@@ -259,6 +260,8 @@ export class CodeWriterService {
       const prompt = writerPrompt(brief, notes, earlier ? { goal: earlier.goal, files: earlier.files.map((file) => file.path) } : undefined, Boolean(run.target.agent));
       const written = new Set<string>();
       let ask = prompt;
+      // Where a command-line agent's next round starts from: after KAI's checks, so what they wrote is not its own.
+      let roundStart = checkpoint;
       for (;;) {
         this.show(job, { state: record.selfFixes ? 'fixing' : 'writing', detail: record.selfFixes ? 'Fixing a failed check' : 'Reading the task' });
         // A Stop pressed while the checks or the undo point were running: the writer is not started at all.
@@ -268,9 +271,10 @@ export class CodeWriterService {
         record.tokens += tokensOf(result.events as never);
         for (const file of filesWritten(result.events, run.root)) written.add(file);
         const changed = await this.ports.changes(run.root, checkpoint);
-        // A command-line agent also writes through its shell, which its events do not name, so everything that changed
-        // while it worked is its own: the main model was told to leave the files alone meanwhile.
-        record.files = run.target.agent ? changed : changed.filter((file) => written.has(slash(file.path)));
+        // A command-line agent also writes through its shell, which its events do not name, so what changed while it
+        // worked is its own: the main model was told to leave the files alone meanwhile.
+        if (run.target.agent) for (const file of roundStart === checkpoint ? changed : await this.ports.changes(run.root, roundStart)) written.add(slash(file.path));
+        record.files = changed.filter((file) => written.has(slash(file.path)));
         this.stopIfAsked(signal);
         if (!result.ok) throw new Error(result.error || `${record.writer} stopped before it finished.`);
         if (record.files.length === 0) break;
@@ -281,6 +285,7 @@ export class CodeWriterService {
         this.show(job, { checks: judged.checks });
         if (failures.length === 0 || record.selfFixes >= SELF_FIXES) break;
         this.show(job, { selfFixes: record.selfFixes + 1 });
+        if (run.target.agent) roundStart = await this.ports.checkpoint(run.root) ?? roundStart;
         ask = checkFixPrompt(prompt, failures, record.files.map((file) => file.path));
       }
       this.show(job, record.files.length
@@ -345,10 +350,11 @@ export class CodeWriterService {
     if (checks.length === 0) return new Map();
     const now = await this.ports.checkpoint(root).catch(() => null);
     const known = this.known.get(root);
-    if (now && known?.ref === now.ref) return known.results;
-    const results = new Map<string, RecordedCheck>();
+    // Only for files that are exactly as they were then, and then only the checks already run on them.
+    const results = new Map<string, RecordedCheck>(now && known?.ref === now.ref ? known.results : []);
     for (const check of checks) {
       if (signal.aborted) break;
+      if (results.has(check.name)) continue;
       this.show(job, { detail: `Running ${check.name} first, to know what passes now` });
       results.set(check.name, await this.ports.runCheck(root, check.command, signal));
     }
@@ -359,6 +365,7 @@ export class CodeWriterService {
     const judged: WriterCheck[] = [];
     const failures: Array<{ name: string; output: string }> = [];
     const results = new Map<string, RecordedCheck>();
+    const ran: RecordedCheck[] = [];
     for (const check of checks) {
       if (signal.aborted) break;
       const was = before.get(check.name);
@@ -367,10 +374,14 @@ export class CodeWriterService {
       this.show(job, { detail: `Running ${check.name}` });
       const result = await this.ports.runCheck(root, check.command, signal);
       results.set(check.name, result);
-      await this.ports.record?.(job.projectId, root, result).catch(() => undefined);
+      ran.push(result);
       const state = judgeCheck(was, result);
       judged.push({ name: check.name, state });
       if (state === 'failed') failures.push({ name: check.name, output: result.output });
+    }
+    // The chat judges the work by the newest record, so a check that failed is recorded after the ones that passed.
+    for (const result of [...ran].sort((left, right) => Number(left.exitCode !== 0) - Number(right.exitCode !== 0))) {
+      await this.ports.record?.(job.projectId, root, result).catch(() => undefined);
     }
     this.pending.set(root, results);
     return { checks: judged, failures };
@@ -474,13 +485,38 @@ async function hashOf(root: string, file: string): Promise<string | null> {
   return fs.readFile(path.join(root, file)).then((content) => createHash('sha256').update(content).digest('hex'), () => null);
 }
 
-/** The project's typecheck and tests, quickest first, from its own scripts. */
-export async function projectChecks(root: string, suggest: (root: string) => Promise<string | null>): Promise<Array<{ name: string; command: string }>> {
-  const scripts = await fs.readFile(path.join(root, 'package.json'), 'utf8')
-    .then((text) => (JSON.parse(text) as { scripts?: Record<string, string> }).scripts ?? {}, () => ({} as Record<string, string>));
-  const types = ['typecheck', 'type-check', 'check-types'].find((name) => scripts[name]);
+type Scripts = Record<string, string>;
+const scriptsIn = (folder: string): Promise<Scripts> => fs.readFile(path.join(folder, 'package.json'), 'utf8')
+  .then((text) => (JSON.parse(text) as { scripts?: Scripts }).scripts ?? {}, () => ({} as Scripts));
+const typecheckOf = (scripts: Scripts): string | undefined => ['typecheck', 'type-check', 'check-types'].find((name) => scripts[name]);
+
+/** The folders below the root that hold one of these files and have their own package.json, such as `frontend`. */
+async function partsOf(root: string, files: readonly string[]): Promise<string[]> {
+  const found = new Set<string>();
+  for (const file of files) {
+    for (let folder = path.posix.dirname(slash(file)); folder !== '.' && folder !== '/' && !folder.startsWith('..'); folder = path.posix.dirname(folder)) {
+      if (await fs.access(path.join(root, folder, 'package.json')).then(() => true, () => false)) { found.add(folder); break; }
+    }
+  }
+  // A name with spaces or shell characters is left out rather than put into a command line.
+  return [...found].filter((folder) => /^[\w@./-]+$/.test(folder)).sort();
+}
+
+/** The project's own checks, and those of each part of it the files are in, from their scripts. */
+export async function projectChecks(root: string, suggest: (root: string) => Promise<string | null>, files: readonly string[] = []): Promise<Array<{ name: string; command: string }>> {
+  const types = typecheckOf(await scriptsIn(root));
   const found = types ? [{ name: types, command: `npm run ${types}` }] : [];
   const suggested = await suggest(root);
   if (suggested && !found.some((check) => check.command === suggested)) found.push({ name: suggested.length > 60 ? 'project check' : suggested, command: suggested });
+  for (const folder of await partsOf(root, files)) {
+    const scripts = await scriptsIn(path.join(root, folder));
+    const own = [typecheckOf(scripts), scripts.test ? 'test' : undefined].filter((name): name is string => Boolean(name));
+    // With neither, a build is still a check that can fail.
+    for (const script of own.length ? own : ['lint', 'build'].filter((name) => scripts[name]).slice(-1)) {
+      const command = `npm --prefix ${folder} run ${script}`;
+      // The root's own suggestion may already run this part.
+      if (!found.some((check) => check.command.includes(command) || check.command.includes(`npm --prefix ${folder} ${script}`))) found.push({ name: `${folder} ${script}`, command });
+    }
+  }
   return found;
 }

@@ -120,7 +120,10 @@ import type {
   VerificationOverview,
   WorkbenchGoal,
 } from '@kai/contracts';
-import { compactThresholdFor, modelContextFor, ACCESS_LEVELS, CLI_MODEL_SUGGESTIONS, HELPER_CHOICES, HELPER_CHOICE_DESCRIPTION, HELPER_CHOICE_LABEL, REASONING_LABEL, RESPONSE_STYLES, RESPONSE_STYLE_DESCRIPTION, RESPONSE_STYLE_LABEL, COMPACTION_WARNING_TOKENS, MAX_REVIEW_FILES, directProviderPreset, isLocalProvider, estimateConversationTokens, estimateResponseCostUsd, experienceProfile, MAX_SAVED_RECIPES, SAVED_RECIPE_INTENTS, architectSplitActive } from '@kai/contracts';
+import {
+  WRITER_WORKING,
+  changedFileStatuses,
+  type WriterTaskView, compactThresholdFor, modelContextFor, ACCESS_LEVELS, CLI_MODEL_SUGGESTIONS, HELPER_CHOICES, HELPER_CHOICE_DESCRIPTION, HELPER_CHOICE_LABEL, REASONING_LABEL, RESPONSE_STYLES, RESPONSE_STYLE_DESCRIPTION, RESPONSE_STYLE_LABEL, COMPACTION_WARNING_TOKENS, MAX_REVIEW_FILES, directProviderPreset, isLocalProvider, estimateConversationTokens, estimateResponseCostUsd, experienceProfile, MAX_SAVED_RECIPES, SAVED_RECIPE_INTENTS, architectSplitActive } from '@kai/contracts';
 import { relativeTime, statusLabel, unwrap } from '../types';
 import { HunkReview, canReviewHunks } from './HunkReview';
 import { ToolCallCard, toolCallStatus } from './ToolCallCard';
@@ -168,7 +171,7 @@ import { NoticeBanner } from './ui/NoticeBanner';
 import { OptionMenu, type OptionMenuOption } from './ui/OptionMenu';
 import { AnchoredPopover } from './ui/AnchoredPopover';
 import { OptionSection } from './ui/OptionSection';
-import { CodeWriterCard } from './CodeWriterCard';
+import { CodeWriterCard, groupWriterTasks, useCodeWriterStatus } from './CodeWriterCard';
 import type { LeadCliAgentChoice } from './lead-model-selection';
 import { writerKeyOf, writerModelOptions, writerOptions } from '../code-writer-choice';
 import type { LeadApiProviderChoice } from './lead-model-selection';
@@ -1948,7 +1951,7 @@ export function WorkspaceView({
   const latestConversationChanges = [...(activeConversation?.events ?? [])].reverse().find(
     (event): event is Extract<PersistedEvent, { type: 'turn.changes' }> => event.type === 'turn.changes' && event.files.length > 0,
   );
-  const changedStatuses = latestConversationChanges?.files.map((file) => latestChecksOverview?.files.find((check) => check.path === file.path)?.status ?? 'unverified') ?? [];
+  const changedStatuses = latestConversationChanges ? changedFileStatuses(latestConversationChanges.files, latestChecksOverview) : [];
   const changeCheckTone = changedStatuses.some((status) => status === 'failed')
     ? 'error'
     : changedStatuses.some((status) => status === 'stale')
@@ -1963,6 +1966,16 @@ export function WorkspaceView({
       : changedStatuses.length > 0 && changedStatuses.every((status) => status === 'verified')
         ? 'checks passed'
         : changedStatuses.some((status) => status === 'verified') ? 'checks partial' : 'not checked';
+  // Each hand-off's box sits with the request that asked for it, and moves up with it as the chat goes on.
+  const [writerStatus, reloadWriter] = useCodeWriterStatus(activeConversation?.id);
+  const writerGroups = groupWriterTasks(writerStatus?.tasks ?? [], activeConversation?.turns ?? []);
+  const writerBox = (tasks: readonly WriterTaskView[] | undefined): ReactNode => (tasks?.length && writerStatus && activeConversation
+    ? <CodeWriterCard key={tasks[0]!.id} conversationId={activeConversation.id} running={running} tasks={tasks} status={writerStatus} reload={reloadWriter} showLearned={tasks.some((task) => task.id === writerStatus.tasks.at(-1)?.id)} />
+    : null);
+  // While a new message is still on its way, finished work stays above it and only live work shows under it.
+  const sending = Boolean(pendingUser && (activeConversation?.turns.length ?? 0) <= pendingUser.baseCount);
+  const writerBefore = sending ? writerGroups.trailing.filter((task) => !WRITER_WORKING.has(task.state)) : [];
+  const writerAfter = sending ? writerGroups.trailing.filter((task) => WRITER_WORKING.has(task.state)) : writerGroups.trailing;
   // A call is stored as a "started" event and a result event; each is shown once, as the state it has reached.
   const runDetails = collapseToolCalls(recentEvents.filter(isRunDetailEvent));
   // Errors and change summaries sit in the conversation where they happened, before the next message,
@@ -2341,6 +2354,7 @@ export function WorkspaceView({
             {visibleConversationTurns.map((turn, index) => (
               <Fragment key={turn.id}>
                 {!foldedBefore.has(turn.id) && renderInlineEvents(inlineEventsByTurn.get(turn.id) ?? [])}
+                {writerBox(writerGroups.before.get(turn.id))}
                 {(() => {
                   const parts = runParts.get(turn.id);
                   const awaiting = Boolean(turn.awaitingAnswer) && !running && !pendingUser && index === visibleConversationTurns.length - 1;
@@ -2355,6 +2369,7 @@ export function WorkspaceView({
                 })()}
               </Fragment>
             ))}
+            {writerBox(writerBefore)}
             {pendingUser && (activeConversation?.turns.length ?? 0) <= pendingUser.baseCount && (
               <article className="message user">
                 <div className="message-role">You</div>
@@ -2403,6 +2418,7 @@ export function WorkspaceView({
             {/* The run in progress shows its changes as they happen; a finished one keeps them closed. */}
             {/* Commands and edits stay folded to one line while the run is live too; opening one is the reader's choice. */}
             {!trailingFolded && !liveParts && renderInlineEvents(trailingInlineEvents)}
+            {writerBox(writerAfter)}
             <PlanPanel items={currentPlan} />
             {runDetails.length > 0 && (
               <section className="run-details" aria-label="Activity timeline">
@@ -2446,7 +2462,6 @@ export function WorkspaceView({
         {/* When the split run is parked on a decision, the question lives here in the conversation, after the last
             message, so it is read where the work is instead of crowded into the composer line. */}
         <ArchitectDecisionCard status={architectStatus} />
-        <CodeWriterCard conversationId={activeConversation?.id} running={running} />
         <ChatJumpButtons userSelector=".message.user" onLatest={() => { stickToBottomRef.current = true; }} />
       </div>
 
@@ -3246,11 +3261,10 @@ function RunEventCardBase({ event, originalRequest, projectId, reviewMode, defau
   if (event.type === 'turn.changes') {
     const added = event.files.reduce((sum, file) => sum + file.added, 0);
     const removed = event.files.reduce((sum, file) => sum + file.removed, 0);
-    const changedPaths = new Set(event.files.map((file) => file.path));
-    const latestFiles = (verification?.files ?? []).filter((file) => changedPaths.has(file.path));
-    const stale = latestFiles.some((file) => file.status === 'stale');
-    const failed = latestFiles.some((file) => file.status === 'failed');
-    const verified = latestFiles.length > 0 && latestFiles.every((file) => file.status === 'verified');
+    const statuses = changedFileStatuses(event.files, verification);
+    const stale = statuses.includes('stale');
+    const failed = statuses.includes('failed');
+    const verified = statuses.length > 0 && statuses.every((status) => status === 'verified');
     const verificationLabel = verification?.latest?.unverifiedReason ? `Not checked · ${verification.latest.unverifiedReason}` : !verification?.latest ? 'Not checked yet' : stale ? 'Checks stale after later edits' : failed ? 'Latest check failed' : verified ? 'Changed files verified' : 'Verification is partial';
     const securityReview = securityReviewHint(event.files.map((file) => file.path));
     return (
