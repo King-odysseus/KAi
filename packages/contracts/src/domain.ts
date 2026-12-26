@@ -444,6 +444,8 @@ export const appSettingsV1Schema = z
     // The person's own gateway answers one request at a time, so helpers there only queue and read their prompts cold:
     // a run on it does the writing itself. Off lets a gateway run start helpers again.
     gatewayNoHelpers: z.boolean().default(true),
+    /** How many requests that gateway takes at once. Only used with helpers allowed there. */
+    gatewayParallel: z.number().int().min(1).max(16).default(4),
     // A helper may hand one read-only question to a helper of its own, at most two levels deep. Off by default.
     nestedHelpers: z.boolean().default(false),
     // Folder path to the project name the gateway should use for it; without one the repository folder's name is used.

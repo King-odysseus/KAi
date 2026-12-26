@@ -1,17 +1,24 @@
-/** FIFO serialization for requests sent to the same own-hardware model. */
+/** FIFO turns for requests sent to the same own-hardware model: one at a time unless the person's gateway takes more. */
 interface Waiter { resolve: (release: () => void) => void; reject: (error: unknown) => void; signal: AbortSignal; abort: () => void; }
-const lanes = new Map<string, { active: boolean; queue: Waiter[] }>();
+interface Lane { active: number; capacity: number; queue: Waiter[]; }
+const lanes = new Map<string, Lane>();
+
+/** How many requests the person's own gateway is sent at once: one, unless they turned helpers on for it. */
+export function gatewayCapacity(settings: { gatewayNoHelpers?: boolean; gatewayParallel?: number } | undefined): number {
+  return settings?.gatewayNoHelpers ?? true ? 1 : Math.max(1, settings?.gatewayParallel ?? 1);
+}
 
 export function gatewayModelKey(baseUrl: string, model: string): string {
   return `${baseUrl.trim().replace(/\/+$/, '').toLowerCase()}\n${model.trim()}`;
 }
 
-export function acquireGatewayLane(key: string, signal: AbortSignal, onWaiting: () => void): Promise<() => void> {
+export function acquireGatewayLane(key: string, signal: AbortSignal, onWaiting: () => void, capacity = 1): Promise<() => void> {
   if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Cancelled.'));
-  const lane = lanes.get(key) ?? { active: false, queue: [] };
+  const lane = lanes.get(key) ?? { active: 0, capacity, queue: [] };
   lanes.set(key, lane);
-  if (!lane.active) {
-    lane.active = true;
+  lane.capacity = capacity;
+  if (lane.active < lane.capacity && !lane.queue.length) {
+    lane.active += 1;
     return Promise.resolve(makeRelease(key, lane));
   }
   onWaiting();
@@ -33,25 +40,25 @@ export function acquireGatewayLane(key: string, signal: AbortSignal, onWaiting: 
 /** The lane if nobody holds it, or null: for a request that should give way rather than wait (a cache warm). */
 export function tryAcquireGatewayLane(key: string): (() => void) | null {
   if (lanes.get(key)?.active) return null;
-  const lane = { active: true, queue: [] as Waiter[] };
+  const lane: Lane = { active: 1, capacity: 1, queue: [] };
   lanes.set(key, lane);
   return makeRelease(key, lane);
 }
 
-function makeRelease(key: string, lane: { active: boolean; queue: Waiter[] }): () => void {
+function makeRelease(key: string, lane: Lane): () => void {
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    while (lane.queue.length) {
+    lane.active -= 1;
+    while (lane.queue.length && lane.active < lane.capacity) {
       const next = lane.queue.shift()!;
       next.signal.removeEventListener('abort', next.abort);
       if (next.signal.aborted) { next.reject(next.signal.reason ?? new Error('Cancelled.')); continue; }
+      lane.active += 1;
       next.resolve(makeRelease(key, lane));
-      return;
     }
-    lane.active = false;
-    lanes.delete(key);
+    if (!lane.active && !lane.queue.length) lanes.delete(key);
   };
 }
 
@@ -89,18 +96,17 @@ export interface JobLane {
 }
 
 interface JobTurn { jobId: string; signal: AbortSignal; abort: () => void; resolve: () => void; reject: (error: unknown) => void; }
-interface JobLaneState { owner?: string; queue: JobTurn[]; handles: Map<string, JobLane>; }
+interface JobLaneState { owners: Set<string>; capacity: number; queue: JobTurn[]; handles: Map<string, JobLane>; }
 const jobLanes = new Map<string, JobLaneState>();
 
-function nextJobTurn(key: string, lane: JobLaneState): void {
-  lane.owner = undefined;
-  while (lane.queue.length) {
+function nextJobTurn(key: string, lane: JobLaneState, leaving: string): void {
+  lane.owners.delete(leaving);
+  while (lane.queue.length && lane.owners.size < lane.capacity) {
     const turn = lane.queue.shift()!;
     turn.signal.removeEventListener('abort', turn.abort);
     if (turn.signal.aborted) { turn.reject(turn.signal.reason ?? new Error('Cancelled.')); continue; }
-    lane.owner = turn.jobId;
+    lane.owners.add(turn.jobId);
     turn.resolve();
-    return;
   }
   if (!lane.handles.size) jobLanes.delete(key);
 }
@@ -124,8 +130,9 @@ function conversationOfJob(jobId: string): string {
 
 function waitForJobTurn(key: string, lane: JobLaneState, jobId: string, signal: AbortSignal, onWaiting: () => void, ancestors: readonly string[] = []): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Cancelled.'));
-  if (lane.owner === undefined) { lane.owner = jobId; return Promise.resolve(); }
-  if (ancestors.includes(conversationOfJob(lane.owner))) return Promise.reject(new LaneHeldByAncestorError());
+  if (lane.owners.size < lane.capacity && !lane.queue.length) { lane.owners.add(jobId); return Promise.resolve(); }
+  // Only hopeless when every place is taken by a run that is waiting for this one.
+  if ([...lane.owners].every((owner) => ancestors.includes(conversationOfJob(owner)))) return Promise.reject(new LaneHeldByAncestorError());
   onWaiting();
   return new Promise<void>((resolve, reject) => {
     const turn: JobTurn = {
@@ -145,20 +152,21 @@ function waitForJobTurn(key: string, lane: JobLaneState, jobId: string, signal: 
  * `ancestors` are the conversation ids of the runs that started this job, nearest first. A lane one of them holds is
  * never waited for: see LaneHeldByAncestorError.
  */
-export async function acquireJobLane(key: string, jobId: string, signal: AbortSignal, onWaiting: () => void, ancestors: readonly string[] = []): Promise<JobLane> {
+export async function acquireJobLane(key: string, jobId: string, signal: AbortSignal, onWaiting: () => void, ancestors: readonly string[] = [], capacity = 1): Promise<JobLane> {
   if (signal.aborted) throw signal.reason ?? new Error('Cancelled.');
   let lane = jobLanes.get(key);
-  if (!lane) { lane = { queue: [], handles: new Map() }; jobLanes.set(key, lane); }
+  if (!lane) { lane = { owners: new Set(), capacity, queue: [], handles: new Map() }; jobLanes.set(key, lane); }
   const state = lane;
+  state.capacity = capacity;
   const known = state.handles.get(jobId);
-  if (known) { if (state.owner !== jobId) await waitForJobTurn(key, state, jobId, signal, onWaiting, ancestors); return known; }
+  if (known) { if (!state.owners.has(jobId)) await waitForJobTurn(key, state, jobId, signal, onWaiting, ancestors); return known; }
   let finished = false;
   const handle: JobLane = {
     hold: () => { let released = false; return () => { released = true; void released; }; },
-    pause: () => { if (!finished && state.owner === jobId) nextJobTurn(key, state); },
+    pause: () => { if (!finished && state.owners.has(jobId)) nextJobTurn(key, state, jobId); },
     resume: (nextSignal, nextOnWaiting) => {
       if (finished) return Promise.reject(new Error('Job lane is finished.'));
-      if (state.owner === jobId) return Promise.resolve();
+      if (state.owners.has(jobId)) return Promise.resolve();
       return waitForJobTurn(key, state, jobId, nextSignal, nextOnWaiting);
     },
     finish: () => {
@@ -166,8 +174,8 @@ export async function acquireJobLane(key: string, jobId: string, signal: AbortSi
       finished = true;
       state.handles.delete(jobId);
       for (const turn of [...state.queue]) if (turn.jobId === jobId) { state.queue.splice(state.queue.indexOf(turn), 1); turn.signal.removeEventListener('abort', turn.abort); turn.reject(new Error('Job lane is finished.')); }
-      if (state.owner === jobId) nextJobTurn(key, state);
-      else if (!state.handles.size && state.owner === undefined && !state.queue.length) jobLanes.delete(key);
+      if (state.owners.has(jobId)) nextJobTurn(key, state, jobId);
+      else if (!state.handles.size && !state.owners.size && !state.queue.length) jobLanes.delete(key);
     },
   };
   state.handles.set(jobId, handle);
@@ -175,7 +183,7 @@ export async function acquireJobLane(key: string, jobId: string, signal: AbortSi
     await waitForJobTurn(key, state, jobId, signal, onWaiting, ancestors);
   } catch (error) {
     state.handles.delete(jobId);
-    if (!state.handles.size && state.owner === undefined && !state.queue.length) jobLanes.delete(key);
+    if (!state.handles.size && !state.owners.size && !state.queue.length) jobLanes.delete(key);
     throw error;
   }
   return handle;

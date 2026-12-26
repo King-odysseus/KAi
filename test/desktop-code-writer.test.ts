@@ -163,6 +163,18 @@ describe('checks that follow the files', () => {
   });
 });
 
+describe('a writer that uses helpers', () => {
+  it('is credited with what they changed, which its own tool calls do not name', async () => {
+    const writer = service({ checks: false, write: async () => {
+      await fs.writeFile(path.join(root, 'app.txt'), 'by a helper\n');
+      return { ok: true, report: 'Done.', events: [{ type: 'tool.call', name: 'task', status: 'completed', input: { prompt: 'Change app.txt', write: true } } as unknown as PersistedEvent] };
+    } });
+    const key = await open(writer);
+    const answer = await writer.hand(form(key)) as { changes?: string; status: string };
+    expect(JSON.stringify(answer)).toContain('by a helper');
+  });
+});
+
 describe('where the writer\'s box sits', () => {
   it('stays with the request that asked for the work', () => {
     const turns = [{ id: 'u1', role: 'user', createdAt: '2026-01-01T10:00:00Z' }, { id: 'a1', role: 'assistant', createdAt: '2026-01-01T10:05:00Z' }, { id: 'u2', role: 'user', createdAt: '2026-01-01T11:00:00Z' }];

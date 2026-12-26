@@ -46,6 +46,10 @@ export function writerPrompt(brief: WriterBrief, notes: readonly string[], earli
       commandLine
         ? '- Do not run the project\'s tests, builds or dev servers, and do not commit or push. KAI runs the checks when you finish and tells you if one fails.'
         : '- You cannot run commands. KAI runs the project\'s own checks when you finish and tells you if one fails.',
+      commandLine
+        ? '- If you can run agents of your own side by side, give them the parts that do not depend on each other. No two may edit the same file.'
+        : '- If you have the `task` tool and parts of this do not depend on each other, have helpers do them at the same time: several `task` calls with write true in one reply, each told its own files and everything it needs. No two may edit the same file. A task that is one piece you do yourself.',
+      ...(brief.tools?.length ? [`- Helpers may look and read in ${brief.tools.join(' and ')}, but make the changes there yourself, so two never draw over each other.`] : []),
       '- Do not ask questions: nobody is there to answer. Take the plainest reading and say what you assumed.',
       '- End with a short report: what you changed in each file, what you assumed, and anything left over.',
     ].join('\n'),
@@ -76,6 +80,7 @@ export function codeWriterBriefing(choice: CodeWriterChoice, jobKey: string, adv
   const how = [
     `- Use \`hand_to_writer\` (from the kai-terminal tools) with job_key "${jobKey}". It writes in this same project folder. If the answer says it is still working, call \`writer_wait\`; do not edit files meanwhile.`,
     '- Hand over one self-contained piece at a time and fill in the form exactly: the writer cannot see this conversation.',
+    '- The writer may run helpers side by side. When a piece has parts that do not depend on each other, list each part and its files in `goal` so they can be done at once.',
     '- KAI runs the project\'s checks and returns the real results with the changes. Do not run those checks again; judge the changes against what was asked.',
     `- If something is wrong, send it back with \`fixes\` and \`mistake\`, at most ${MOST_CORRECTIONS} times. After that finish it yourself.`,
     '- In your answer to the person, say what the writer did and what you checked.',

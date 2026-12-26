@@ -31,7 +31,7 @@ export interface WriterRunResult {
 
 export interface CodeWriterPorts {
   store: CodeWriterStore;
-  write(input: { conversationId: string; root: string; prompt: string; target: CodeWriterTarget; tools?: string[]; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<WriterRunResult>;
+  write(input: { conversationId: string; root: string; prompt: string; target: CodeWriterTarget; tools?: string[]; helpers?: AgentRunRequest['helpers']; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<WriterRunResult>;
   checkpoint(root: string): Promise<CheckpointRecord | null>;
   changes(root: string, checkpoint: CheckpointRecord): Promise<TurnFileChange[]>;
   diff(root: string, checkpoint: CheckpointRecord, file: string): Promise<string>;
@@ -61,6 +61,8 @@ interface OpenRun {
   unattended: boolean;
   /** The person's own allow and deny rules bind the writer as they bind the chat's model. */
   permissionRules?: AgentRunRequest['permissionRules'];
+  /** The composer's Agents choice, which holds for the writer's helpers too. */
+  helpers?: AgentRunRequest['helpers'];
   /** The writer in use now: the backup once the person agreed to it. */
   target: CodeWriterTarget;
   tasks: string[];
@@ -145,12 +147,12 @@ export class CodeWriterService {
   constructor(private readonly ports: CodeWriterPorts) {}
 
   /** Opens hand-offs for one run and returns what the main model is told, or why it cannot be used. */
-  async open(input: { conversationId: string; projectId: string; root: string; autonomy: AutonomyMode; choice: CodeWriterChoice; mainLabel: string; unattended: boolean; permissionRules?: AgentRunRequest['permissionRules']; handedOff?(taskId: string, writer: string): void; toolServers?: ReadonlyArray<{ id: string; name: string }> }): Promise<{ key: string; briefing: string } | { refused: string }> {
+  async open(input: { conversationId: string; projectId: string; root: string; autonomy: AutonomyMode; choice: CodeWriterChoice; mainLabel: string; unattended: boolean; helpers?: AgentRunRequest['helpers']; permissionRules?: AgentRunRequest['permissionRules']; handedOff?(taskId: string, writer: string): void; toolServers?: ReadonlyArray<{ id: string; name: string }> }): Promise<{ key: string; briefing: string } | { refused: string }> {
     if (!WRITING_ACCESS.has(input.autonomy)) {
       return { refused: `The code writer (${input.choice.target.label}) was not used: it edits files without asking each time, so it needs Edit files or Full access. Change the access level in the composer to use it.` };
     }
     const key = `job_${randomUUID().slice(0, 12)}`;
-    this.runs.set(key, { key, conversationId: input.conversationId, projectId: input.projectId, root: input.root, choice: input.choice, mainLabel: input.mainLabel, unattended: input.unattended, ...(input.permissionRules?.length ? { permissionRules: input.permissionRules } : {}), target: input.choice.target, tasks: [], toolServers: input.toolServers ?? [], ...(input.handedOff ? { handedOff: input.handedOff } : {}) });
+    this.runs.set(key, { key, conversationId: input.conversationId, projectId: input.projectId, root: input.root, choice: input.choice, mainLabel: input.mainLabel, unattended: input.unattended, ...(input.helpers !== undefined ? { helpers: input.helpers } : {}), ...(input.permissionRules?.length ? { permissionRules: input.permissionRules } : {}), target: input.choice.target, tasks: [], toolServers: input.toolServers ?? [], ...(input.handedOff ? { handedOff: input.handedOff } : {}) });
     this.projectOf.set(input.conversationId, input.projectId);
     const memory = await this.ports.store.read(input.projectId);
     return { key, briefing: codeWriterBriefing(input.choice, key, this.advice(memory, input.choice.target.label), (input.toolServers ?? []).map((server) => server.name)) };
@@ -284,6 +286,7 @@ export class CodeWriterService {
       let ask = prompt;
       // Where a command-line agent's next round starts from: after KAI's checks, so what they wrote is not its own.
       let roundStart = checkpoint;
+      let helped = false;
       for (;;) {
         this.show(job, { state: record.selfFixes ? 'fixing' : 'writing', detail: record.selfFixes ? 'Fixing a failed check' : 'Reading the task' });
         // A Stop pressed while the checks or the undo point were running: the writer is not started at all.
@@ -296,7 +299,9 @@ export class CodeWriterService {
         const changed = checkpoint ? await this.ports.changes(run.root, checkpoint) : [];
         // A command-line agent also writes through its shell, which its events do not name, so what changed while it
         // worked is its own: the main model was told to leave the files alone meanwhile.
-        if (run.target.agent) for (const file of roundStart === checkpoint || !roundStart ? changed : await this.ports.changes(run.root, roundStart)) written.add(slash(file.path));
+        // The writer's helpers write in copies that are merged in, so its own events do not name those files either.
+        helped ||= result.events.some((event) => event.type === 'tool.call' && event.name === 'task' && event.status === 'completed' && (event.input as { write?: unknown } | undefined)?.write === true);
+        if (run.target.agent || helped) for (const file of roundStart === checkpoint || !roundStart ? changed : await this.ports.changes(run.root, roundStart)) written.add(slash(file.path));
         record.files = changed.filter((file) => written.has(slash(file.path)));
         await this.save(run.projectId, record);
         this.stopIfAsked(signal);
@@ -309,7 +314,7 @@ export class CodeWriterService {
         this.show(job, { checks: judged.checks });
         if (failures.length === 0 || record.selfFixes >= SELF_FIXES) break;
         this.show(job, { selfFixes: record.selfFixes + 1 });
-        if (run.target.agent) roundStart = await this.ports.checkpoint(run.root) ?? roundStart;
+        roundStart = await this.ports.checkpoint(run.root) ?? roundStart;
         ask = checkFixPrompt(prompt, failures, record.files.map((file) => file.path));
       }
       this.show(job, record.files.length
@@ -343,7 +348,7 @@ export class CodeWriterService {
   /** One turn of the writer. When it cannot be reached and wrote nothing, the person may agree to the paid backup. */
   private async writeOrAsk(run: OpenRun, job: Working, prompt: string, written: ReadonlySet<string>, checkpoint: CheckpointRecord | null, tools: string[]): Promise<WriterRunResult> {
     const once = (): Promise<WriterRunResult> => this.ports.write({
-      conversationId: run.conversationId, root: run.root, prompt, target: run.target, ...(tools.length ? { tools } : {}), ...(run.permissionRules ? { permissionRules: run.permissionRules } : {}), signal: job.controller.signal,
+      conversationId: run.conversationId, root: run.root, prompt, target: run.target, ...(tools.length ? { tools } : {}), ...(run.helpers !== undefined ? { helpers: run.helpers } : {}), ...(run.permissionRules ? { permissionRules: run.permissionRules } : {}), signal: job.controller.signal,
       onProgress: (text) => this.show(job, { detail: text.slice(0, 200) }),
     }).catch((error: unknown): WriterRunResult => ({ ok: false, report: '', error: error instanceof Error ? error.message : String(error), events: [] }));
     const result = await once();

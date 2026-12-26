@@ -15,7 +15,7 @@ export const SETTINGS_GROUPS = {
   learningTutor: ['learningTutor'],
   experienceCapture: ['experienceCapture'],
   promptGuide: ['promptGuide'],
-  directApi: ['directApi', 'gatewayOwnHardware', 'gatewayAwayUrl', 'gatewayCredentialId', 'gatewayHomeUrl', 'modelContextOverride', 'gatewayEffort', 'cacheWarming', 'escalationModel', 'escalationAllowPaid', 'gatewayNoHelpers', 'nestedHelpers', 'gatewayProjectNames'],
+  directApi: ['directApi', 'gatewayOwnHardware', 'gatewayAwayUrl', 'gatewayCredentialId', 'gatewayHomeUrl', 'modelContextOverride', 'gatewayEffort', 'cacheWarming', 'escalationModel', 'escalationAllowPaid', 'gatewayNoHelpers', 'gatewayParallel', 'nestedHelpers', 'gatewayProjectNames'],
   webSearch: ['webSearch'],
   mcpServers: ['mcpServers'],
   cognitive1: ['cognitive1'],

@@ -3172,6 +3172,7 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
         emit(marker);
       },
       permissionRules: [...(request.permissionRules ?? []), ...(preferences?.automation?.permissionRules ?? [])],
+      ...(request.helpers !== undefined ? { helpers: request.helpers } : {}),
     });
     if ('refused' in opened) writerNotice = writerChoice.mode === 'on' ? opened.refused : undefined;
     else {

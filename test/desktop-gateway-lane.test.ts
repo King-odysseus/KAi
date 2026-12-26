@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acquireGatewayLane, holdGatewayLane } from '../apps/desktop/src/main/gateway-lane';
+import { LaneHeldByAncestorError, acquireGatewayLane, acquireJobLane, gatewayCapacity, holdGatewayLane } from '../apps/desktop/src/main/gateway-lane';
 
 const wait = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -48,6 +48,41 @@ describe('gateway model lane', () => {
     const nextRelease = await next;
     expect(acquired).toBe(true);
     nextRelease();
+  });
+});
+
+describe('a gateway the person says takes several at once', () => {
+  it('lets that many requests run together and queues the next one', async () => {
+    const signal = new AbortController().signal;
+    const first = await acquireGatewayLane('two', signal, () => undefined, 2);
+    const second = await acquireGatewayLane('two', signal, () => undefined, 2);
+    let third = false;
+    const waiting = acquireGatewayLane('two', signal, () => undefined, 2).then((release) => { third = true; return release; });
+    await wait();
+    expect(third).toBe(false);
+    first();
+    const release = await waiting;
+    expect(third).toBe(true);
+    second(); release();
+  });
+
+  it('lets that many jobs share it, and refuses a helper only when its own parents fill every place', async () => {
+    const signal = new AbortController().signal;
+    const nothing = (): void => undefined;
+    const main = await acquireJobLane('jobs', 'main:1', signal, nothing, [], 2);
+    const other = await acquireJobLane('jobs', 'other:1', signal, nothing, [], 2);
+    main.pause();
+    const helper = await acquireJobLane('jobs', 'sub_main_a:1', signal, nothing, ['main'], 2);
+    other.finish();
+    const second = await acquireJobLane('jobs', 'sub_main_b:1', signal, nothing, ['main'], 2);
+    await expect(acquireJobLane('jobs', 'sub_sub_main_a_c:1', signal, nothing, ['sub_main_a', 'sub_main_b'], 2)).rejects.toBeInstanceOf(LaneHeldByAncestorError);
+    helper.finish(); second.finish(); main.finish();
+  });
+
+  it('is one at a time unless helpers are allowed there', () => {
+    expect(gatewayCapacity(undefined)).toBe(1);
+    expect(gatewayCapacity({ gatewayNoHelpers: true, gatewayParallel: 8 })).toBe(1);
+    expect(gatewayCapacity({ gatewayNoHelpers: false, gatewayParallel: 8 })).toBe(8);
   });
 });
 

@@ -84,6 +84,30 @@ describe('helpers on the person\'s own gateway', () => {
   }, 60_000);
 });
 
+describe('the code writer', () => {
+  const write = async (noHelpers?: boolean, helpers?: 'off'): Promise<string[]> => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kai-writer-helpers-'));
+    folders.push(root);
+    const bodies: Body[] = [];
+    const baseUrl = await gateway(bodies);
+    const connection = { provider: 'openai-compatible' as const, model: 'gateway/coding', baseUrl, credentialId: 'provider.custom' };
+    await runtime(baseUrl, noHelpers).runWriter({ conversationId: 'conv-writer', projectRoot: root, prompt: 'Build it', connection, ...(helpers !== undefined ? { helpers } : {}), signal: new AbortController().signal, onProgress: () => undefined }).catch(() => undefined);
+    return toolNames(bodies[0]!);
+  };
+
+  it('has helpers where helpers are allowed, and still no commands or deleting', async () => {
+    const names = await write(false);
+    expect(names).toContain('task');
+    expect(names).not.toContain('run_command');
+    expect(names).not.toContain('delete_file');
+  }, 60_000);
+
+  it('has none on a gateway that runs one at a time, or when the person chose one agent', async () => {
+    expect(await write()).not.toContain('task');
+    expect(await write(false, 'off')).not.toContain('task');
+  }, 60_000);
+});
+
 describe("the parent's Stop", () => {
   it('ends a helper whose request the gateway never answers, and the panel heard what the helper was doing', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kai-helper-stop-'));

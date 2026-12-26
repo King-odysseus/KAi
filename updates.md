@@ -2,6 +2,13 @@
 
 ## 2026-12-26
 
+### Helpers for the code writer, and your gateway takes several at once (1.3.92)
+
+- **The code writer has helpers.** The chat's model is told to list the parts that do not depend on each other, and the writer hands them out. The helpers cannot run commands or delete files. Choosing one agent in the composer gives the writer none.
+- **Helpers on your own gateway run side by side.** KAI was still sending it one request at a time. With "No helpers on this gateway" off, the new setting **Requests your gateway takes at once** (4 to start with) says how many.
+- **Key files:** `apps/desktop/src/main/gateway-lane.ts`, `direct-provider-runtime.ts`, `code-writer.ts`, `code-writer-brief.ts`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### The writer can draw, chats carry on, and outside tool calls show (1.3.91)
 
 - **The code writer can work in connected tools** such as a design app, not only in files. Add the tool under MCP servers in Settings and give the chat Full access. The chat's model hands work over and checks it with a screenshot.

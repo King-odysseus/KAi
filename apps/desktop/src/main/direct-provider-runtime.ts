@@ -17,7 +17,7 @@ import { localServerHint, resolveApiConnection, withGatewayProfile } from './api
 import { balanceProviderFor, fetchDeepSeekBalance, fetchOpenRouterBalance, parseRateLimitHeaders, reportProviderUsage } from './provider-usage';
 import { resolveGatewayAddress } from './gateway-address';
 import { fetchWithHeaderTimeout, modelFetch, ModelHostError, type ModelTiming, type ModelWaitStatus } from './model-transport';
-import { acquireGatewayLane, acquireJobLane, gatewayModelKey, holdGatewayLane, tryAcquireGatewayLane, type JobLane } from './gateway-lane';
+import { gatewayCapacity, acquireGatewayLane, acquireJobLane, gatewayModelKey, holdGatewayLane, tryAcquireGatewayLane, type JobLane } from './gateway-lane';
 import { JobCache } from './job-context-cache';
 import { CALL_TOOL_NAME, unwrapCallTool, withJobTools } from './job-tool-selection';
 import { argumentsForHistory, describeArguments, rawArgumentsText } from './tool-arguments';
@@ -152,7 +152,8 @@ export function onlyServers(tools: ExternalToolPort, servers: readonly string[])
   const mine = (name: string): boolean => prefixes.some((prefix) => name.startsWith(prefix));
   return {
     definitions: async () => (await tools.definitions()).filter((definition) => mine(String((definition as { name?: unknown }).name ?? ''))),
-    policy: (name) => mine(name) ? tools.policy(name, 'full') : undefined,
+    // A helper that may only look stays that way: it reads in the tool, and changes nothing there.
+    policy: (name, autonomy) => mine(name) ? tools.policy(name, autonomy === 'plan' ? 'plan' : 'full') : undefined,
     execute: async (name, args, signal) => mine(name) ? tools.execute(name, args, signal) : undefined,
   };
 }
@@ -973,9 +974,11 @@ export class DesktopDirectProviderRuntime {
     // cloud run is waiting for.
     const pacer = host === 'own-hardware' ? undefined : this.pacer;
     if (host === 'own-hardware') {
+      // Only the person's own gateway is ever sent more than one at once; a model on this PC still takes turns.
+      const capacity = capability.host === 'own-hardware' ? gatewayCapacity(await this.settings.load().catch(() => undefined)) : 1;
       const release = await acquireGatewayLane(gatewayModelKey(capability.baseUrl, capability.model), init.signal, () => {
         emit(lifecycleEvent(request, 'running', 'Waiting for the gateway: another job is using it', 'waiting'));
-      });
+      }, capacity);
       // Whatever ends the request (cancel, timeout, a caller that never reads the body) frees the lane.
       init.signal.addEventListener('abort', release, { once: true });
       try { return holdGatewayLane(await send(), release); }
@@ -1383,18 +1386,19 @@ export class DesktopDirectProviderRuntime {
   }
 
   /**
-   * Runs the code writer: a model named by the person, with the file tools and nothing else. It cannot run commands,
-   * delete files or start helpers, so the checks and the undo point stay KAI's.
+   * Runs the code writer: a model named by the person, with the file tools and helpers of its own. It cannot run
+   * commands or delete files, so the checks and the undo point stay KAI's. Its helpers are held to the same.
    */
-  async runWriter(input: { conversationId: string; projectRoot: string; prompt: string; connection: ApiConnection; tools?: string[]; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<AgentExecutionResult> {
+  async runWriter(input: { conversationId: string; projectRoot: string; prompt: string; connection: ApiConnection; tools?: string[]; helpers?: AgentRunRequest['helpers']; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<AgentExecutionResult> {
     // Outside tools the hand-off names are allowed without asking: the writer has nobody to ask, and they are only
     // handed over where the chat's own model has Full access.
     const outside = input.tools?.length && this.externalTools ? onlyServers(this.externalTools, input.tools) : this.externalTools;
     const nested = new DesktopDirectProviderRuntime(this.settings, this.credentials, outside, {
       ...this.options,
-      allowSubagents: false,
-      helperDepth: 1,
-      allowedToolNames: SUBAGENT_WRITER_TOOLS,
+      // One agent chosen in the composer means none here either, and then none is offered.
+      allowSubagents: helperLimitOf(input.helpers) !== 0,
+      helperDepth: 0,
+      allowedToolNames: helperLimitOf(input.helpers) === 0 ? SUBAGENT_WRITER_TOOLS : new Set([...SUBAGENT_WRITER_TOOLS, 'task', 'explore']),
       checkedByKai: true,
     });
     const request: AgentRunRequest = {
@@ -1407,6 +1411,7 @@ export class DesktopDirectProviderRuntime {
       apiConnection: input.connection,
       ...(input.connection.model ? { model: input.connection.model } : {}),
       ...(input.permissionRules ? { permissionRules: input.permissionRules } : {}),
+      ...(input.helpers !== undefined ? { helpers: input.helpers } : {}),
     };
     let finished = false;
     const stop = (): void => { if (!finished && !nested.cancel(request.conversationId)) setTimeout(stop, 100); };
@@ -2211,11 +2216,13 @@ export class DesktopDirectProviderRuntime {
     // On the person's own gateway, web search, page reading and project search are the gateway's own tools, run with the
     // run's key. They are in the list from the first request, in one place, so the list never changes between jobs.
     let gatewaySync = { root: projectRoot, project: '', baseUrl: capability.baseUrl, apiKey };
-    // The gateway answers one request at a time: helpers there would only wait their turn and read their prompts cold.
+    // A gateway that answers one request at a time gets no helpers: they would only wait their turn and read their prompts cold.
     let soloOnGateway = false;
+    let gatewaySlots = 1;
     if (ownGateway) {
       const loadedNow = await this.settings.load().catch(() => undefined);
       soloOnGateway = loadedNow?.gatewayNoHelpers ?? true;
+      gatewaySlots = gatewayCapacity(loadedNow);
       const web = loadedNow?.webSearch;
       // The same name every chat request already carries as gateway_project, so the search looks in the project the job is in.
       const project = await gatewayProjectName(projectRoot, loadedNow?.gatewayProjectNames).catch(() => 'project');
@@ -2329,7 +2336,7 @@ export class DesktopDirectProviderRuntime {
       try {
         jobLane = await acquireJobLane(gatewayModelKey(capability.baseUrl, capability.model), `${request.conversationId}:${randomUUID()}`, controller.signal, () => {
           emit(lifecycleEvent(request, 'starting', 'Waiting for the gateway: another job is using it.'));
-        }, ancestorConversations(request.conversationId));
+        }, ancestorConversations(request.conversationId), gatewaySlots);
       } catch (error) {
         if (controller.signal.aborted) { this.activeRuns.delete(request.conversationId); return cancelledEarly(request); }
         throw error;

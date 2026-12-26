@@ -1202,10 +1202,11 @@ export function SettingsView({ activeProject, projectTeam, onSaveProjectTeam, pr
               />
               <NotificationToggle
                 label="No helpers on this gateway"
-                hint="It answers one request at a time, so a run here writes the code itself instead of starting helpers that would only wait their turn."
+                hint="On if your server answers one request at a time: helpers there would only wait their turn. Off if it takes several."
                 checked={draft.gatewayNoHelpers}
                 onChange={(gatewayNoHelpers) => setDraft({ ...draft, gatewayNoHelpers })}
               />
+              {!draft.gatewayNoHelpers && <NumberField label="Requests your gateway takes at once" value={draft.gatewayParallel} min={1} max={16} onChange={(gatewayParallel) => setDraft({ ...draft, gatewayParallel })} />}
               {activeProject?.path && <TextField
                 label={`Gateway project name for ${activeProject.name} (blank uses the repository folder name)`}
                 value={draft.gatewayProjectNames[activeProject.path] ?? ''}
