@@ -43,3 +43,8 @@ export function interleaveRun(text: string, events: readonly PersistedEvent[]): 
   if (rest.trim()) segments.push({ kind: 'text', text: rest.trim() });
   return segments;
 }
+
+/** The `FOLLOW_UP:` lines are shown as buttons under the chat, so the reply is drawn without them. */
+export function withoutFollowUps(text: string): string {
+  return text.replace(/^[ \t>*_`-]*FOLLOW_UP:[^\r\n]*(?:\r?\n|$)/gim, '').trimEnd();
+}

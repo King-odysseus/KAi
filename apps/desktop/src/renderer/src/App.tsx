@@ -1958,6 +1958,31 @@ export function App(): ReactNode {
     await runConversation(conversation, prompt, options);
   }
 
+  /** Whether a different chat has a run going in this project; only one run at a time may edit it. */
+  function otherRunInProject(projectId: string, conversationId: string | null, others: Iterable<string> = runningConversationIds): boolean {
+    return [...others].some((id) => {
+      if (id === conversationId) return false;
+      const other = conversations.find((item) => item.id === id);
+      return other?.projectId === projectId && other.origin?.kind !== 'crew';
+    });
+  }
+
+  /** A suggested follow-up in its own tab: started at once, or queued there while the project is busy. */
+  async function followUpInNewTab(prompt: string): Promise<void> {
+    if (!activeProject || !otherRunInProject(activeProject.id, null)) {
+      await createConversation(prompt);
+      return;
+    }
+    const conversation = await perform(() => window.kaiDesktop.createConversation(activeProject.id, prompt).then(unwrap), 'Creating conversation');
+    if (!conversation) return;
+    setConversations((current) => [conversation, ...current]);
+    setActiveConversationId(conversation.id);
+    carryComposerSelection(conversation.id);
+    setView('workspace');
+    queuePrompt({ id: crypto.randomUUID(), conversationId: conversation.id, text: prompt, options: {}, status: 'queued' });
+    setAgentNotice('Another run is still working in this project, so this is queued and starts when that one finishes.');
+  }
+
   async function createEmptyConversation(): Promise<string | null> {
     if (!bootstrap) return null;
     const conversation = await perform(
@@ -2169,6 +2194,9 @@ export function App(): ReactNode {
       if (!next || next.status !== 'queued' || runningConversationIds.includes(conversationId)
         || localRunsInFlight.current.has(conversationId)
         || dispatchingQueuedConversations.current.has(conversationId)) continue;
+      // Waits while another chat's run holds the project, rather than being refused.
+      const projectId = conversations.find((item) => item.id === conversationId)?.projectId;
+      if (projectId && otherRunInProject(projectId, conversationId, [...runningConversationIds, ...localRunsInFlight.current, ...dispatchingQueuedConversations.current])) continue;
       dispatchingQueuedConversations.current.add(conversationId);
       void (async () => {
         try {
@@ -3441,6 +3469,8 @@ export function App(): ReactNode {
               onSend={(prompt, options) => void sendPrompt(prompt, options)}
               queuedPrompts={activeConversationId ? queuedPromptsByConversation[activeConversationId] ?? [] : []}
               onQueuePrompt={queuePrompt}
+              projectBusy={Boolean(activeProject && otherRunInProject(activeProject.id, activeConversationId))}
+              onFollowUpInNewTab={(prompt) => void followUpInNewTab(prompt)}
               onUpdateQueuedPrompt={(id, update) => { if (activeConversationId) updateQueuedPrompt(activeConversationId, id, update); }}
               onHandoff={(agent, prompt) => void handoffConversation(agent, prompt)}
               onCompare={compareConversation}

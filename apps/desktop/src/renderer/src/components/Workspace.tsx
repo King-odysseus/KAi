@@ -130,7 +130,7 @@ import { ToolCallCard, toolCallStatus } from './ToolCallCard';
 import { isPreviewableTool } from '../tool-call-preview';
 import { ToolStepBlock, stepInput, toolPlainName } from './ToolStepBlock';
 import { collapseToolCalls } from '../tool-call-events';
-import { interleaveRun, type RunSegment } from '../transcript-order';
+import { interleaveRun, withoutFollowUps, type RunSegment } from '../transcript-order';
 import { addPendingSteer, visiblePendingSteers, type PendingSteer } from '../pending-steers';
 import { SaveToBrainDialog } from './SaveToBrain';
 import { VerificationBadge } from './VerificationPanel';
@@ -287,6 +287,9 @@ interface WorkspaceViewProps {
   onOpenBuild: () => void;
   onOpenCommit: () => void;
   onCreateConversation: (prompt: string, options?: WorkspaceSendOptions) => void;
+  /** Another chat's run is editing this project, so a message here has to wait for it. */
+  projectBusy?: boolean;
+  onFollowUpInNewTab: (prompt: string) => void;
   onBranchTurn: (turnId: string) => void;
   /** Branches the chat from its latest message and puts a queued message in the new chat's composer. */
   onBranchQueued: (id: string, text: string) => void;
@@ -493,6 +496,8 @@ export function WorkspaceView({
   onOpenBuild,
   onOpenCommit,
   onCreateConversation,
+  projectBusy = false,
+  onFollowUpInNewTab,
   onBranchTurn,
   onBranchQueued,
   onNewTabQueued,
@@ -627,6 +632,8 @@ export function WorkspaceView({
   const [pendingUser, setPendingUser] = useState<{ text: string; baseCount: number; images: Array<{ name: string; dataUrl: string }> } | null>(null);
   const [pendingSteers, setPendingSteers] = useState<PendingSteer[]>([]);
   const [followUps, setFollowUps] = useState<FollowUpSuggestion[]>([]);
+  /** The suggestion whose "here or new tab" choice is open. */
+  const [chosenFollowUp, setChosenFollowUp] = useState<string | null>(null);
   // U1: starred and recent models lead the picker, and each model shows the level KAI has for it.
   const [modelPicks, setModelPicks] = useState<ModelPicks>(() => readModelPicks());
   const [modelLevels, setModelLevels] = useState<ModelLevel[]>([]);
@@ -1092,7 +1099,10 @@ export function WorkspaceView({
       return;
     }
     if (!ready) return;
-    if (running) {
+    // Only one run at a time may edit a project, so a message sent while another chat is working waits for it.
+    const waitsForProject = !running && projectBusy && queueConversationId !== null && !isAutoLikeIntent(taskIntent);
+    if (running || waitsForProject) {
+      if (waitsForProject) setWorkbenchNotice('Another run is still working in this project, so this is queued and starts when that one finishes.');
       if (queueConversationId) onQueuePrompt({ id: crypto.randomUUID(), conversationId: queueConversationId, text, options: { ...runOptions, ...(architectSplitActive(architect.split) ? { architect: architect.split } : {}), autonomy: selectedAutonomy }, status: 'queued' });
       return;
     }
@@ -1968,14 +1978,12 @@ export function WorkspaceView({
         : changedStatuses.some((status) => status === 'verified') ? 'checks partial' : 'not checked';
   // Each hand-off's box sits with the request that asked for it, and moves up with it as the chat goes on.
   const [writerStatus, reloadWriter] = useCodeWriterStatus(activeConversation?.id);
-  const writerGroups = groupWriterTasks(writerStatus?.tasks ?? [], activeConversation?.turns ?? []);
-  const writerBox = (tasks: readonly WriterTaskView[] | undefined): ReactNode => (tasks?.length && writerStatus && activeConversation
+  const writerBox = (tasks: readonly WriterTaskView[] | undefined): ReactNode => (tasks ?? []).map((task) => writerCard([task]));
+  const writerCard = (tasks: readonly WriterTaskView[]): ReactNode => (tasks.length && writerStatus && activeConversation
     ? <CodeWriterCard key={tasks[0]!.id} conversationId={activeConversation.id} running={running} tasks={tasks} status={writerStatus} reload={reloadWriter} showLearned={tasks.some((task) => task.id === writerStatus.tasks.at(-1)?.id)} />
     : null);
   // While a new message is still on its way, finished work stays above it and only live work shows under it.
-  const sending = Boolean(pendingUser && (activeConversation?.turns.length ?? 0) <= pendingUser.baseCount);
-  const writerBefore = sending ? writerGroups.trailing.filter((task) => !WRITER_WORKING.has(task.state)) : [];
-  const writerAfter = sending ? writerGroups.trailing.filter((task) => WRITER_WORKING.has(task.state)) : writerGroups.trailing;
+  // (Both are worked out below, once it is known which boxes already sit where their hand-off happened.)
   // A call is stored as a "started" event and a result event; each is shown once, as the state it has reached.
   const runDetails = collapseToolCalls(recentEvents.filter(isRunDetailEvent));
   // Errors and change summaries sit in the conversation where they happened, before the next message,
@@ -1987,6 +1995,13 @@ export function WorkspaceView({
     if (!next) trailingInlineEvents.push(event);
     else inlineEventsByTurn.set(next.id, [...(inlineEventsByTurn.get(next.id) ?? []), event]);
   }
+  // A hand-off with a marker in the run is drawn there; an older one has none and stays with its request.
+  const marked = new Set([...trailingInlineEvents, ...[...inlineEventsByTurn.values()].flat()]
+    .flatMap((event) => event.type === 'notice' && event.id.startsWith(WRITER_MARK) ? [event.id.slice(WRITER_MARK.length)] : []));
+  const writerGroups = groupWriterTasks((writerStatus?.tasks ?? []).filter((task) => !marked.has(task.id)), activeConversation?.turns ?? []);
+  const sending = Boolean(pendingUser && (activeConversation?.turns.length ?? 0) <= pendingUser.baseCount);
+  const writerBefore = sending ? writerGroups.trailing.filter((task) => !WRITER_WORKING.has(task.state)) : [];
+  const writerAfter = sending ? writerGroups.trailing.filter((task) => WRITER_WORKING.has(task.state)) : writerGroups.trailing;
   // Each reply is drawn with its activity between the sentences it belongs to, in the order they happened, so the
   // reader follows the run down the page instead of reading all the prose and then all the calls. A record from before
   // positions were kept has nothing to place by and keeps the old layout.
@@ -2025,6 +2040,8 @@ export function WorkspaceView({
   };
   const renderInlineEvents = (events: readonly PersistedEvent[]): ReactNode => events.map((event) => event.type === 'text.delta' && event.channel === 'thinking'
     ? renderThinking(event)
+    : event.type === 'notice' && event.id.startsWith(WRITER_MARK)
+    ? <Fragment key={event.id}>{writerBox((writerStatus?.tasks ?? []).filter((task) => task.id === event.id.slice(WRITER_MARK.length)))}</Fragment>
     : isStepBlock(event)
     ? <ToolStepBlock key={event.id} event={event} runActive={runActive} />
     : renderInlineEvent(event, isEditCall(event)));
@@ -2397,7 +2414,7 @@ export function WorkspaceView({
                 ? <Fragment key={`live-events-${partIndex}`}>{renderInlineEvents(part.events)}</Fragment>
                 : <article key={`live-text-${partIndex}`} className={`message assistant${partIndex === liveParts.length - 1 ? ' streaming' : ''}${partIndex === liveParts.findIndex((item) => item.kind === 'text') ? '' : ' continued'}`}>
                     {partIndex === liveParts.findIndex((item) => item.kind === 'text') && <div className="message-role">{liveSpeaker ?? 'KAI'}</div>}
-                    <Markdown text={part.text} onOpenFile={onOpenFile} />
+                    <Markdown text={withoutFollowUps(part.text)} onOpenFile={onOpenFile} />
                   </article>)
               : streamingText && <article className="message assistant streaming"><div className="message-role">{liveSpeaker ?? 'KAI'}</div><Markdown text={streamingText} onOpenFile={onOpenFile} /></article>}
             {pendingQuestion && <InlineQuestion key={pendingQuestion.requestId} question={pendingQuestion} onAnswer={onAnswerQuestion} />}
@@ -2551,16 +2568,17 @@ export function WorkspaceView({
             {queuedPrompts.map((item, index) => (
               <div className="queue-row" key={item.id}>
                 <span className="queue-label" title={item.status === 'sending' ? 'Sending instruction' : item.status === 'blocked' ? 'Delivery failed' : 'Queued instruction'}><GitFork size={12} /></span><span className="truncate">{item.text}</span>
-                <span className="queue-status">{item.status === 'sending' || steeringQueued.includes(item.id) ? 'Sending' : item.status === 'blocked' ? 'Needs retry' : 'Waiting'}</span>
+                <span className="queue-status">{item.status === 'sending' || steeringQueued.includes(item.id) ? 'Sending' : item.status === 'blocked' ? 'Needs retry' : projectBusy && !running ? 'Waiting for the other run' : 'Waiting'}</span>
                 {item.status === 'blocked' && <UiButton type="button" aria-label="Retry queued prompt" title={item.error ?? 'Retry queued prompt'} onClick={() => onUpdateQueuedPrompt(item.id, 'retry')}><RefreshCw size={12} /></UiButton>}
-                <UiButton
+                {/* Nothing here to steer while it waits for another chat's run. */}
+                {!(projectBusy && !running) && <UiButton
                   type="button"
                   className="queue-steer-button"
                   aria-label="Send queued prompt now"
                   title={running ? apiRun ? 'Handle this instruction now, then resume the active task' : 'CLI runs cannot accept live messages; this will send after the run ends' : 'Send this instruction next'}
                   disabled={item.status === 'sending' || steeringQueued.includes(item.id) || (running && !apiRun)}
                   onClick={() => steerQueuedPrompt(index)}
-                ><ArrowRight size={12} /><span>{running && !apiRun ? 'After run' : 'Steer now'}</span></UiButton>
+                ><ArrowRight size={12} /><span>{running && !apiRun ? 'After run' : 'Steer now'}</span></UiButton>}
                 <UiButton
                   type="button"
                   className="queue-steer-button"
@@ -2761,11 +2779,26 @@ export function WorkspaceView({
                 type="button"
                 className="secondary-button"
                 title={suggestion.prompt}
-                onClick={() => { onCreateConversation(suggestion.prompt); setFollowUps([]); }}
+                aria-expanded={chosenFollowUp === suggestion.title}
+                onClick={() => setChosenFollowUp((current) => current === suggestion.title ? null : suggestion.title)}
               >
                 <span>{suggestion.title}</span>
               </UiButton>
             ))}
+            {followUps.filter((suggestion) => suggestion.title === chosenFollowUp).map((suggestion) => {
+              const take = (start: () => void): void => {
+                setChosenFollowUp(null);
+                setFollowUps((current) => current.filter((item) => item.title !== suggestion.title));
+                start();
+              };
+              return (
+                <div key={suggestion.title} className="flex w-full flex-wrap items-center gap-2" role="group" aria-label={`Where to run: ${suggestion.title}`}>
+                  <span className="follow-up-suggestions__label">{running || projectBusy ? 'A run is working, so it will wait its turn.' : 'Where should it run?'}</span>
+                  <UiButton type="button" className="secondary-button" onClick={() => take(() => queueOrSendStable(suggestion.prompt))}><ArrowRight size={12} /><span>Continue here</span></UiButton>
+                  <UiButton type="button" className="secondary-button" onClick={() => take(() => onFollowUpInNewTab(suggestion.prompt))}><Plus size={12} /><span>Start in a new tab</span></UiButton>
+                </div>
+              );
+            })}
           </div>
         )}
         <Composer
@@ -3069,7 +3102,7 @@ const MessageTurn = memo(function MessageTurn({ turn, speaker, brainReady, onSav
           <UiButton type="button" className="message-action" title="Branch from this message" aria-label="Branch from this message" onClick={() => onBranch(turn.id)}><GitFork size={12} /><span>Branch</span></UiButton>
         )}
       </div>}
-      <MessageContent text={partText ?? turn.text} markdown={turn.role === 'assistant'} onOpenFile={onOpenFile} />
+      <MessageContent text={turn.role === 'assistant' ? withoutFollowUps(partText ?? turn.text) : partText ?? turn.text} markdown={turn.role === 'assistant'} onOpenFile={onOpenFile} />
       {turn.role === 'user' && turn.attachments?.length ? (
         <div className="message-attachments" aria-label="Attached images">
           {turn.attachments.map((attachment) => (
@@ -3340,6 +3373,9 @@ function RunEventCardBase({ event, originalRequest, projectId, reviewMode, defau
   }
   return null;
 }
+
+/** The id prefix of the event that marks where a hand-off to the code writer happened. */
+const WRITER_MARK = 'evt_writer_';
 
 function isRunDetailEvent(event: PersistedEvent): boolean {
   if (event.type === 'turn.changes') return event.files.length === 0;

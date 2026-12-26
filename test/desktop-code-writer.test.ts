@@ -4,11 +4,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { changedFileStatuses, codeWriterStatusSchema, type CodeWriterChoice, type PersistedEvent, type WriterTaskView } from '../packages/contracts/src';
+import { interleaveRun, withoutFollowUps } from '../apps/desktop/src/renderer/src/transcript-order';
 import { groupWriterTasks } from '../apps/desktop/src/renderer/src/components/CodeWriterCard';
 import { verificationOverview, VerificationStore, recordVerification } from '../apps/desktop/src/main/verification';
 import { buildAgentArgs } from '../apps/desktop/src/main/agent-runtime';
 import { createProjectCheckpoint, diffFromCheckpoint, restoreCheckpointFile, textDiffFileFromCheckpoint } from '../apps/desktop/src/main/checkpoints';
-import { CodeWriterService, filesWritten, judgeCheck, projectChecks, type CodeWriterPorts } from '../apps/desktop/src/main/code-writer';
+import { CodeWriterService, filesWritten, judgeCheck, placeMarkers, projectChecks, type CodeWriterPorts } from '../apps/desktop/src/main/code-writer';
 import { runCliWriter } from '../apps/desktop/src/main/code-writer-cli';
 import { CodeWriterStore } from '../apps/desktop/src/main/code-writer-store';
 import { withoutWriterTools } from '../apps/desktop/src/main/direct-provider-runtime';
@@ -169,6 +170,47 @@ describe('where the writer\'s box sits', () => {
     const groups = groupWriterTasks([task('old', '2026-01-01T10:01:00Z'), task('new', '2026-01-01T11:01:00Z')], turns);
     expect(groups.before.get('u2')?.map((item) => item.id)).toEqual(['old']);
     expect(groups.trailing.map((item) => item.id)).toEqual(['new']);
+  });
+});
+
+describe('a box for each hand-off, where it happened', () => {
+  it('marks every hand-off, so one sent back gets its own box further down', async () => {
+    const marked: string[] = [];
+    const writer = service();
+    const key = await open(writer, { handedOff: (taskId) => { marked.push(taskId); } });
+    const first = await writer.hand(form(key));
+    const second = await writer.hand(form(key, { fixes: first.task_id, mistake: "Read the whole file before changing a line." }));
+    expect(marked).toEqual([first.task_id, second.task_id]);
+  });
+  it('keeps each marker at its place in the saved reply', () => {
+    const event = (id: string, textOffset: number): PersistedEvent => ({ id, textOffset, type: 'notice', timestamp: '2026-01-01T00:00:00.000Z', message: id }) as unknown as PersistedEvent;
+    const events = [event('a', 0), event('b', 12)];
+    const first = event('evt_writer_1', 6);
+    const second = event('evt_writer_2', 12);
+    placeMarkers(events, [first, second], new Map([['evt_writer_1', 6], ['evt_writer_2', 12]]));
+    expect(events.map((item) => item.id)).toEqual(['a', 'evt_writer_1', 'b', 'evt_writer_2']);
+    const shown = interleaveRun('First. Again. Done.', events)?.map((part) => part.kind === 'text' ? part.text : part.events.map((item) => item.id).join(' '));
+    expect(shown).toEqual(['a', 'First.', 'evt_writer_1', 'Again', 'b evt_writer_2', '. Done.']);
+  });
+  it('still has the hand-off and its undo point if KAI closes part way', async () => {
+    let release = (): void => undefined;
+    const writer = service({ write: async () => { await fs.writeFile(path.join(root, 'app.txt'), 'one\ntwo\n'); await new Promise<void>((resolve) => { release = resolve; }); return { ok: true, report: '', events: wrote('app.txt') }; }, waitMs: 1 });
+    const key = await open(writer);
+    const answer = await writer.hand(form(key));
+    const store = new CodeWriterStore(path.join(folder, 'memory'));
+    await until(async () => Boolean((await store.read('p1')).tasks[0]?.before));
+    // A second service is KAI opened again: nothing is running in it.
+    expect((await service().status('c1', 'p1')).tasks).toMatchObject([{ id: answer.task_id, state: 'stopped', detail: 'KAI closed while this was running' }]);
+    release();
+    await until(async () => (await store.read('p1')).tasks[0]?.state === 'done');
+    expect((await store.read('p1')).tasks).toHaveLength(1);
+  });
+});
+
+describe('follow-up lines', () => {
+  it('are left out of the reply that is shown', () => {
+    expect(withoutFollowUps('Done.\n\nFOLLOW_UP: Fix the list :: Make it sort\n- FOLLOW_UP: Other :: x')).toBe('Done.');
+    expect(withoutFollowUps('The word FOLLOW_UP: inside a sentence stays.')).toContain('FOLLOW_UP:');
   });
 });
 

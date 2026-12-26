@@ -50,6 +50,7 @@ export interface CodeWriterPorts {
 }
 
 interface OpenRun {
+  handedOff?: (taskId: string, writer: string) => void;
   key: string;
   conversationId: string;
   projectId: string;
@@ -79,6 +80,18 @@ const ANSWER_MS = 10 * 60_000;
 const SELF_FIXES = 2;
 const WRITING_ACCESS: ReadonlySet<AutonomyMode> = new Set<AutonomyMode>(['autoEdit', 'full']);
 const UNREACHABLE = /fetch failed|ECONN|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|EAI_AGAIN|not reachable|unreachable|could not (?:be )?reach|cannot reach|offline|not (?:running|answering|available)|unavailable|\b50[234]\b/i;
+
+/** Puts each hand-off's marker back among the run's saved events, at the point in the reply where it happened. */
+export function placeMarkers(events: PersistedEvent[], markers: readonly PersistedEvent[], offsets: ReadonlyMap<string, number>): void {
+  for (const marker of markers) {
+    const at = offsets.get(marker.id) ?? 0;
+    const after = events.findIndex((event) => {
+      const offset = offsets.get(event.id) ?? event.textOffset;
+      return offset !== undefined && (offset > at || (offset === at && event.timestamp > marker.timestamp));
+    });
+    events.splice(after < 0 ? events.length : after, 0, marker);
+  }
+}
 
 export const slash = (file: string): string => file.replace(/\\/g, '/').replace(/^\.\//, '');
 
@@ -131,12 +144,12 @@ export class CodeWriterService {
   constructor(private readonly ports: CodeWriterPorts) {}
 
   /** Opens hand-offs for one run and returns what the main model is told, or why it cannot be used. */
-  async open(input: { conversationId: string; projectId: string; root: string; autonomy: AutonomyMode; choice: CodeWriterChoice; mainLabel: string; unattended: boolean; permissionRules?: AgentRunRequest['permissionRules'] }): Promise<{ key: string; briefing: string } | { refused: string }> {
+  async open(input: { conversationId: string; projectId: string; root: string; autonomy: AutonomyMode; choice: CodeWriterChoice; mainLabel: string; unattended: boolean; permissionRules?: AgentRunRequest['permissionRules']; handedOff?(taskId: string, writer: string): void }): Promise<{ key: string; briefing: string } | { refused: string }> {
     if (!WRITING_ACCESS.has(input.autonomy)) {
       return { refused: `The code writer (${input.choice.target.label}) was not used: it edits files without asking each time, so it needs Edit files or Full access. Change the access level in the composer to use it.` };
     }
     const key = `job_${randomUUID().slice(0, 12)}`;
-    this.runs.set(key, { key, conversationId: input.conversationId, projectId: input.projectId, root: input.root, choice: input.choice, mainLabel: input.mainLabel, unattended: input.unattended, ...(input.permissionRules?.length ? { permissionRules: input.permissionRules } : {}), target: input.choice.target, tasks: [] });
+    this.runs.set(key, { key, conversationId: input.conversationId, projectId: input.projectId, root: input.root, choice: input.choice, mainLabel: input.mainLabel, unattended: input.unattended, ...(input.permissionRules?.length ? { permissionRules: input.permissionRules } : {}), target: input.choice.target, tasks: [], ...(input.handedOff ? { handedOff: input.handedOff } : {}) });
     this.projectOf.set(input.conversationId, input.projectId);
     const memory = await this.ports.store.read(input.projectId);
     return { key, briefing: codeWriterBriefing(input.choice, key, this.advice(memory, input.choice.target.label)) };
@@ -202,6 +215,7 @@ export class CodeWriterService {
     const controller = new AbortController();
     const job: Working = { record, projectId: run.projectId, controller, finished: Promise.resolve({}) };
     this.working.set(id, job);
+    run.handedOff?.(id, record.writer);
     job.finished = this.work(run, job, brief, earlier).finally(() => { this.working.delete(id); this.ports.announce(run.conversationId); });
     job.finished.catch(() => undefined);
     return this.settle(job);
@@ -245,6 +259,8 @@ export class CodeWriterService {
     let failures: Array<{ name: string; output: string }> = [];
     try {
       this.show(job, {});
+      // Saved as soon as it starts, so closing KAI part way does not lose its box or its undo point.
+      await this.save(run.projectId, record);
       const notes = await this.ports.store.update(run.projectId, (memory) => {
         if (earlier && brief.mistake) noteMistake(memory, brief.mistake, record.startedAt);
         return standingNotes(memory).map((note) => note.text);
@@ -256,6 +272,7 @@ export class CodeWriterService {
       const checkpoint = await this.ports.checkpoint(run.root);
       if (!checkpoint) throw new Error('KAI could not save an undo point for this project, so nothing was handed over. Do this piece yourself.');
       record.before = checkpoint;
+      await this.save(run.projectId, record);
 
       const prompt = writerPrompt(brief, notes, earlier ? { goal: earlier.goal, files: earlier.files.map((file) => file.path) } : undefined, Boolean(run.target.agent));
       const written = new Set<string>();
@@ -275,6 +292,7 @@ export class CodeWriterService {
         // worked is its own: the main model was told to leave the files alone meanwhile.
         if (run.target.agent) for (const file of roundStart === checkpoint ? changed : await this.ports.changes(run.root, roundStart)) written.add(slash(file.path));
         record.files = changed.filter((file) => written.has(slash(file.path)));
+        await this.save(run.projectId, record);
         this.stopIfAsked(signal);
         if (!result.ok) throw new Error(result.error || `${record.writer} stopped before it finished.`);
         if (record.files.length === 0) break;
@@ -297,8 +315,16 @@ export class CodeWriterService {
     }
     for (const file of record.files) record.after[file.path] = await hashOf(run.root, file.path);
     await this.remember(run.root, record);
-    await this.ports.store.update(run.projectId, (memory) => { memory.tasks.push(record); });
+    await this.save(run.projectId, record);
     return this.report(record, report, failures, await this.diffOf(run.root, record), brief);
+  }
+
+  private save(projectId: string, record: WriterTaskRecord): Promise<void> {
+    return this.ports.store.update(projectId, (memory) => {
+      const at = memory.tasks.findIndex((task) => task.id === record.id);
+      if (at < 0) memory.tasks.push({ ...record });
+      else memory.tasks[at] = { ...record };
+    });
   }
 
   private stopIfAsked(signal: AbortSignal): void {
@@ -435,7 +461,9 @@ export class CodeWriterService {
     const project = projectId ?? this.projectOf.get(conversationId);
     const memory = project ? await this.ports.store.read(project) : { tasks: [], notes: [], outcomes: [] };
     const live = [...this.working.values()].map((job) => job.record).filter((record) => record.conversationId === conversationId);
-    const saved = memory.tasks.filter((task) => task.conversationId === conversationId && !live.some((record) => record.id === task.id));
+    // A task still marked as working but not running here was cut off when KAI closed.
+    const saved = memory.tasks.filter((task) => task.conversationId === conversationId && !live.some((record) => record.id === task.id))
+      .map((task): WriterTaskRecord => WRITER_WORKING.has(task.state) ? { ...task, state: 'stopped', detail: 'KAI closed while this was running' } : task);
     const writers = [...new Set([...saved, ...live].map((task) => task.writer))];
     return {
       conversationId,
@@ -462,7 +490,9 @@ export class CodeWriterService {
   /** Puts back the files one hand-off changed, and only those. A file edited again since is asked about first. */
   async undo(conversationId: string, projectId: string, taskId: string, force = false): Promise<CodeWriterUndoResult> {
     if ([...this.runs.values()].some((run) => run.conversationId === conversationId)) return { undone: false, changedSince: [], message: 'Stop the run first, then undo: it may still be using these files.' };
-    const task = (await this.ports.store.read(projectId)).tasks.find((item) => item.id === taskId && item.conversationId === conversationId);
+    const found = (await this.ports.store.read(projectId)).tasks.find((item) => item.id === taskId && item.conversationId === conversationId);
+    // A task cut off by KAI closing is saved as still working; with no run open it is not.
+    const task = found && WRITER_WORKING.has(found.state) && !this.working.has(found.id) ? { ...found, state: 'stopped' as const } : found;
     if (!task?.before || !canUndo(task)) return { undone: false, changedSince: [], message: 'There is nothing to undo for this hand-off.' };
     const changedSince: string[] = [];
     for (const file of task.files) if (await hashOf(task.root, file.path) !== (task.after[file.path] ?? null)) changedSince.push(file.path);

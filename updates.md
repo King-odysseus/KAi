@@ -2,6 +2,15 @@
 
 ## 2026-12-26
 
+### A box for each hand-off, and follow-ups that wait their turn (1.3.90)
+
+- **Each hand-off has its own box where it happened.** A correction sent back appears further down, under the text that sent it. A box is also kept if KAI closes part way.
+- **Follow-ups ask where to run:** Continue here, or Start in a new tab.
+- **Follow-ups that never ran:** KAI refused them while another chat was working in the same project, leaving an empty tab. They now wait and start by themselves, as do typed messages.
+- **The raw `FOLLOW_UP:` lines** no longer show in replies.
+- **Key files:** `apps/desktop/src/main/code-writer.ts`, `ipc.ts`; `apps/desktop/src/renderer/src/App.tsx`, `components/Workspace.tsx`, `transcript-order.ts`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### The code writer's box stays with its request (1.3.89)
 
 - **Each box sits under the message that asked for the work** and moves up as you carry on. It was pinned under the whole chat.

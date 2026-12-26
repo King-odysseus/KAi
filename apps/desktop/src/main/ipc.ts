@@ -264,6 +264,7 @@ import {
 } from './checkpoints';
 import { CheckpointRedo } from './checkpoint-redo';
 import type { CodeWriterService } from './code-writer';
+import { placeMarkers } from './code-writer';
 import {
   applyWorktreePatch,
   createCompareWorktree,
@@ -3146,11 +3147,18 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
     && !(executionMode === 'api' && writerChoice.target.connection && sameConnection(runConnection, writerChoice.target.connection));
   let writerKey: string | undefined;
   let writerNotice: string | undefined;
+  const writerMarkers: PersistedEvent[] = [];
   if (writerFits && writerChoice && context.codeWriter) {
     const opened = await context.codeWriter.open({
       conversationId: conversation.id, projectId: project.id, root: workRoot, autonomy: request.autonomy, choice: writerChoice,
       mainLabel: executionMode === 'api' ? runModel || 'The main model' : request.agent === 'claude' ? 'Claude' : 'Codex',
       unattended: runOnItsOwn || ownerWindowId === null,
+      // Where in the reply the hand-off happened, so its box is drawn there.
+      handedOff: (taskId, writer) => {
+        const marker: PersistedEvent = { schemaVersion: 1, id: `evt_writer_${taskId}`, taskId: conversation.id, timestamp: new Date().toISOString(), agent: request.agent, type: 'notice', message: `Handed to ${writer}` };
+        writerMarkers.push(marker);
+        emit(marker);
+      },
       permissionRules: [...(request.permissionRules ?? []), ...(preferences?.automation?.permissionRules ?? [])],
     });
     if ('refused' in opened) writerNotice = writerChoice.mode === 'on' ? opened.refused : undefined;
@@ -3491,6 +3499,7 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
     await Promise.all([...liveDiffRefreshes, ...liveDiffTasks.values()]);
     execution.events.push(...liveDiffEvents);
     execution.events.push(...supervisionCostEvents);
+    placeMarkers(execution.events, writerMarkers, eventOffsets);
     const writerLine = writerKey ? await context.codeWriter!.close(writerKey, execution.events as never) : writerNotice;
     if (writerLine) {
       const note: PersistedEvent = { schemaVersion: 1, id: `evt_${crypto.randomUUID()}`, taskId: conversation.id, timestamp: new Date().toISOString(), agent: request.agent, type: 'notice', message: writerLine };
