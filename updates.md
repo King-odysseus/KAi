@@ -1,5 +1,14 @@
 # KAI Agent Workbench — Updates
 
+## 2026-12-30
+
+### Tabs in one project run side by side again (1.3.93)
+
+- **A second tab starts at once** while another chat is working in the same project. It was queued (1.3.90) and before that refused. A short note says both can change the same files. A second window, a schedule and the `kai` command are still refused while the project is busy.
+- **Undo, redo and rewind with files wait** while another chat is working in the project: they put the whole folder back, and would take its changes too. Rejecting a single file or change still works.
+- **Key files:** `apps/desktop/src/main/ipc.ts`, `apps/desktop/src/renderer/src/App.tsx`, `components/Workspace.tsx`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ## 2026-12-26
 
 ### Helpers for the code writer, and your gateway takes several at once (1.3.92)

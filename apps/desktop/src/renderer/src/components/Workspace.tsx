@@ -1099,13 +1099,12 @@ export function WorkspaceView({
       return;
     }
     if (!ready) return;
-    // Only one run at a time may edit a project, so a message sent while another chat is working waits for it.
-    const waitsForProject = !running && projectBusy && queueConversationId !== null && !isAutoLikeIntent(taskIntent);
-    if (running || waitsForProject) {
-      if (waitsForProject) setWorkbenchNotice('Another run is still working in this project, so this is queued and starts when that one finishes.');
+    if (running) {
       if (queueConversationId) onQueuePrompt({ id: crypto.randomUUID(), conversationId: queueConversationId, text, options: { ...runOptions, ...(architectSplitActive(architect.split) ? { architect: architect.split } : {}), autonomy: selectedAutonomy }, status: 'queued' });
       return;
     }
+    // Chats in one project run side by side; say so, because they share its files.
+    if (projectBusy) setWorkbenchNotice('Another chat is also working in this project. Both can change the same files.');
     stickToBottomRef.current = true;
     setPendingUser({ text, baseCount: activeConversation?.turns.length ?? 0, images: contextChips.flatMap((chip) => (chip.type === 'image' && chip.dataUrl ? [{ name: chip.name, dataUrl: chip.dataUrl }] : [])) });
     if (isAutoLikeIntent(taskIntent)) { void startAuto(text, options); return; }
@@ -2568,17 +2567,16 @@ export function WorkspaceView({
             {queuedPrompts.map((item, index) => (
               <div className="queue-row" key={item.id}>
                 <span className="queue-label" title={item.status === 'sending' ? 'Sending instruction' : item.status === 'blocked' ? 'Delivery failed' : 'Queued instruction'}><GitFork size={12} /></span><span className="truncate">{item.text}</span>
-                <span className="queue-status">{item.status === 'sending' || steeringQueued.includes(item.id) ? 'Sending' : item.status === 'blocked' ? 'Needs retry' : projectBusy && !running ? 'Waiting for the other run' : 'Waiting'}</span>
+                <span className="queue-status">{item.status === 'sending' || steeringQueued.includes(item.id) ? 'Sending' : item.status === 'blocked' ? 'Needs retry' : 'Waiting'}</span>
                 {item.status === 'blocked' && <UiButton type="button" aria-label="Retry queued prompt" title={item.error ?? 'Retry queued prompt'} onClick={() => onUpdateQueuedPrompt(item.id, 'retry')}><RefreshCw size={12} /></UiButton>}
-                {/* Nothing here to steer while it waits for another chat's run. */}
-                {!(projectBusy && !running) && <UiButton
+                <UiButton
                   type="button"
                   className="queue-steer-button"
                   aria-label="Send queued prompt now"
                   title={running ? apiRun ? 'Handle this instruction now, then resume the active task' : 'CLI runs cannot accept live messages; this will send after the run ends' : 'Send this instruction next'}
                   disabled={item.status === 'sending' || steeringQueued.includes(item.id) || (running && !apiRun)}
                   onClick={() => steerQueuedPrompt(index)}
-                ><ArrowRight size={12} /><span>{running && !apiRun ? 'After run' : 'Steer now'}</span></UiButton>}
+                ><ArrowRight size={12} /><span>{running && !apiRun ? 'After run' : 'Steer now'}</span></UiButton>
                 <UiButton
                   type="button"
                   className="queue-steer-button"
@@ -2793,7 +2791,7 @@ export function WorkspaceView({
               };
               return (
                 <div key={suggestion.title} className="flex w-full flex-wrap items-center gap-2" role="group" aria-label={`Where to run: ${suggestion.title}`}>
-                  <span className="follow-up-suggestions__label">{running || projectBusy ? 'A run is working, so it will wait its turn.' : 'Where should it run?'}</span>
+                  <span className="follow-up-suggestions__label">{running ? 'This chat is working, so Continue here will wait its turn.' : 'Where should it run?'}</span>
                   <UiButton type="button" className="secondary-button" onClick={() => take(() => queueOrSendStable(suggestion.prompt))}><ArrowRight size={12} /><span>Continue here</span></UiButton>
                   <UiButton type="button" className="secondary-button" onClick={() => take(() => onFollowUpInNewTab(suggestion.prompt))}><Plus size={12} /><span>Start in a new tab</span></UiButton>
                 </div>

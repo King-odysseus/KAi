@@ -2213,11 +2213,14 @@ export async function runInteractiveAgent(
   const startedAt = Date.now();
   const firstTurnIndex = conversation.turns.length;
   const automation = (await context.preferences.get(project.id))?.automation;
-  const activeProjectRun = interactiveProjectRuns.get(project.id);
-  if (activeProjectRun) {
-    throw new Error(`Another agent run is already active in ${project.name}. Wait for it to finish, or start isolated work through Team or Compare.`);
+  if (interactiveProjectRuns.has(request.conversationId)) {
+    throw new Error('This chat already has a run going. Wait for it to finish, or stop it.');
   }
-  interactiveProjectRuns.set(project.id, request.conversationId);
+  // Only tabs of one window share a project. A second window, a schedule or the `kai` command still waits.
+  if ([...interactiveProjectRuns.values()].some((run) => run.projectId === project.id && (ownerWindowId === null || run.ownerWindowId !== ownerWindowId))) {
+    throw new Error(`Another agent run is already active in ${project.name} outside this window. Wait for it to finish, or start isolated work through Team or Compare.`);
+  }
+  interactiveProjectRuns.set(request.conversationId, { projectId: project.id, ownerWindowId });
   // The same signal every level of this run shares, so one Stop reaches the automation, the setup and the agent.
   const stop = runStopFor(request.conversationId);
   const ports: AutomationPorts = {
@@ -2273,7 +2276,7 @@ export async function runInteractiveAgent(
     }
   } finally {
     automationRuns.delete(request.conversationId);
-    if (interactiveProjectRuns.get(project.id) === request.conversationId) interactiveProjectRuns.delete(project.id);
+    interactiveProjectRuns.delete(request.conversationId);
   }
   const cancelled = stop.signal.aborted || outcome.result.cancelled === true;
   if (!cancelled) {
@@ -4630,6 +4633,7 @@ async function rewindConversation(context: IpcContext, input: ConversationRewind
 
   let checkpoint: CheckpointRestoreResult | null = null;
   if (input.restoreFiles && turn.checkpoint) {
+    refuseRestoreBesideOtherRun(input.conversationId, conversation.projectId);
     const project = await resolveProject(context, conversation.projectId ?? undefined, true);
     checkpoint = await restoreCheckpoint(project.path, turn.checkpoint);
   }
@@ -4645,6 +4649,7 @@ async function restoreConversationCheckpoint(
 ): Promise<CheckpointRestoreResult> {
   const { conversation, turn, project } = await checkpointContext(context, conversationId, turnId);
   if (!turn.checkpoint) throw new Error('This turn has no Git checkpoint.');
+  refuseRestoreBesideOtherRun(conversationId, conversation.projectId);
   // What the undo replaces is kept, so it can be redone (O2 + U7).
   const touched = (await diffFromCheckpoint(project.path, turn.checkpoint).catch(() => [])).map((change) => change.path);
   const saved = await checkpointRedo.before(project.path, touched).catch(() => []);
@@ -4662,6 +4667,7 @@ const checkpointRedo = new CheckpointRedo();
 
 async function redoConversationCheckpoint(context: IpcContext, conversationId: string, turnId: string): Promise<CheckpointRestoreResult> {
   const { conversation, turn } = await checkpointContext(context, conversationId, turnId);
+  refuseRestoreBesideOtherRun(conversationId, conversation.projectId);
   const { restored, deleted, extra } = await checkpointRedo.redo(`${conversationId}\n${turnId}`);
   if (Array.isArray(extra)) turn.fileChanges = extra as typeof turn.fileChanges;
   conversation.updatedAt = new Date().toISOString();
@@ -5343,8 +5349,18 @@ const automationRuns = new Map<string, AbortController>();
 const compactBeforeNextRun = new Set<string>();
 /** What each conversation last ran on, so summarising it later uses the same model. */
 const lastRunTargets = new Map<string, RunTarget>();
-/** Keep ordinary interactive runs from two windows from editing the same project at the same time. */
-const interactiveProjectRuns = new Map<string, string>();
+/**
+ * The ordinary runs going now, by conversation id. Tabs of one window run side by side in a project; one chat runs
+ * once, and the whole-project undo waits until no other chat is working there.
+ */
+const interactiveProjectRuns = new Map<string, { projectId: string; ownerWindowId: number | null }>();
+
+/** Putting the whole folder back would also take away what another chat's run has written since. */
+function refuseRestoreBesideOtherRun(conversationId: string, projectId: string | null | undefined): void {
+  if ([...interactiveProjectRuns].some(([other, run]) => other !== conversationId && run.projectId === projectId)) {
+    throw new ConflictError('Another chat is working in this project. Undo after it finishes, or its changes would be lost too.');
+  }
+}
 
 /**
  * The stop signal for one conversation's run, whichever level asks for it first.
