@@ -2,6 +2,13 @@
 
 ## 2026-12-30
 
+### Claude and Codex chats get the tools you added (1.3.94)
+
+- **Tools you add under MCP servers** (FigCraft, VectorCraft, EffectCraft, Blender) now reach Claude and Codex command-line chats with Full access. Only KAI's own tools reached them before.
+- They are passed to each run, not written into the CLI's settings. A tool that needs a stored key, one your policies forbid, and (for Claude) one with a working folder are left out.
+- **Key files:** `apps/desktop/src/main/cli-user-mcp.ts`, `agent-runtime.ts`, `index.ts`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### Tabs in one project run side by side again (1.3.93)
 
 - **A second tab starts at once** while another chat is working in the same project. It was queued (1.3.90) and before that refused. A short note says both can change the same files. A second window, a schedule and the `kai` command are still refused while the project is busy.

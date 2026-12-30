@@ -14,7 +14,9 @@ import type {
   PersistedEvent,
   PolicySettings,
   ProviderRequestTimeline,
+  McpServerSettings,
 } from '@kai/contracts';
+import { userMcpArgs } from './cli-user-mcp';
 import { CLI_API_KEY_ENV, effortFitsAgent, policyDenies, type ProviderUsageSnapshot } from '@kai/contracts';
 import { codexSessionsRoot, parseClaudeRateLimitEvent, readCodexSessionUsage, reportProviderUsage } from './provider-usage';
 import { buildGuard } from './build-guard';
@@ -215,6 +217,8 @@ export interface DesktopAgentRuntimeOptions {
   suspendProcess?: (pid: number) => Promise<void>;
   resumeProcess?: (pid: number) => Promise<void>;
   installLauncher?: InstallLauncher;
+  /** The MCP servers in Settings, read for each run. */
+  loadMcpServers?: () => Promise<readonly McpServerSettings[]>;
   /** The person's deny-only policies (O8) for this run. A loader that fails means no policies apply. */
   loadPolicies?: () => Promise<PolicySettings | undefined>;
 }
@@ -624,7 +628,16 @@ export class DesktopAgentRuntime {
     if (proxyBaseUrl && request.agent === 'qwen') {
       environment = { ...environment, QWEN_CODE_SYSTEM_SETTINGS_PATH: writeQwenProxySettings(proxyBaseUrl, model) };
     }
-    const args = buildAgentArgs(request, cwd, resumeSessionId, customPermissions, model, proxyBaseUrl, imagePaths, policies);
+    // The person's own tools go to a run with full access only: nobody can answer an approval for them here.
+    let mcpArgs: string[] = [];
+    if (request.autonomy === 'full') {
+      try {
+        mcpArgs = userMcpArgs(request.agent, await this.options.loadMcpServers?.() ?? [], policies);
+      } catch {
+        mcpArgs = [];
+      }
+    }
+    const args = buildAgentArgs(request, cwd, resumeSessionId, customPermissions, model, proxyBaseUrl, imagePaths, policies, mcpArgs);
     // Its prompt is an argument. Behind a Windows .cmd shim only the first line would arrive, and Windows caps a
     // command line at a few thousand characters, so say so plainly instead of failing with "command line too long".
     if (request.agent === 'kimi' && process.platform === 'win32') {
@@ -1136,6 +1149,8 @@ export function buildAgentArgs(
   proxyBaseUrl?: string,
   imagePaths: readonly string[] = [],
   policies?: PolicySettings,
+  /** The person's own MCP servers as flags, for a Claude or Codex run with full access. */
+  mcpArgs: readonly string[] = [],
 ): string[] {
   // Every supported CLI takes the model as `--model <name>`; without one the CLI keeps its own default.
   const modelArgs = model ? ['--model', model] : [];
@@ -1152,7 +1167,7 @@ export function buildAgentArgs(
       ...WRITER_TOOLS.flatMap((tool) => ['-c', `mcp_servers.kai-terminal.tools.${tool}.approval_mode="approve"`]),
       '-c', 'mcp_servers.kai-terminal.tool_timeout_sec=290',
     ] : [];
-    const effortArgs = [...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...writerArgs];
+    const effortArgs = [...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...writerArgs, ...mcpArgs];
     if (resumeSessionId) return ['exec', ...providerArgs, 'resume', resumeSessionId, '--json', ...fullAccessArgs, ...modelArgs, ...effortArgs, ...imageArgs, '-'];
     return [
       'exec',
@@ -1199,7 +1214,7 @@ export function buildAgentArgs(
     } else if (alwaysDenied.length > 0) {
       args.push('--disallowedTools', ...alwaysDenied);
     }
-    args.push(...modelArgs);
+    args.push(...mcpArgs, ...modelArgs);
     if (effort) args.push('--effort', effort);
     if (resumeSessionId) args.push('--resume', resumeSessionId);
     return args;

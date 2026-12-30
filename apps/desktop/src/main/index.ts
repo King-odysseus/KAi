@@ -655,6 +655,7 @@ async function startApplication(): Promise<void> {
   proxyRoutingRef = proxyRouting;
   const agents = new DesktopAgentRuntime(undefined, undefined, {
     loadPolicies: async () => (await settings.load()).policies,
+    loadMcpServers: async () => (await settings.load()).mcpServers,
     resolveApiKeyEnvironment: async (agent, model) => {
       if (!(await settings.load()).cliApiKeys[agent]) return null;
       const key = await credentials.get(cliApiKeyCredentialId(agent)).catch(() => undefined);
