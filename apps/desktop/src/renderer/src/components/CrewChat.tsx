@@ -337,7 +337,7 @@ export function CrewChat({ run, activity, working, onSend, onStopAsk, onKeepGoin
           )}
           actions={(
             <>
-              <PromptWandButton wand={wand} disabled={working} />
+              <PromptWandButton wand={wand} />
               {live && <ComposerPause paused={false} onPause={onPause} onResume={onResume} />}
               {run.status === 'paused' && <ComposerPause paused onPause={onPause} onResume={onResume} />}
               {/* While the Lead is answering, the one control that matters is the one that stops it. */}

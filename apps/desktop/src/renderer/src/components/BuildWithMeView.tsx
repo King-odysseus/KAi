@@ -288,7 +288,7 @@ export function BuildWithMeView({ project, settings, agentCapabilities, approval
             <OptionMenu ariaLabel="Who does the work" icon={<Cloud size={14} />} disabled={planning || building} value={chosenMode} onChange={setMode} options={(Object.keys(MODE_NAMES) as BuildMode[]).map((value) => ({ value, label: MODE_NAMES[value].name, description: MODE_NAMES[value].note }))} />
             <IconButton aria-label="Build options" title={`Build options: ${optionsSummary}`} aria-expanded={optionsOpen} active={optionsOpen} onClick={() => setOptionsOpen((open) => !open)} icon={<Settings2 size={14} />} />
           </>}
-          actions={<><PromptWandButton wand={wand} disabled={planning || building} />{planning || building
+          actions={<><PromptWandButton wand={wand} />{planning || building
             ? <>
               {runningId && <ComposerPause paused={paused} onPause={() => void pause()} onResume={() => void resume()} />}
               <ComposerStop label={planning ? 'Stop the Planner' : 'Stop the build'} onClick={() => { setPausedId(null); void act(() => window.kaiDesktop.stopBuild(project.id)); }} />

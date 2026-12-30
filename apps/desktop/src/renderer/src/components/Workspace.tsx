@@ -618,6 +618,7 @@ export function WorkspaceView({
   /** Set by the one-click access fix below: send as soon as the new access level has reached this component. */
   const [sendWhenAccessReady, setSendWhenAccessReady] = useState(false);
   const [refiningPrompt, setRefiningPrompt] = useState(false);
+  const refinedFor = useRef<{ conversationId: string | null; text: string }>({ conversationId: null, text: '' });
   const [interjecting, setInterjecting] = useState(false);
   /** Queued prompts whose steer is still on its way to the run, so the same one cannot be sent twice. */
   const [steeringQueued, setSteeringQueued] = useState<readonly string[]>([]);
@@ -1433,7 +1434,9 @@ export function WorkspaceView({
 
   async function refinePromptDraft(): Promise<void> {
     const text = prompt.trim();
-    if (!text || !refineTarget || busy || running || paused || awaitingApproval || refiningPrompt) return;
+    // Allowed while a run is going: the next message is written then, and it waits in the queue.
+    if (!text || !refineTarget || refineBlocked) return;
+    const askedIn = queueConversationId;
     setRefiningPrompt(true);
     setWorkbenchNotice(null);
     try {
@@ -1447,6 +1450,8 @@ export function WorkspaceView({
         return;
       }
       const result = refined.value;
+      // Another tab's box, or a draft that has changed since, is not overwritten.
+      if (refinedFor.current.conversationId !== askedIn || refinedFor.current.text !== text) return;
       setPrompt(result.prompt);
       window.setTimeout(() => {
         promptRef.current?.focus();
@@ -2124,7 +2129,8 @@ export function WorkspaceView({
   const reportedContext = activeConversation ? latestReportedContext(activeConversation) : null;
   const fixedContext = reportedContext?.fixed ?? 0;
   const liveTokenEstimate = (reportedContext ? Math.max(0, reportedContext.total - fixedContext) : (activeConversation ? estimateConversationTokens(activeConversation) : 0)) + Math.ceil(streamingText.length / 4);
-  const refineBlocked = busy || running || paused || awaitingApproval || refiningPrompt;
+  const refineBlocked = (busy && !running) || refiningPrompt;
+  refinedFor.current = { conversationId: queueConversationId, text: prompt.trim() };
   const refineTitle = !prompt.trim()
     ? 'Type a prompt to refine'
     : refineBlocked

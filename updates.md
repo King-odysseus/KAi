@@ -2,6 +2,14 @@
 
 ## 2026-12-30
 
+### The code writer can edit when the job also asks for tests (1.3.96)
+
+- **A hand-off that mentioned adding tests** had every app-code edit refused when the writer ran on your gateway or another API model: that rule asks a person, and the writer has nobody to ask. The files handed over now count as approved; any other file is still refused.
+- **Command-line writers** did not have this rule.
+- **Improve works while a run is going.** The wand beside the message box was switched off until the run ended, in the chat, Crew and Build with me.
+- **Key files:** `apps/desktop/src/main/direct-provider-runtime.ts`, `code-writer.ts`, `index.ts`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### Claude waits for slow tools, and Qwen gets your tools (1.3.95)
 
 - **Hand-offs to the code writer and long terminal commands** no longer show as timed out in Claude chats. Claude gave up after about a minute; it now waits up to 630 seconds. Codex writer chats go from 290 to the same 630. API chats did not need this; Qwen and Gemini cannot have a writer.

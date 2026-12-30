@@ -1389,7 +1389,7 @@ export class DesktopDirectProviderRuntime {
    * Runs the code writer: a model named by the person, with the file tools and helpers of its own. It cannot run
    * commands or delete files, so the checks and the undo point stay KAI's. Its helpers are held to the same.
    */
-  async runWriter(input: { conversationId: string; projectRoot: string; prompt: string; connection: ApiConnection; tools?: string[]; helpers?: AgentRunRequest['helpers']; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<AgentExecutionResult> {
+  async runWriter(input: { conversationId: string; projectRoot: string; prompt: string; connection: ApiConnection; tools?: string[]; files?: string[]; helpers?: AgentRunRequest['helpers']; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<AgentExecutionResult> {
     // Outside tools the hand-off names are allowed without asking: the writer has nobody to ask, and they are only
     // handed over where the chat's own model has Full access.
     const outside = input.tools?.length && this.externalTools ? onlyServers(this.externalTools, input.tools) : this.externalTools;
@@ -1412,6 +1412,9 @@ export class DesktopDirectProviderRuntime {
       ...(input.connection.model ? { model: input.connection.model } : {}),
       ...(input.permissionRules ? { permissionRules: input.permissionRules } : {}),
       ...(input.helpers !== undefined ? { helpers: input.helpers } : {}),
+      // The handed-over files are agreed already. Without the list, a brief that also asked for tests had every
+      // app-code edit refused: that question goes to a person, and the writer has nobody to ask.
+      ...(input.files?.length ? { taskScope: { allowedFiles: input.files, checkCommand: null } } : {}),
     };
     let finished = false;
     const stop = (): void => { if (!finished && !nested.cancel(request.conversationId)) setTimeout(stop, 100); };
@@ -5167,6 +5170,8 @@ async function executeToolCalls(
       if (!approved) {
         const reason = settled?.reason
           ? settledRefusal(settled.reason)
+          : !approvals
+          ? `Nobody is here to approve changing ${unagreed.join(', ')}. ${guard.scoped ? `Change only: ${taskFiles.join(', ')}.` : 'Change the test files only.'} Say what else would need changing, and why.`
           : guard.scoped
           ? `The person did not allow changing ${unagreed.join(', ')}. This task may change only: ${taskFiles.join(', ')}. Work inside those, or say why another file is needed and stop.`
           : `The person did not allow changing ${unagreed.join(', ')} in this task. Change the test instead. If the app code is really wrong, say what is wrong and stop.`;

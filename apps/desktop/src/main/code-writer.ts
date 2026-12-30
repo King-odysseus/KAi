@@ -31,7 +31,7 @@ export interface WriterRunResult {
 
 export interface CodeWriterPorts {
   store: CodeWriterStore;
-  write(input: { conversationId: string; root: string; prompt: string; target: CodeWriterTarget; tools?: string[]; helpers?: AgentRunRequest['helpers']; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<WriterRunResult>;
+  write(input: { conversationId: string; root: string; prompt: string; target: CodeWriterTarget; tools?: string[]; files?: string[]; helpers?: AgentRunRequest['helpers']; permissionRules?: AgentRunRequest['permissionRules']; signal: AbortSignal; onProgress(text: string): void }): Promise<WriterRunResult>;
   checkpoint(root: string): Promise<CheckpointRecord | null>;
   changes(root: string, checkpoint: CheckpointRecord): Promise<TurnFileChange[]>;
   diff(root: string, checkpoint: CheckpointRecord, file: string): Promise<string>;
@@ -291,7 +291,7 @@ export class CodeWriterService {
         this.show(job, { state: record.selfFixes ? 'fixing' : 'writing', detail: record.selfFixes ? 'Fixing a failed check' : 'Reading the task' });
         // A Stop pressed while the checks or the undo point were running: the writer is not started at all.
         this.stopIfAsked(signal);
-        const result = await this.writeOrAsk(run, job, ask, written, checkpoint, tools);
+        const result = await this.writeOrAsk(run, job, ask, written, checkpoint, tools, brief.files.map(slash));
         report = result.report.trim();
         record.tokens += tokensOf(result.events as never);
         for (const file of filesWritten(result.events, run.root)) written.add(file);
@@ -346,9 +346,9 @@ export class CodeWriterService {
   }
 
   /** One turn of the writer. When it cannot be reached and wrote nothing, the person may agree to the paid backup. */
-  private async writeOrAsk(run: OpenRun, job: Working, prompt: string, written: ReadonlySet<string>, checkpoint: CheckpointRecord | null, tools: string[]): Promise<WriterRunResult> {
+  private async writeOrAsk(run: OpenRun, job: Working, prompt: string, written: ReadonlySet<string>, checkpoint: CheckpointRecord | null, tools: string[], files: string[]): Promise<WriterRunResult> {
     const once = (): Promise<WriterRunResult> => this.ports.write({
-      conversationId: run.conversationId, root: run.root, prompt, target: run.target, ...(tools.length ? { tools } : {}), ...(run.helpers !== undefined ? { helpers: run.helpers } : {}), ...(run.permissionRules ? { permissionRules: run.permissionRules } : {}), signal: job.controller.signal,
+      conversationId: run.conversationId, root: run.root, prompt, target: run.target, ...(tools.length ? { tools } : {}), ...(files.length ? { files } : {}), ...(run.helpers !== undefined ? { helpers: run.helpers } : {}), ...(run.permissionRules ? { permissionRules: run.permissionRules } : {}), signal: job.controller.signal,
       onProgress: (text) => this.show(job, { detail: text.slice(0, 200) }),
     }).catch((error: unknown): WriterRunResult => ({ ok: false, report: '', error: error instanceof Error ? error.message : String(error), events: [] }));
     const result = await once();
