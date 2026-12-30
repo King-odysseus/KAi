@@ -2,9 +2,16 @@
 
 ## 2026-12-30
 
+### Claude waits for slow tools, and Qwen gets your tools (1.3.95)
+
+- **Hand-offs to the code writer and long terminal commands** no longer show as timed out in Claude chats. Claude gave up after about a minute; it now waits up to 630 seconds. Codex writer chats go from 290 to the same 630. API chats did not need this; Qwen and Gemini cannot have a writer.
+- **Key files:** `apps/desktop/src/main/agent-runtime.ts`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ### Claude and Codex chats get the tools you added (1.3.94)
 
-- **Tools you add under MCP servers** (FigCraft, VectorCraft, EffectCraft, Blender) now reach Claude and Codex command-line chats with Full access. Only KAI's own tools reached them before.
+- **Tools you add under MCP servers** (FigCraft, VectorCraft, EffectCraft, Blender) now reach Claude, Codex and Qwen command-line chats with Full access. Only KAI's own tools reached them before.
+- Gemini is left out: it refuses a settings file KAI could write for one run.
 - They are passed to each run, not written into the CLI's settings. A tool that needs a stored key, one your policies forbid, and (for Claude) one with a working folder are left out.
 - **Key files:** `apps/desktop/src/main/cli-user-mcp.ts`, `agent-runtime.ts`, `index.ts`
 - **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.

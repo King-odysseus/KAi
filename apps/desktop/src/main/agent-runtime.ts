@@ -628,11 +628,13 @@ export class DesktopAgentRuntime {
     if (proxyBaseUrl && request.agent === 'qwen') {
       environment = { ...environment, QWEN_CODE_SYSTEM_SETTINGS_PATH: writeQwenProxySettings(proxyBaseUrl, model) };
     }
+    environment = claudeToolTimeoutEnvironment(request.agent, environment);
     // The person's own tools go to a run with full access only: nobody can answer an approval for them here.
     let mcpArgs: string[] = [];
     if (request.autonomy === 'full') {
       try {
-        mcpArgs = userMcpArgs(request.agent, await this.options.loadMcpServers?.() ?? [], policies);
+        const servers = await this.options.loadMcpServers?.() ?? [];
+        mcpArgs = userMcpArgs(request.agent, servers, policies);
       } catch {
         mcpArgs = [];
       }
@@ -1140,6 +1142,18 @@ export function cliPolicyCheck(
 
 const WRITER_TOOLS = ['hand_to_writer', 'writer_wait'] as const;
 
+/** How long a command-line agent is told to wait for a tool: just above KAI's longest terminal wait. */
+const TOOL_WAIT_SECONDS = 630;
+
+/**
+ * Claude Code stops waiting for an outside tool after about a minute unless told otherwise. A code writer hand-off
+ * answers within four minutes and a KAI terminal wait can last ten, so both were reported as failed while still going.
+ * A limit the person set themselves is kept.
+ */
+export function claudeToolTimeoutEnvironment(agent: AgentId, environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return agent === 'claude' && !environment.MCP_TOOL_TIMEOUT ? { ...environment, MCP_TOOL_TIMEOUT: String(TOOL_WAIT_SECONDS * 1_000) } : environment;
+}
+
 export function buildAgentArgs(
   request: Pick<AgentRunRequest, 'agent' | 'prompt' | 'autonomy' | 'reasoning' | 'permissionRules' | 'crewCommands' | 'canCommit' | 'canPush' | 'codeWriter'> & { route?: 'direct' | 'proxy' },
   cwd: string,
@@ -1149,7 +1163,7 @@ export function buildAgentArgs(
   proxyBaseUrl?: string,
   imagePaths: readonly string[] = [],
   policies?: PolicySettings,
-  /** The person's own MCP servers as flags, for a Claude or Codex run with full access. */
+  /** The person's own MCP servers as flags, for a Claude, Codex or Qwen run with full access. */
   mcpArgs: readonly string[] = [],
 ): string[] {
   // Every supported CLI takes the model as `--model <name>`; without one the CLI keeps its own default.
@@ -1165,7 +1179,7 @@ export function buildAgentArgs(
     // The hand-off tools only: the rest of KAI's terminal keeps the approvals this access level gives it.
     const writerArgs = request.codeWriter ? [
       ...WRITER_TOOLS.flatMap((tool) => ['-c', `mcp_servers.kai-terminal.tools.${tool}.approval_mode="approve"`]),
-      '-c', 'mcp_servers.kai-terminal.tool_timeout_sec=290',
+      '-c', `mcp_servers.kai-terminal.tool_timeout_sec=${TOOL_WAIT_SECONDS}`,
     ] : [];
     const effortArgs = [...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...writerArgs, ...mcpArgs];
     if (resumeSessionId) return ['exec', ...providerArgs, 'resume', resumeSessionId, '--json', ...fullAccessArgs, ...modelArgs, ...effortArgs, ...imageArgs, '-'];
@@ -1224,7 +1238,7 @@ export function buildAgentArgs(
     const args = ['--output-format', 'stream-json', '--approval-mode', qwenApproval(request.autonomy, customPermissions), ...modelArgs];
     if (proxyBaseUrl) args.push('--auth-type', 'openai', '--openai-base-url', proxyBaseUrl);
     if (resumeSessionId) args.push('--resume', resumeSessionId);
-    args.push('-p', STDIN_PROMPT_NOTE);
+    args.push(...mcpArgs, '-p', STDIN_PROMPT_NOTE);
     return args;
   }
 
