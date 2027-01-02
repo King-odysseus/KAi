@@ -103,8 +103,8 @@ import { buildTurnDigest } from './turn-digest';
 import { helpersBriefing, responseStyleBriefing, workingMethodBriefing } from './working-method';
 import { diagnoseRun, diagnosisLine } from './run-doctor';
 import { buildHistoryNote } from './run-history';
-import { canInterject, clearInterjections, interject, setInterjectionActive, takeDeliveredInterjections, type InterjectionAttachment, type InterjectionExtras } from './interjections';
-import { parseImageDataUrl } from './image-attachments';
+import { IMAGE_ONLY_MESSAGE, canInterject, clearInterjections, interject, noteDelivered, setInterjectionActive, steeringInstructionFor, interjectionImages, takeDeliveredInterjections, type InterjectionAttachment, type InterjectionExtras } from './interjections';
+import { parseImageDataUrl, withImageData } from './image-attachments';
 import { attachmentText } from './attachment-text';
 import { buildProjectContext, namedPaths } from './context-builder';
 import { resolveApiConnection, withGatewayProfile } from './api-connection';
@@ -671,7 +671,10 @@ export function registerIpc(context: IpcContext): IpcRegistry {
           : request.session ? request.session.projectId : (await context.settings.load()).activeProjectId;
         return projectId ? (await context.projects.list()).find((item) => item.id === projectId)?.path : undefined;
       };
-      return trackIpcCall(channel, () => inGatewayProject(folder, () => handler(input, request)));
+      const chips = (input as { contextChips?: ContextChip[] } | undefined)?.contextChips;
+      return trackIpcCall(channel, () => inGatewayProject(folder, async () => handler(chips?.some((chip) => chip.type === 'image' && !chip.dataUrl)
+        ? { ...input, contextChips: await withImageData(chips, context.paths.attachments) }
+        : input, request)));
     });
   };
 
@@ -1582,8 +1585,26 @@ export function registerIpc(context: IpcContext): IpcRegistry {
   // Saying something to a run already going, rather than waiting for it to end or cancelling it. It reaches the
   // agent at its next turn, so it answers or takes the correction and carries on.
   handle(context, 'agents:interject', async ({ conversationId, text, contextChips }) => {
-    if (!canInterject(conversationId)) return { queued: false };
-    return { queued: await interject(conversationId, text, await interjectionExtras(context, conversationId, contextChips ?? [])) };
+    const extras = () => interjectionExtras(context, conversationId, contextChips ?? []);
+    if (canInterject(conversationId)) {
+      const taken = interject(conversationId, text, await extras());
+      context.codeWriter?.hurry(conversationId);
+      return { queued: await taken };
+    }
+    const added = await extras();
+    const message = { text: text.trim() || IMAGE_ONLY_MESSAGE, context: added.context?.trim() ?? '', attachments: [...(added.attachments ?? [])] };
+    // Claude reads it as it works. Another agent gets it with the code writer's answer if it is waiting on one,
+    // and otherwise is stopped after its current step and resumed with it.
+    const say = (): boolean => context.agents.say(conversationId, steeringInstructionFor(message), interjectionImages(message));
+    let taken: boolean;
+    if (context.agents.listening(conversationId)) {
+      taken = say();
+      context.codeWriter?.hurry(conversationId);
+    } else {
+      taken = (await context.codeWriter?.tell(conversationId, message) ?? false) || say();
+    }
+    if (taken) noteDelivered(conversationId, message);
+    return { queued: taken };
   });
   handle(context, 'agents:cancel', async ({ conversationId }) => cancelAgent(context, conversationId));
   handle(context, 'agents:pause', async ({ conversationId }) => context.runControl.pause(conversationId));
@@ -3329,6 +3350,7 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
   const fileFollow = leadConversationRun ? null : await followRunFiles(workRoot, request, emit);
   try {
     if (executionMode === 'api') setInterjectionActive(conversation.id, true);
+    else context.agents.expect(conversation.id);
     let directSupervisor: import('./direct-provider-runtime').DirectApiSupervisorPort | undefined;
     if (executionMode === 'api' && ownModelRun && settings.cloudSupervision.mode !== 'off') {
       const choice = await cloudSupervisorForRun(context, conversation, request, settings, project.id);
@@ -3545,6 +3567,7 @@ ${GATEWAY_WORKING_GUIDE}` : contextWithLimits;
     // Anything still waiting came too late to reach the run it was meant for, and handing it to the next one would be
     // answering a question nobody is asking any more.
     clearInterjections(conversation.id);
+    context.agents.forget(conversation.id);
     await context.recovery.end(conversation.id).catch(() => undefined);
     // Released on every exit path: completion, failure, cancellation and thrown errors.
     if (claimedProject) await releaseAgentClaim(context, request.agent);

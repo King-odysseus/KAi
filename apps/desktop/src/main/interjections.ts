@@ -10,9 +10,9 @@ import { parseImageDataUrl, type AttachedImage } from './image-attachments';
  * Interjecting is the third thing, and the one a person expects: the message is put to the agent at its next turn, so
  * it answers — or takes the correction — and carries on with what it was doing, plan intact.
  *
- * It only works for a run KAI is looping itself. A CLI run is one process invocation, and there is no moment between
- * turns to put anything to it; that case falls back to queueing, and the caller is told so rather than being promised
- * something that will not happen.
+ * This queue is for a run KAI is looping itself. A Claude CLI run takes the message on its stdin instead (see
+ * `AgentRuntime.say`), and another CLI only through the code writer's answers; otherwise it is queued and the caller
+ * is told so.
  */
 
 /** An image the person attached, as the conversation records it. */
@@ -85,6 +85,11 @@ export function takeInterjectionMessage(conversationId: string): Interjection | 
 /** The words of the oldest waiting message, or null when there is none. */
 export function takeInterjection(conversationId: string): string | null {
   return takeInterjectionMessage(conversationId)?.text ?? null;
+}
+
+/** Records a message that reached a run by another way, so the transcript shows it too. */
+export function noteDelivered(conversationId: string, message: Interjection): void {
+  delivered.set(conversationId, [...(delivered.get(conversationId) ?? []), message]);
 }
 
 export function takeDeliveredInterjections(conversationId: string): Interjection[] {

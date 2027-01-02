@@ -22,7 +22,8 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-describe('what a review is shown', () => {
+// Real Git commands, which can outrun the 5 s default.
+describe('what a review is shown', { timeout: 30_000 }, () => {
   it('finds the one file this work changed among dozens that were there before', async () => {
     for (let n = 0; n < 45; n += 1) write(`a-old/${String(n).padStart(2, '0')}.txt`, 'old\n');
     const from = (await takeSnapshot(root))!;

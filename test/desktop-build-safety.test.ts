@@ -14,7 +14,8 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true, maxRetries: 5 })));
 });
 
-describe('desktop build command safety', () => {
+// Real Git commands, which outrun the 5 s default when the whole suite is running.
+describe('desktop build command safety', { timeout: 30_000 }, () => {
   it.each([
     'git commit -am done', 'git -C repo push origin main', 'git -c user.name=x commit -m x', 'git --no-pager push',
     'git checkout main', 'git switch other', 'git checkout -- file.ts', 'git restore file.ts', 'git branch -D old',

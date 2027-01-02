@@ -5,6 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 import type { AgentShell, AgentTerminal } from './agent-terminal';
 import { handToWriterShape } from './code-writer-brief';
+import { parseImageDataUrl } from './image-attachments';
 
 /**
  * Hosts KAI's terminal as an MCP server inside the desktop app, on 127.0.0.1 behind a Bearer token minted at launch.
@@ -168,11 +169,18 @@ export interface WriterTools {
 
 /** Hand-offs to the code writer, on the same host because every agent KAI starts is already connected to it. */
 export function registerWriterTools(server: McpServer, writer: () => WriterTools | null): void {
-  const answer = async (work: (tools: WriterTools) => Promise<Record<string, unknown>>): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: true }> => {
+  type Block = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
+  const answer = async (work: (tools: WriterTools) => Promise<Record<string, unknown>>): Promise<{ content: Block[]; isError?: true }> => {
     try {
       const tools = writer();
       if (!tools) throw new Error('The code writer is not ready yet. Do this piece yourself.');
-      return { content: [{ type: 'text', text: JSON.stringify(await work(tools), null, 2) }] };
+      // Pictures the person sent with a message go as pictures, not as text.
+      const { images, ...result } = await work(tools);
+      const pictures = (Array.isArray(images) ? images : []).flatMap((url): Block[] => {
+        const image = parseImageDataUrl(String(url));
+        return image ? [{ type: 'image', data: image.base64, mimeType: image.mediaType }] : [];
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }, ...pictures] };
     } catch (error) {
       return { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true };
     }
@@ -183,7 +191,7 @@ export function registerWriterTools(server: McpServer, writer: () => WriterTools
   }, (input) => answer((tools) => tools.hand(input)));
   server.registerTool('writer_wait', {
     description: 'Wait for a hand-off that is still working and get its result. Call it again while it answers still_working.',
-    inputSchema: { job_key: z.string(), task_id: z.string() },
+    inputSchema: { job_key: z.string(), task_id: z.string(), stop: z.boolean().optional().describe('Stop the writer now instead of waiting.') },
   }, (input) => answer((tools) => tools.wait(input)));
 }
 

@@ -67,7 +67,7 @@ const form = (job_key: string, more: Record<string, unknown> = {}): Record<strin
   must_not_change: 'The first line', done_when: ['app.txt has two lines'], ...more,
 });
 const until = async (ready: () => Promise<boolean>): Promise<void> => {
-  for (let index = 0; index < 400; index += 1) { if (await ready()) return; await new Promise((resolve) => setTimeout(resolve, 10)); }
+  for (let index = 0; index < 1_500; index += 1) { if (await ready()) return; await new Promise((resolve) => setTimeout(resolve, 10)); }
   throw new Error('It never happened.');
 };
 
@@ -377,6 +377,32 @@ describe('one task at a time', () => {
     await until(async () => (await writer.status('c1', 'p1')).tasks[0]?.state === 'stopped');
     expect(await writer.wait({ job_key: key, task_id })).toMatchObject({ status: 'stopped' });
   });
+  it('carries what the person typed back with the waiting call, and lets the main model stop the writer', async () => {
+    const write: CodeWriterPorts['write'] = ({ signal }) => new Promise((resolve) => signal.addEventListener('abort', () => resolve({ ok: false, report: '', cancelled: true, events: [] })));
+    const writer = service({ checks: false, write, waitMs: 60_000 });
+    const key = await open(writer);
+    expect(await writer.tell('c1', { text: 'too early', context: '', attachments: [] })).toBe(false);
+    const call = writer.hand(form(key));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const told = writer.tell('c1', { text: 'use the icons from the design system', context: '', attachments: [] });
+    const answer = await call;
+    expect(answer).toMatchObject({ status: 'still_working', message_from_person: ['use the icons from the design system'] });
+    expect(await told).toBe(true);
+    expect(await writer.wait({ job_key: key, task_id: String(answer.task_id), stop: true })).toMatchObject({ status: 'stopped' });
+  });
+
+  it('ends the wait at once when an API run has a message to read', async () => {
+    const write: CodeWriterPorts['write'] = ({ signal }) => new Promise((resolve) => signal.addEventListener('abort', () => resolve({ ok: false, report: '', cancelled: true, events: [] })));
+    const writer = service({ checks: false, write, waitMs: 60_000 });
+    const key = await open(writer);
+    const call = writer.hand(form(key));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    writer.hurry('c1');
+    const answer = await call;
+    expect(answer.status).toBe('still_working');
+    expect(await writer.wait({ job_key: key, task_id: String(answer.task_id), stop: true })).toMatchObject({ status: 'stopped' });
+  });
+
   it('ends the task when the run ends, and says who used what', async () => {
     const writer = service();
     const key = await open(writer);

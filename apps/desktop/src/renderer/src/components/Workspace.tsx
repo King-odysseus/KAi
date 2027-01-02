@@ -1340,19 +1340,7 @@ export function WorkspaceView({
       setSelectedSkills([]);
       return;
     }
-    if (apiRun) {
-      interjectNow();
-      return;
-    }
-    onQueuePrompt({
-      id: crypto.randomUUID(), conversationId: queueConversationId, text,
-      options: { ...(optionsForPrompt(text) ?? {}), agent: runAgent, execution: apiRun ? 'api' : 'cli', route: effectiveRoute, autonomy: selectedAutonomy, ...(runModel ? { model: runModel } : {}) },
-      status: 'queued',
-    }, true);
-    setPrompt('');
-    clearComposerContext();
-    setSelectedSkills([]);
-    setWorkbenchNotice('This CLI run cannot take a live message. Your instruction is queued for its next turn; the current work continues.');
+    interjectNow();
   };
 
   /**
@@ -1402,7 +1390,7 @@ export function WorkspaceView({
     // A run that is already going is proof enough that the provider is usable. Requiring `ready` (or the composer's
     // transient `busy` flag) here made Steer now a no-op while an API run was active; it only matters when this falls
     // through to promoting the instruction for a later turn.
-    if (running && conversationId && apiRun) {
+    if (running && conversationId) {
       if (steeringQueued.includes(item.id)) return;
       setSteeringQueued((current) => [...current, item.id]);
       setWorkbenchNotice(steerWaitingNotice(paused));
@@ -1422,10 +1410,6 @@ export function WorkspaceView({
         })
         .catch(() => setWorkbenchNotice('Could not reach the active run. The instruction remains queued; nothing was stopped.'))
         .finally(() => setSteeringQueued((current) => current.filter((id) => id !== item.id)));
-      return;
-    }
-    if (running) {
-      setWorkbenchNotice('This CLI run cannot take a live message. The instruction remains queued for its next turn.');
       return;
     }
     if (busy || !ready) return;
@@ -2579,10 +2563,10 @@ export function WorkspaceView({
                   type="button"
                   className="queue-steer-button"
                   aria-label="Send queued prompt now"
-                  title={running ? apiRun ? 'Handle this instruction now, then resume the active task' : 'CLI runs cannot accept live messages; this will send after the run ends' : 'Send this instruction next'}
-                  disabled={item.status === 'sending' || steeringQueued.includes(item.id) || (running && !apiRun)}
+                  title={running ? 'Handle this instruction now, then resume the active task' : 'Send this instruction next'}
+                  disabled={item.status === 'sending' || steeringQueued.includes(item.id)}
                   onClick={() => steerQueuedPrompt(index)}
-                ><ArrowRight size={12} /><span>{running && !apiRun ? 'After run' : 'Steer now'}</span></UiButton>
+                ><ArrowRight size={12} /><span>Steer now</span></UiButton>
                 <UiButton
                   type="button"
                   className="queue-steer-button"
@@ -2895,7 +2879,7 @@ export function WorkspaceView({
               }
             }}
             placeholder={running
-              ? apiRun ? 'Steer the run, or press Stop to take over…' : 'Queue a message for the next turn…'
+              ? 'Steer the run, or press Stop to take over…'
               : activePersona.placeholder}
             aria-label="Task prompt"
             disabled={!activeProject || (busy && !running) || !ready || refiningPrompt}
@@ -2928,7 +2912,7 @@ export function WorkspaceView({
               {(running || paused || awaitingApproval) ? (
                 <>
                   {running && canSendPrompt && <ComposerSend label="Queue message" title="Queue for the next turn" disabled={!canSendPrompt || busy || refiningPrompt || previewAttachmentSaving} onClick={send} />}
-                  {running && apiRun && canSendPrompt && <ComposerSend label="Steer active run" title="Steer this run at its next model step" disabled={!canSendPrompt || interjecting || previewAttachmentSaving} onClick={interjectNow} icon={<ArrowRight size={14} />} />}
+                  {running && canSendPrompt && <ComposerSend label="Steer active run" title="Steer this run at its next model step" disabled={!canSendPrompt || interjecting || previewAttachmentSaving} onClick={interjectNow} icon={<ArrowRight size={14} />} />}
                   {!awaitingApproval && <ComposerPause paused={paused} onPause={onPause} onResume={onResume} />}
                   <ComposerStop onClick={onCancel} />
                 </>
@@ -3007,7 +2991,7 @@ export function WorkspaceView({
           {!leadBuilderEnabled && <p role="status" className="text-xs text-[var(--text-dim)]">Lead &amp; Builder is off · Regular chats with your selected model are still available.</p>}
           {responseCostEstimate && <p className="composer-cost-estimate" title={`Rough estimate for one model response on ${estimateModel}. Full agent runs can make multiple responses; context, caching, provider pricing, tools, and actual output change the bill.`}>Roughly ${responseCostEstimate.low < 0.01 ? responseCostEstimate.low.toFixed(4) : responseCostEstimate.low.toFixed(2)}–${responseCostEstimate.high < 0.01 ? responseCostEstimate.high.toFixed(4) : responseCostEstimate.high.toFixed(2)} per response <span>· full task may cost more</span></p>}
           {profile.explainAccess && <p className="access-hint" role="note"><ShieldCheck size={12} /><span><strong>{ACCESS_LEVELS.find((level) => level.value === selectedAutonomy)?.label}:</strong> {ACCESS_LEVELS.find((level) => level.value === selectedAutonomy)?.description}</span></p>}
-          <div className="composer-footer"><span>{running ? `${enterHint('queue', settings.sendKey).split(' · ')[0]}${apiRun ? ` · ${settings.sendKey === 'ctrl-enter' ? 'Alt' : 'Alt/Ctrl'}+Enter to steer` : ''}` : enterHint('send', settings.sendKey)} · Shift+Tab to change access</span></div>
+          <div className="composer-footer"><span>{running ? `${enterHint('queue', settings.sendKey).split(' · ')[0]} · ${settings.sendKey === 'ctrl-enter' ? 'Alt' : 'Alt/Ctrl'}+Enter to steer` : enterHint('send', settings.sendKey)} · Shift+Tab to change access</span></div>
         </div>}
       </div>
     </div>

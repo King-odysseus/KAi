@@ -1,3 +1,5 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import type { ContextChip } from '@kai/contracts';
 
 /**
@@ -20,6 +22,22 @@ const IMAGE_MEDIA_TYPE = /^image\/(?:png|jpe?g|gif|webp)$/i;
 /** Enough for a screen or a photograph at a time; the composer converts and sends what was attached, so this is a wall. */
 const MAX_IMAGES = 6;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Image chips with their picture read back from KAI's saved copy. A queued or restored message keeps only the file's
+ * path, and without this its picture never reaches the agent. Only files in the attachments folder are read.
+ */
+export async function withImageData(chips: readonly ContextChip[], attachmentsRoot: string): Promise<ContextChip[]> {
+  return Promise.all(chips.map(async (chip) => {
+    if (chip.type !== 'image' || chip.dataUrl) return chip;
+    const relative = path.relative(path.resolve(attachmentsRoot), path.resolve(chip.path));
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return chip;
+    const extension = path.extname(chip.path).slice(1).toLowerCase();
+    const data = await fs.readFile(chip.path).catch(() => null);
+    if (!data?.length || data.length > MAX_IMAGE_BYTES) return chip;
+    return { ...chip, dataUrl: `data:image/${extension === 'jpg' ? 'jpeg' : extension};base64,${data.toString('base64')}` };
+  }));
+}
 
 /** The images among a run's context chips, or an empty list when there are none to send. */
 export function attachedImages(chips: readonly ContextChip[] | undefined): AttachedImage[] {

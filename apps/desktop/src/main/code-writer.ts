@@ -17,6 +17,7 @@ import {
   type WriterTaskView,
 } from '@kai/contracts';
 import { MOST_CORRECTIONS, briefProblem, checkFixPrompt, codeWriterBriefing, handToWriterSchema, writerPrompt, type WriterBrief } from './code-writer-brief';
+import type { Interjection } from './interjections';
 import { KIND_WORDS, noteMistake, standingNotes, weakKinds, type CodeWriterStore, type WriterMemory, type WriterTaskRecord } from './code-writer-store';
 import type { RecordedCheck } from './verification';
 
@@ -66,6 +67,12 @@ interface OpenRun {
   /** The writer in use now: the backup once the person agreed to it. */
   target: CodeWriterTarget;
   tasks: string[];
+  /** What the person typed during a hand-off, waiting for the next answer to the main model. */
+  inbox: Array<{ message: Interjection; delivered(taken: boolean): void }>;
+  /** Ends the call that is waiting on the writer, so a message reaches the main model now. */
+  wake?: () => void;
+  /** A message is waiting by another route, so the next wait on the writer returns at once. */
+  hurried?: boolean;
 }
 
 interface Working {
@@ -152,7 +159,7 @@ export class CodeWriterService {
       return { refused: `The code writer (${input.choice.target.label}) was not used: it edits files without asking each time, so it needs Edit files or Full access. Change the access level in the composer to use it.` };
     }
     const key = `job_${randomUUID().slice(0, 12)}`;
-    this.runs.set(key, { key, conversationId: input.conversationId, projectId: input.projectId, root: input.root, choice: input.choice, mainLabel: input.mainLabel, unattended: input.unattended, ...(input.helpers !== undefined ? { helpers: input.helpers } : {}), ...(input.permissionRules?.length ? { permissionRules: input.permissionRules } : {}), target: input.choice.target, tasks: [], toolServers: input.toolServers ?? [], ...(input.handedOff ? { handedOff: input.handedOff } : {}) });
+    this.runs.set(key, { key, conversationId: input.conversationId, projectId: input.projectId, root: input.root, choice: input.choice, mainLabel: input.mainLabel, unattended: input.unattended, ...(input.helpers !== undefined ? { helpers: input.helpers } : {}), ...(input.permissionRules?.length ? { permissionRules: input.permissionRules } : {}), target: input.choice.target, tasks: [], inbox: [], toolServers: input.toolServers ?? [], ...(input.handedOff ? { handedOff: input.handedOff } : {}) });
     this.projectOf.set(input.conversationId, input.projectId);
     const memory = await this.ports.store.read(input.projectId);
     return { key, briefing: codeWriterBriefing(input.choice, key, this.advice(memory, input.choice.target.label), (input.toolServers ?? []).map((server) => server.name)) };
@@ -173,6 +180,7 @@ export class CodeWriterService {
       this.stop(run.conversationId, id);
       await job.finished.catch(() => undefined);
     }
+    for (const waiting of run.inbox.splice(0)) waiting.delivered(false);
     if (run.tasks.length === 0) return null;
     const mine = new Set(run.tasks);
     const tasks = await this.ports.store.update(run.projectId, (memory) => {
@@ -222,20 +230,59 @@ export class CodeWriterService {
     run.handedOff?.(id, record.writer);
     job.finished = this.work(run, job, brief, earlier).finally(() => { this.working.delete(id); this.ports.announce(run.conversationId); });
     job.finished.catch(() => undefined);
-    return this.settle(job);
+    return this.settle(run, job);
   }
 
   /** The `writer_wait` tool. */
   async wait(raw: unknown): Promise<Record<string, unknown>> {
-    const input = (raw ?? {}) as { job_key?: unknown; task_id?: unknown };
+    const input = (raw ?? {}) as { job_key?: unknown; task_id?: unknown; stop?: unknown };
     const run = this.runOf(String(input.job_key ?? ''));
     const id = String(input.task_id ?? '');
     if (!run.tasks.includes(id)) throw new Error(`There is no hand-off ${id || '(none given)'} in this run.`);
     const job = this.working.get(id);
-    if (job) return this.settle(job);
+    if (job) {
+      if (input.stop !== true) return this.settle(run, job);
+      job.controller.abort();
+      return this.deliver(run, { ...await job.finished, next: 'You stopped the writer. To redirect it, hand over again with `fixes` set to this task_id and say what to do differently.' });
+    }
     const record = (await this.ports.store.read(run.projectId)).tasks.find((task) => task.id === id);
     if (!record) throw new Error(`Hand-off ${id} has no saved result.`);
-    return this.report(record, '', []);
+    return this.deliver(run, this.report(record, '', []));
+  }
+
+  /**
+   * A message for a run whose main model is waiting on the writer. A command-line agent cannot be spoken to while it
+   * runs, but the answer to its waiting call can carry the words. False when no hand-off is working.
+   */
+  tell(conversationId: string, message: Interjection): Promise<boolean> {
+    const run = [...this.runs.values()].find((item) => item.conversationId === conversationId && item.tasks.some((id) => this.working.has(id)));
+    if (!run) return Promise.resolve(false);
+    return new Promise((delivered) => {
+      run.inbox.push({ message, delivered });
+      run.wake?.();
+    });
+  }
+
+  /** An API run reads messages between its steps, so its wait on the writer is ended to get it to the next one. */
+  hurry(conversationId: string): void {
+    for (const run of this.runs.values()) {
+      if (run.conversationId !== conversationId || !run.tasks.some((id) => this.working.has(id))) continue;
+      run.hurried = true;
+      run.wake?.();
+    }
+  }
+
+  private deliver(run: OpenRun, result: Record<string, unknown>): Record<string, unknown> {
+    const taken = run.inbox.splice(0);
+    if (!taken.length) return result;
+    for (const item of taken) item.delivered(true);
+    const images = taken.flatMap((item) => item.message.attachments.map((attachment) => attachment.dataUrl));
+    return {
+      message_from_person: taken.map(({ message }) => message.context ? `${message.context}\n\n${message.text}` : message.text),
+      after_the_message: 'Once you have dealt with it, carry on with the task you were doing, with the same plan and unfinished work. It does not cancel that task.',
+      ...result,
+      ...(images.length ? { images } : {}),
+    };
   }
 
   private runOf(key: string): OpenRun {
@@ -244,11 +291,15 @@ export class CodeWriterService {
     return run;
   }
 
-  private async settle(job: Working): Promise<Record<string, unknown>> {
+  private async settle(run: OpenRun, job: Working): Promise<Record<string, unknown>> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const waiting = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), this.ports.waitMs ?? WAIT_MS); });
-    const result = await Promise.race([job.finished, waiting]).finally(() => clearTimeout(timer));
-    return result ?? { status: 'still_working', task_id: job.record.id, now: job.record.detail, next: 'Call writer_wait with this task_id. Do not edit project files until it is finished.' };
+    const waiting = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), this.ports.waitMs ?? WAIT_MS);
+      run.wake = () => resolve(null);
+      if (run.inbox.length || run.hurried) resolve(null);
+    });
+    const result = await Promise.race([job.finished, waiting]).finally(() => { clearTimeout(timer); delete run.wake; delete run.hurried; });
+    return this.deliver(run, result ?? { status: 'still_working', task_id: job.record.id, now: job.record.detail, next: 'Call writer_wait with this task_id (add stop: true to stop the writer first). Do not edit project files until it is finished.' });
   }
 
   private show(job: Working, change: Partial<WriterTaskRecord>): void {

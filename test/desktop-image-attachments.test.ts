@@ -15,7 +15,11 @@ import {
   openAiImagePart,
   parseImageDataUrl,
   withoutImageParts,
+  withImageData,
 } from '../apps/desktop/src/main/image-attachments';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { anthropicToolOutput, chatToolOutput, functionCallOutput, anthropicMessages, chatMessages } from '../apps/desktop/src/main/direct-provider-runtime';
 
 /**
@@ -225,5 +229,19 @@ describe('pictures a tool hands back', () => {
     expect(parsed.success).toBe(true);
     // A URL that is not an image has no business in a field the renderer puts in an <img>.
     expect(persistedEventV1Schema.safeParse({ ...event, images: ['javascript:alert(1)'] }).success).toBe(false);
+  });
+});
+
+describe('a queued message keeps its picture', () => {
+  it('reads it back from the saved copy, and only from the attachments folder', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'kai-attachments-'));
+    const saved = path.join(root, 'img_1.png');
+    await writeFile(saved, 'hi');
+    const outside = { type: 'image' as const, name: 'x.png', path: path.join(root, '..', 'x.png') };
+    expect(await withImageData([{ type: 'image', name: 'a.png', path: saved }, outside], root)).toEqual([
+      { type: 'image', name: 'a.png', path: saved, dataUrl: 'data:image/png;base64,aGk=' },
+      outside,
+    ]);
+    await rm(root, { recursive: true, force: true });
   });
 });

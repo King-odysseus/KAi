@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, promises as fs, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { execSync, spawn, type ChildProcess } from 'node:child_process';
@@ -16,6 +16,7 @@ import type {
   ProviderRequestTimeline,
   McpServerSettings,
 } from '@kai/contracts';
+import { anthropicImagePart, type AttachedImage } from './image-attachments';
 import { userMcpArgs } from './cli-user-mcp';
 import { CLI_API_KEY_ENV, effortFitsAgent, policyDenies, type ProviderUsageSnapshot } from '@kai/contracts';
 import { codexSessionsRoot, parseClaudeRateLimitEvent, readCodexSessionUsage, reportProviderUsage } from './provider-usage';
@@ -369,6 +370,10 @@ interface ActiveAgentRun {
   controller: AbortController;
   child: ChildProcess | null;
   paused: boolean;
+  /** The process is still reading messages from stdin. */
+  listening?: boolean;
+  /** Looks for a point where this process can be stopped and resumed with the person's message. */
+  nudge?: () => void;
 }
 
 // How long a capability check (CLI --version plus an auth-status probe, two spawned processes) stays valid for
@@ -656,6 +661,9 @@ export class DesktopAgentRuntime {
         );
       }
     }
+    // Claude takes further messages on stdin while it works, and reads each one at its next step.
+    const live = request.agent === 'claude';
+    if (live) args.push('--input-format', 'stream-json');
     const cancelledBeforeSpawn = checkCancelledEarly();
     if (cancelledBeforeSpawn) return cancelledBeforeSpawn;
 
@@ -714,48 +722,95 @@ export class DesktopAgentRuntime {
     }, 30_000);
     silenceWatch.unref?.();
 
-    try {
-      for await (const chunk of streamProcess(
-        this.commandFor(request.agent),
-        args,
-        cwd,
-        controller.signal,
-        inputFor(request),
-        environment,
-        (child) => {
-          active.child = child;
-        },
-      )) {
-        if (isProcessResult(chunk)) {
-          exitCode = chunk.code;
-          exitSignal = chunk.signal;
-          continue;
-        }
+    // Steps the agent has started and not finished. It is only stopped for a message between steps.
+    const openSteps = new Set<string>();
+    // The agent has done something, so a stop now has work to come back to.
+    let underWay = false;
+    let turnArgs = args;
+    // The first prompt carries whatever was typed while the run was being prepared.
+    const early = live || request.agent === 'kimi' ? [] : this.inbox.get(request.conversationId)?.splice(0) ?? [];
+    let turnInput = live ? claudeUserLine(request.prompt) : inputFor(request);
 
-        lastOutputAt = Date.now();
-        warnedAboutSilence = false;
-        if (chunk.stream === 'stdout') {
-          const buffered = stdoutCarry + chunk.text;
-          const lines = buffered.split(/\r?\n/);
-          stdoutCarry = lines.pop() ?? '';
-          for (const line of lines) consumeLine(line);
-        } else {
-          const buffered = stderrCarry + chunk.text;
-          const lines = buffered.split(/\r?\n/);
-          stderrCarry = lines.pop() ?? '';
-          for (const line of lines) {
-            const trimmed = stripAnsi(line.trim());
-            // A server the CLI could not reach is not a failure of this run, so it is not kept where the run's
-            // error is read from — neither as the reason nor as the sole evidence that there was one.
-            if (trimmed && !isMcpTransportNoise(trimmed)) errors.push(trimmed);
+    try {
+      if (early.length > 0) turnInput = `${turnInput}\n\n${(await stageSteerImages(cwd, early)).text}`;
+      for (;;) {
+        const turn = new AbortController();
+        const stopTurn = (): void => turn.abort();
+        if (controller.signal.aborted) turn.abort();
+        else controller.signal.addEventListener('abort', stopTurn, { once: true });
+        let interrupted = false;
+        const errorsBefore = errors.length;
+        openSteps.clear();
+        active.nudge = () => {
+          if (live || interrupted || active.paused || !underWay || openSteps.size > 0) return;
+          if (!this.inbox.get(request.conversationId)?.length) return;
+          interrupted = true;
+          turn.abort();
+        };
+
+        for await (const chunk of streamProcess(
+          this.commandFor(request.agent),
+          turnArgs,
+          cwd,
+          turn.signal,
+          turnInput,
+          environment,
+          (child) => {
+            active.child = child;
+            active.listening = live;
+            if (live) for (const message of this.inbox.get(request.conversationId)?.splice(0) ?? []) child.stdin?.write(claudeUserLine(message.text, message.images));
+          },
+          live,
+        )) {
+          if (isProcessResult(chunk)) {
+            exitCode = chunk.code;
+            exitSignal = chunk.signal;
+            continue;
+          }
+
+          lastOutputAt = Date.now();
+          warnedAboutSilence = false;
+          if (chunk.stream === 'stdout') {
+            const buffered = stdoutCarry + chunk.text;
+            const lines = buffered.split(/\r?\n/);
+            stdoutCarry = lines.pop() ?? '';
+            for (const line of lines) consumeLine(line);
+            active.nudge();
+          } else {
+            const buffered = stderrCarry + chunk.text;
+            const lines = buffered.split(/\r?\n/);
+            stderrCarry = lines.pop() ?? '';
+            for (const line of lines) {
+              const trimmed = stripAnsi(line.trim());
+              // A server the CLI could not reach is not a failure of this run, so it is not kept where the run's
+              // error is read from — neither as the reason nor as the sole evidence that there was one.
+              if (trimmed && !isMcpTransportNoise(trimmed)) errors.push(trimmed);
+            }
           }
         }
-      }
+        controller.signal.removeEventListener('abort', stopTurn);
+        active.listening = false;
+        delete active.nudge;
 
-      if (stdoutCarry.trim()) consumeLine(stdoutCarry);
-      // The line still in the carry never got its newline, and it counts like any other.
-      const trailingStderr = stripAnsi(stderrCarry.trim());
-      if (trailingStderr && !isMcpTransportNoise(trailingStderr)) errors.push(trailingStderr);
+        // A stopped process leaves half a line and its own complaints behind; neither belongs to the run.
+        if (stdoutCarry.trim() && !interrupted) consumeLine(stdoutCarry);
+        // The line still in the carry never got its newline, and it counts like any other.
+        const trailingStderr = stripAnsi(stderrCarry.trim());
+        if (trailingStderr && !isMcpTransportNoise(trailingStderr)) errors.push(trailingStderr);
+        stdoutCarry = '';
+        stderrCarry = '';
+        if (interrupted) errors.length = errorsBefore;
+
+        const waiting = this.inbox.get(request.conversationId);
+        if (controller.signal.aborted || !waiting?.length || (!interrupted && exitCode !== 0)) break;
+        const next = await stageSteerImages(cwd, waiting.splice(0));
+        // Without a session to go back to, the agent is told the whole job again.
+        const prompt = sessionId ? next.text : `${request.prompt}\n\nYou already started on this, so check what is done before doing it again.\n\n${next.text}`;
+        turnArgs = buildAgentArgs({ ...request, prompt }, cwd, sessionId, customPermissions, model, proxyBaseUrl, request.agent === 'codex' ? next.paths : [], policies, mcpArgs);
+        if (live) turnArgs.push('--input-format', 'stream-json');
+        turnInput = live ? claudeUserLine(prompt) : inputFor({ agent: request.agent, prompt });
+        emit({ schemaVersion: 1, id: eventId(), taskId: request.conversationId, timestamp: nowIso(), agent: request.agent, type: 'notice', message: `${definition.displayName} is picking up your message.` });
+      }
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
       exitCode = 1;
@@ -843,7 +898,16 @@ export class DesktopAgentRuntime {
 
     function consumeLine(line: string): void {
       if (!line.trim()) return;
+      // The turn is over, so stdin closes and the process can end. Anything already written is still answered.
+      if (active.listening && isResultLine(line)) {
+        active.listening = false;
+        active.child?.stdin?.end();
+      }
+      const step = stepChange(line, request.agent);
+      for (const id of step.started) openSteps.add(id);
+      for (const id of step.finished) openSteps.delete(id);
       const parsed = parseAgentLine(line, request.agent);
+      if (parsed.text || step.started.length > 0 || step.finished.length > 0) underWay = true;
       // A proxy run's limits belong to the proxy's key, not the person's plan, so they are not recorded.
       if (parsed.usage && request.route !== 'proxy') reportProviderUsage(parsed.usage);
       if (parsed.sessionId) sessionId = parsed.sessionId;
@@ -892,6 +956,42 @@ export class DesktopAgentRuntime {
       const withResolved = resolved.length > 0 ? { ...parsed, tools: [...(parsed.tools ?? []), ...resolved] } : parsed;
       for (const event of lineEvents(request, withResolved)) emit(event);
     }
+  }
+
+  /** Messages for a conversation's run that no process has read yet. */
+  private readonly inbox = new Map<string, SteerMessage[]>();
+
+  /** A run for this conversation is being prepared, so messages are held for it from now on. */
+  expect(conversationId: string): void {
+    if (!this.inbox.has(conversationId)) this.inbox.set(conversationId, []);
+  }
+
+  forget(conversationId: string): void {
+    this.inbox.delete(conversationId);
+  }
+
+  /** The run is reading stdin, so a message reaches it without being stopped. */
+  listening(conversationId: string): boolean {
+    const active = this.activeRuns.get(conversationId);
+    return Boolean(active?.listening && active.child?.stdin?.writable);
+  }
+
+  /**
+   * Hands a message to a run. Claude reads it from stdin. Any other agent is stopped after its current step and
+   * resumed with it. False when there is no run to give it to.
+   */
+  say(conversationId: string, text: string, images: readonly AttachedImage[] = []): boolean {
+    const active = this.activeRuns.get(conversationId);
+    if (active?.controller.signal.aborted) return false;
+    if (active && this.listening(conversationId)) {
+      active.child!.stdin!.write(claudeUserLine(text, images));
+      return true;
+    }
+    if (!active && !this.inbox.has(conversationId)) return false;
+    this.expect(conversationId);
+    this.inbox.get(conversationId)!.push({ text, images });
+    active?.nudge?.();
+    return true;
   }
 
   cancel(conversationId: string): boolean {
@@ -1263,6 +1363,76 @@ export function buildAgentArgs(
   ];
   if (resumeSessionId) args.push('--resume', resumeSessionId);
   return args;
+}
+
+interface SteerMessage {
+  text: string;
+  images: readonly AttachedImage[];
+}
+
+/** The messages as one prompt. Their pictures are saved inside the project, where a CLI's file tools can open them. */
+async function stageSteerImages(cwd: string, messages: readonly SteerMessage[]): Promise<{ text: string; paths: string[] }> {
+  const paths: string[] = [];
+  const images = messages.flatMap((message) => message.images);
+  if (images.length > 0) {
+    const folder = path.join(cwd, '.kai', 'tmp', 'attachments');
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, '.gitignore'), '*\n', { flag: 'wx' }).catch(() => undefined);
+    for (const image of images) {
+      const file = path.join(folder, `steer_${randomUUID()}.${image.mediaType.split('/')[1]}`);
+      await fs.writeFile(file, Buffer.from(image.base64, 'base64'));
+      paths.push(file);
+    }
+  }
+  const text = messages.map((message) => message.text).join('\n\n');
+  return { text: paths.length ? `${text}\n\nAttached images, open each one before answering:\n${paths.join('\n')}` : text, paths };
+}
+
+/** The steps a line of output starts or finishes, in each CLI's own words. */
+export function stepChange(line: string, agent: AgentId): { started: string[]; finished: string[] } {
+  const started: string[] = [];
+  const finished: string[] = [];
+  let value: Record<string, unknown> | undefined;
+  try {
+    value = asRecord(JSON.parse(line)) ?? undefined;
+  } catch {
+    value = undefined;
+  }
+  if (!value) return { started, finished };
+  const note = (list: string[], id: unknown): void => { if (typeof id === 'string') list.push(id); };
+  if (agent === 'codex') {
+    const item = asRecord(value.item);
+    if (item && ['command_execution', 'mcp_tool_call', 'file_change'].includes(String(item.type))) {
+      if (value.type === 'item.started') note(started, item.id);
+      if (value.type === 'item.completed') note(finished, item.id);
+    }
+    return { started, finished };
+  }
+  if (value.type === 'tool_use') note(started, value.tool_id);
+  if (value.type === 'tool_result') note(finished, value.tool_id);
+  for (const call of Array.isArray(value.tool_calls) ? value.tool_calls : []) note(started, asRecord(call)?.id);
+  if (value.role === 'tool') note(finished, value.tool_call_id);
+  const content = asRecord(value.message)?.content;
+  for (const block of Array.isArray(content) ? content : []) {
+    const record = asRecord(block);
+    if (record?.type === 'tool_use') note(started, record.id);
+    if (record?.type === 'tool_result') note(finished, record.tool_use_id);
+  }
+  return { started, finished };
+}
+
+/** One message in the form `--input-format stream-json` reads. */
+function claudeUserLine(text: string, images: readonly AttachedImage[] = []): string {
+  const content = [{ type: 'text', text }, ...images.map(anthropicImagePart)];
+  return `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`;
+}
+
+function isResultLine(line: string): boolean {
+  try {
+    return (JSON.parse(line) as { type?: unknown } | null)?.type === 'result';
+  } catch {
+    return false;
+  }
 }
 
 function inputFor(request: Pick<AgentRunRequest, 'agent' | 'prompt'>): string | undefined {
@@ -1678,6 +1848,8 @@ export async function* streamProcess(
   stdin?: string,
   environment: NodeJS.ProcessEnv = process.env,
   onSpawn?: (child: ChildProcess) => void,
+  /** Leaves stdin open after the prompt, for an agent that takes more messages while it works. The caller ends it. */
+  keepStdinOpen = false,
 ): AsyncIterable<ProcessChunk | ProcessResult> {
   const executable = resolveWindowsExecutable(command, environment);
   const useShell = process.platform === 'win32' && !executable;
@@ -1689,12 +1861,10 @@ export async function* streamProcess(
   });
   onSpawn?.(child);
 
-  if (stdin !== undefined) {
-    child.stdin?.write(stdin);
-    child.stdin?.end();
-  } else {
-    child.stdin?.end();
-  }
+  // A CLI that has already exited refuses the write; its exit is what reports the failure.
+  child.stdin?.on('error', () => undefined);
+  if (stdin !== undefined) child.stdin?.write(stdin);
+  if (!keepStdinOpen) child.stdin?.end();
 
   const queue: Array<ProcessChunk | ProcessResult> = [];
   let done = false;

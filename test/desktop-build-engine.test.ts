@@ -491,8 +491,10 @@ describe('the build rules', () => {
   });
 
   it('asks before destroying when someone is there, refuses when nobody is, and leaves other runs alone', () => {
-    expect(judge('watched', 'rm -rf dist')).toBe('ask');
-    expect(judge('alone', 'rm -rf dist')).toBe('deny');
+    expect(judge('watched', 'rm -rf src')).toBe('ask');
+    expect(judge('alone', 'rm -rf src')).toBe('deny');
+    // A folder a tool rebuilds by itself is not destroying anything.
+    expect(judge('watched', 'rm -rf dist')).toBeNull();
     // The task's own check runs without being asked about; other commands are left to the ordinary permissions.
     expect(judge('watched', 'npm test')).toBe('allow');
     expect(judge('watched', 'npm install')).toBeNull();

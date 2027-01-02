@@ -94,12 +94,13 @@ describe('the short rules for a model on your own hardware', () => {
     const short = compactRules(withAutopilotException(full));
     for (let number = 1; number <= 12; number += 1) expect(short).toMatch(new RegExp(`^${number}\\. `, 'm'));
     expect(short).toContain('1. No keys ever: Never commit secrets.');
-    expect(short).toContain('Stage specifically');
+    // Autopilot never commits, so the commit section arrives already saying so, and is kept whole.
+    expect(short).toContain('Not in this run: KAI does not commit or push here.');
     expect(short).toContain('## Exception for Autopilot runs');
     expect(short).not.toContain('Session Checklist');
     expect(short).not.toContain('MCP Tools Reference');
     expect(short).not.toContain('Check the status.');
-    expect(short.length).toBeLessThan(full.length);
+    expect(short.length).toBeLessThan(withAutopilotException(full).length);
   });
 
   it('leaves a document without numbered rules alone', () => {

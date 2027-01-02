@@ -25,7 +25,8 @@ async function setGitIdentity(root: string): Promise<void> {
 Object.assign(process.env, { GIT_AUTHOR_NAME: 'Test Person', GIT_AUTHOR_EMAIL: 'test@example.test', GIT_COMMITTER_NAME: 'Test Person', GIT_COMMITTER_EMAIL: 'test@example.test' });
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true }))); });
 
-describe('starting a project', () => {
+// Real Git commands, which outrun the 5 s default when the whole suite is running.
+describe('starting a project', { timeout: 30_000 }, () => {
   it('inspects a plain folder without changing it and respects ignore and private-file rules', async () => {
     const root = await folder();
     await fs.writeFile(path.join(root, '.gitignore'), 'cache/\n');

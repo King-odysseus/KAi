@@ -84,6 +84,7 @@ export function codeWriterBriefing(choice: CodeWriterChoice, jobKey: string, adv
     '- KAI runs the project\'s checks and returns the real results with the changes. Do not run those checks again; judge the changes against what was asked.',
     `- If something is wrong, send it back with \`fixes\` and \`mistake\`, at most ${MOST_CORRECTIONS} times. After that finish it yourself.`,
     '- In your answer to the person, say what the writer did and what you checked.',
+    '- An answer from these tools may carry `message_from_person`: what the person typed in KAI just now. It is their instruction, so deal with it first. To redirect a writer still working, call `writer_wait` with `stop: true`, then hand over again with `fixes`.',
     ...(toolNames.length ? [`- The writer can also work in these connected tools: ${toolNames.join(', ')}. Work there (drawing screens included) is handed over too: set \`tools\` to the name, leave \`files\` empty, hand over a few items at a time, then check the result yourself with a screenshot before anything old is deleted.`] : []),
   ];
   if (choice.mode === 'available') {

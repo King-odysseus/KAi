@@ -32,7 +32,7 @@ beforeAll(async () => {
       return;
     }
     response.writeHead(200, { 'content-type': 'text/html' });
-    response.end('<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>');
+    response.end('<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>.kai-option-menu-popup{position:fixed}</style></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>');
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -46,8 +46,16 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await browser?.close();
+  server?.closeAllConnections();
   if (server?.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
 }, 30_000);
+
+/** The Lead's settings fold to one line once a model is chosen, so a person opens them before changing one. */
+async function openLeadSettings(): Promise<void> {
+  const settings = page.locator('.lead-handoff-controls');
+  await settings.waitFor();
+  if (await settings.getAttribute('open') === null) await settings.locator(':scope > summary').click();
+}
 
 async function openReviewSettings(): Promise<void> {
   // The Lead's settings fold to one line once a model is chosen.
@@ -230,17 +238,18 @@ it('keeps handoff controls and their menu inside narrow and wide panes in both t
       document.documentElement.dataset.theme = name === 'light' ? 'light' : 'code';
       document.documentElement.dataset.themeFamily = name;
     }, theme);
-    await page.getByRole('button', { name: 'Lead handoff mode', exact: true }).click();
+    await openLeadSettings();
+    await page.getByRole('button', { name: /^Lead handoff mode:/ }).click();
     await page.getByRole('option', { name: /^Auto handoff/ }).click();
-    await page.getByRole('button', { name: 'Lead access', exact: true }).click();
+    await page.getByRole('button', { name: /^Lead access:/ }).click();
     await page.getByRole('option', { name: /^Plan edits allowed/ }).click();
     await page.waitForFunction(() => { const record = JSON.parse(localStorage.getItem('handoff.lead-a')!); return record.leadAccess === 'plan' && record.leadHandoffMode === 'auto'; });
-    const control = page.locator('.lead-handoff-control').filter({ has: page.getByRole('button', { name: 'Lead handoff mode', exact: true }) });
+    const control = page.locator('.lead-handoff-control').filter({ has: page.getByRole('button', { name: /^Lead handoff mode:/ }) });
     const box = await control.boundingBox();
     expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
-    const handoffButton = page.getByRole('button', { name: 'Lead handoff mode', exact: true });
-    const accessButton = page.getByRole('button', { name: 'Lead access', exact: true });
+    const handoffButton = page.getByRole('button', { name: /^Lead handoff mode:/ });
+    const accessButton = page.getByRole('button', { name: /^Lead access:/ });
     const firstBox = await handoffButton.boundingBox(), secondBox = await accessButton.boundingBox();
     expect(Math.abs(firstBox!.y - secondBox!.y)).toBeLessThanOrEqual(1);
     expect(firstBox!.x + firstBox!.width).toBeLessThanOrEqual(secondBox!.x);
@@ -248,8 +257,8 @@ it('keeps handoff controls and their menu inside narrow and wide panes in both t
     expect(await page.locator('.lead-handoff-control small').count()).toBe(0);
     await handoffButton.focus();
     await accessButton.focus();
-    await page.getByRole('tooltip').filter({ hasText: 'Builder access is separate' }).waitFor();
-    const tipBox = await page.getByRole('tooltip').boundingBox();
+    await page.getByRole('tooltip', { includeHidden: true }).filter({ hasText: 'Builder access is separate' }).waitFor();
+    const tipBox = await page.getByRole('tooltip', { includeHidden: true }).boundingBox();
     expect(tipBox!.x).toBeGreaterThanOrEqual(0);
     expect(tipBox!.x + tipBox!.width).toBeLessThanOrEqual(width + 1);
     expect(tipBox!.y).toBeGreaterThanOrEqual(0);
@@ -265,7 +274,7 @@ it('keeps handoff controls and their menu inside narrow and wide panes in both t
     expect(menu!.y + menu!.height).toBeLessThanOrEqual(1001);
     await page.locator('.lead-panel').screenshot({ path: `${reportDir}/${theme}-${width}.png` });
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Lead access', exact: true }).click();
+    await page.getByRole('button', { name: /^Lead access:/ }).click();
     const accessMenu = await page.getByRole('listbox').boundingBox();
     expect(accessMenu!.x).toBeGreaterThanOrEqual(0);
     expect(accessMenu!.x + accessMenu!.width).toBeLessThanOrEqual(width + 1);
@@ -298,9 +307,10 @@ it('keeps normal chat usable during a saved price pause and requests exactly one
     await page.setViewportSize({ width, height: 1000 });
     await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.goto(`${url}?handoff`);
     await page.addStyleTag({ content: styles + '\nhtml, body, #root { min-width: 0; } .lead-panel { height: 100%; }' });
-    await page.getByRole('button', { name: 'Lead runs on', exact: true }).click(); await page.getByRole('option', { name: /^API/ }).click();
-    await page.getByRole('button', { name: 'Lead provider', exact: true }).click(); await page.getByRole('option', { name: /^Cloud Lab/ }).click();
-    await page.getByRole('button', { name: 'Lead model', exact: true }).click(); await page.getByRole('option', { name: 'cloud-fast', exact: true }).click();
+    await openLeadSettings();
+    await page.getByRole('button', { name: /^Lead runs on:/ }).click(); await page.getByRole('option', { name: /^API/ }).click();
+    await page.getByRole('button', { name: /^Lead provider:/ }).click(); await page.getByRole('option', { name: /^Cloud Lab/ }).click();
+    await page.getByRole('button', { name: /^Lead model:/ }).click(); await page.getByRole('option', { name: 'cloud-fast', exact: true }).click();
     await page.getByRole('button', { name: 'Show price pause', exact: true }).click();
     expect(await page.getByRole('alert').count()).toBe(0);
     await page.getByText('Automatic review paused — price unavailable', { exact: true }).waitFor();
@@ -325,12 +335,13 @@ it('keeps normal chat usable during a saved price pause and requests exactly one
 
 it('saves Lead access separately from handoff, previews and approves a small edit without replacing Builder drafts', async () => {
   await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.goto(`${url}?handoff`);
-  expect(await page.getByRole('button', { name: 'Lead access', exact: true }).textContent()).toContain('Read-only');
-  await page.getByRole('button', { name: 'Lead access', exact: true }).click();
+  await openLeadSettings(); expect(await page.getByRole('button', { name: /^Lead access:/ }).textContent()).toContain('Read-only');
+  await page.getByRole('button', { name: /^Lead access:/ }).click();
   await page.getByRole('option', { name: /^Ask before edits/ }).click();
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('handoff.lead-a')!).leadAccess === 'ask');
-  expect(await page.getByRole('button', { name: 'Lead handoff mode', exact: true }).textContent()).toContain('Ask first');
-  await page.reload(); expect(await page.getByRole('button', { name: 'Lead access', exact: true }).textContent()).toContain('Ask before edits');
+  expect(await page.getByRole('button', { name: /^Lead handoff mode:/ }).textContent()).toContain('Ask first');
+  await openLeadSettings();
+  await page.reload(); expect(await page.getByRole('button', { name: /^Lead access:/ }).textContent()).toContain('Ask before edits');
   await page.getByRole('button', { name: 'Show edit proposal', exact: true }).click();
   const proposal = page.getByRole('region', { name: 'Lead edit proposal' });
   expect(await proposal.locator('pre').textContent()).toContain('- return true;');
@@ -340,17 +351,20 @@ it('saves Lead access separately from handoff, previews and approves a small edi
   expect(await page.getByLabel('Builder run count').textContent()).toBe('0');
   expect(await page.getByLabel('Existing Builder draft').inputValue()).toBe('My unsent Builder draft');
   await page.reload(); expect(await page.getByRole('region', { name: 'Lead edit proposal' }).getByRole('status').textContent()).toBe('Applied with approval');
-  await page.getByRole('button', { name: 'Lead access', exact: true }).click(); await page.getByRole('option', { name: /^Plan edits allowed/ }).click();
+  await openLeadSettings();
+  await page.getByRole('button', { name: /^Lead access:/ }).click(); await page.getByRole('option', { name: /^Plan edits allowed/ }).click();
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('handoff.lead-a')!).leadAccess === 'plan');
-  await page.reload(); expect(await page.getByRole('button', { name: 'Lead access', exact: true }).textContent()).toContain('Plan edits allowed');
+  await openLeadSettings();
+  await page.reload(); expect(await page.getByRole('button', { name: /^Lead access:/ }).textContent()).toContain('Plan edits allowed');
 });
 
 it('turns a blocked result into an approvable next action without accepting the old task or replaying work', async () => {
   await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.goto(`${url}?handoff`);
-  await page.getByRole('button', { name: 'Lead handoff mode', exact: true }).click(); await page.getByRole('option', { name: /^Auto handoff/ }).click();
-  await page.getByRole('button', { name: 'Lead runs on', exact: true }).click(); await page.getByRole('option', { name: /^API/ }).click();
-  await page.getByRole('button', { name: 'Lead provider', exact: true }).click(); await page.getByRole('option', { name: /^Local Lab/ }).click();
-  await page.getByRole('button', { name: 'Lead model', exact: true }).click(); await page.getByRole('option', { name: 'local-small', exact: true }).click();
+  await openLeadSettings();
+  await page.getByRole('button', { name: /^Lead handoff mode:/ }).click(); await page.getByRole('option', { name: /^Auto handoff/ }).click();
+  await page.getByRole('button', { name: /^Lead runs on:/ }).click(); await page.getByRole('option', { name: /^API/ }).click();
+  await page.getByRole('button', { name: /^Lead provider:/ }).click(); await page.getByRole('option', { name: /^Local Lab/ }).click();
+  await page.getByRole('button', { name: /^Lead model:/ }).click(); await page.getByRole('option', { name: 'local-small', exact: true }).click();
   await page.getByRole('button', { name: 'Show price pause', exact: true }).click();
   await page.getByRole('button', { name: 'Plan ways forward', exact: true }).click();
   const proposal = page.getByRole('region', { name: 'Builder task proposal' }).filter({ hasText: 'Collect fresh check evidence.' });
@@ -384,29 +398,30 @@ it('queues a live Builder result while Lead is busy, reloads it and reviews once
 
 it('keeps a local Lead and separate paid reviewer choices across restart, requiring explicit paid review opt-in', async () => {
   await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.goto(`${url}?handoff`);
-  await page.getByRole('button', { name: 'Lead runs on', exact: true }).click();
+  await openLeadSettings();
+  await page.getByRole('button', { name: /^Lead runs on:/ }).click();
   await page.getByRole('option', { name: /^API/ }).click();
-  await page.getByRole('button', { name: 'Lead provider', exact: true }).click();
+  await page.getByRole('button', { name: /^Lead provider:/ }).click();
   await page.getByRole('option', { name: /^Local Lab/ }).click();
-  await page.getByRole('button', { name: 'Lead model', exact: true }).click();
+  await page.getByRole('button', { name: /^Lead model:/ }).click();
   await page.getByRole('option', { name: 'local-large', exact: true }).click();
   await openReviewSettings();
   expect(await page.getByRole('switch', { name: 'Automatically review Builder results' }).getAttribute('aria-checked')).toBe('false');
-  await page.getByRole('button', { name: 'Reviewer runs on', exact: true }).click();
+  await page.getByRole('button', { name: /^Reviewer runs on:/ }).click();
   await page.getByRole('option', { name: /^API/ }).click();
-  await page.getByRole('button', { name: 'Reviewer provider', exact: true }).click();
+  await page.getByRole('button', { name: /^Reviewer provider:/ }).click();
   await page.getByRole('option', { name: /^Cloud Lab/ }).click();
-  await page.getByRole('button', { name: 'Reviewer model', exact: true }).click();
+  await page.getByRole('button', { name: /^Reviewer model:/ }).click();
   await page.getByRole('option', { name: 'cloud-strong', exact: true }).click();
   await page.getByRole('switch', { name: 'Automatically review Builder results' }).click();
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('handoff.lead-a')!).leadDeliverySettings?.autoReview === true);
-  expect(await page.getByRole('button', { name: 'Lead model', exact: true }).textContent()).toContain('local-large');
+  expect(await page.getByRole('button', { name: /^Lead model:/ }).textContent()).toContain('local-large');
   await page.reload();
   await openReviewSettings();
-  expect(await page.getByRole('button', { name: 'Lead model', exact: true }).textContent()).toContain('local-large');
-  expect(await page.getByRole('button', { name: 'Reviewer model', exact: true }).textContent()).toContain('cloud-strong');
+  await openLeadSettings(); expect(await page.getByRole('button', { name: /^Lead model:/ }).textContent()).toContain('local-large');
+  expect(await page.getByRole('button', { name: /^Reviewer model:/ }).textContent()).toContain('cloud-strong');
   expect(await page.getByRole('switch', { name: 'Automatically review Builder results' }).getAttribute('aria-checked')).toBe('true');
-  await page.getByRole('button', { name: 'Reviewer model', exact: true }).click();
+  await page.getByRole('button', { name: /^Reviewer model:/ }).click();
   await page.getByRole('option', { name: 'cloud-fast', exact: true }).click();
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('handoff.lead-a')!).leadDeliverySettings?.autoReview === false);
   const taskLimit = page.getByRole('spinbutton', { name: 'Automatic task limit' });

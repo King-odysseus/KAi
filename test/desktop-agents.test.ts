@@ -407,6 +407,100 @@ describe('desktop agent runtime', () => {
     expect(toolEvents[1]?.output?.output).toBe('3 tests failed');
   });
 
+  it('hands a message and its picture to a claude run that is working', async () => {
+    const root = await temporaryDirectory();
+    const script = path.join(root, 'listening.mjs');
+    const heard = path.join(root, 'heard.json');
+    // Says it has started, waits for a second message, then ends its turn.
+    await fs.writeFile(script, `
+      import fs from 'node:fs';
+      const args = process.argv.slice(2);
+      if (args.includes('--version')) { console.log('1.0.0'); process.exit(0); }
+      if (args[0] === 'auth') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+      let text = '';
+      let started = false;
+      process.stdin.on('data', (chunk) => {
+        text += chunk;
+        const lines = text.split('\\n').filter(Boolean);
+        if (!started) { started = true; console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'working' }] } })); }
+        if (lines.length < 2) return;
+        fs.writeFileSync(${JSON.stringify(heard)}, lines[1]);
+        console.log(JSON.stringify({ type: 'result', result: 'done' }));
+      });
+      process.stdin.on('end', () => process.exit(0));
+    `, 'utf8');
+    const command = path.join(root, process.platform === 'win32' ? 'listening.cmd' : 'listening');
+    await fs.writeFile(command, process.platform === 'win32'
+      ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, 'utf8');
+    if (process.platform !== 'win32') await fs.chmod(command, 0o755);
+    const runtime = new DesktopAgentRuntime({ claude: command });
+    const request = { ...runRequest(), agent: 'claude' as const };
+    expect(runtime.say(request.conversationId, 'nobody is running')).toBe(false);
+
+    let told = false;
+    const result = await runtime.run(request, root, undefined, (event) => {
+      if (!told && event.type === 'text.delta') told = runtime.say(request.conversationId, 'and the orb', [{ mediaType: 'image/png', base64: 'aGk=' }]);
+    });
+
+    expect(told).toBe(true);
+    expect(result.status).toBe('completed');
+    expect(JSON.parse(await fs.readFile(heard, 'utf8')).message.content).toEqual([
+      { type: 'text', text: 'and the orb' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGk=' } },
+    ]);
+    expect(runtime.say(request.conversationId, 'too late')).toBe(false);
+  }, 30_000);
+
+  it('stops another agent after its current step and resumes it with the message and picture', async () => {
+    const root = await temporaryDirectory();
+    const script = path.join(root, 'stepping.mjs');
+    const heard = path.join(root, 'heard.json');
+    // The first run takes one slow step and then carries on for ever; the resumed one answers.
+    await fs.writeFile(script, `
+      import fs from 'node:fs';
+      const args = process.argv.slice(2);
+      const say = (line) => console.log(JSON.stringify(line));
+      if (args.includes('--version')) { console.log('1.0.0'); process.exit(0); }
+      if (args[0] === 'login') { console.log('Logged in using ChatGPT'); process.exit(0); }
+      let stdin = '';
+      process.stdin.on('data', (chunk) => { stdin += chunk; });
+      process.stdin.on('end', () => {
+        if (args.includes('resume')) {
+          fs.writeFileSync(${JSON.stringify(heard)}, JSON.stringify({ args, stdin }));
+          say({ type: 'item.completed', item: { id: 'm', type: 'agent_message', text: 'picked it up' } });
+          return;
+        }
+        say({ type: 'thread.started', thread_id: 'thread-1' });
+        say({ type: 'item.started', item: { id: 'c1', type: 'command_execution', command: 'npm test' } });
+        setTimeout(() => say({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'npm test', exit_code: 0 } }), 400);
+        setInterval(() => {}, 1000);
+      });
+    `, 'utf8');
+    const command = path.join(root, process.platform === 'win32' ? 'stepping.cmd' : 'stepping');
+    await fs.writeFile(command, process.platform === 'win32'
+      ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, 'utf8');
+    if (process.platform !== 'win32') await fs.chmod(command, 0o755);
+    const runtime = new DesktopAgentRuntime({ codex: command });
+    const request = runRequest();
+
+    let told = false;
+    const result = await runtime.run(request, root, undefined, (event) => {
+      if (!told && event.type === 'tool.call' && event.status === 'started') told = runtime.say(request.conversationId, 'and the orb', [{ mediaType: 'image/png', base64: 'aGk=' }]);
+    });
+
+    expect(told).toBe(true);
+    expect(result).toMatchObject({ status: 'completed', sessionId: 'thread-1', output: 'picked it up' });
+    // The step that was running finished before the agent was stopped.
+    expect(result.events.filter((event) => event.type === 'tool.call').map((event) => (event as { status: string }).status)).toEqual(['started', 'completed']);
+    expect(result.events.some((event) => event.type === 'error')).toBe(false);
+    const observed = JSON.parse(await fs.readFile(heard, 'utf8')) as { args: string[]; stdin: string };
+    expect(observed.args).toEqual(expect.arrayContaining(['resume', 'thread-1', '--image']));
+    expect(observed.stdin).toContain('and the orb');
+    expect(await fs.readFile(observed.args[observed.args.indexOf('--image') + 1]!, 'utf8')).toBe('hi');
+  }, 30_000);
+
   it('surfaces a CLI failure instead of returning a silent empty response', async () => {
     const root = await temporaryDirectory();
     const command = await fakeAgent(root, { fail: true });
@@ -936,8 +1030,15 @@ function fakeAgentScript(options: {
     }
     let stdin = '';
     process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => { stdin += chunk; });
-    process.stdin.on('end', () => {
+    // Claude answers a message as it arrives, with stdin still open; the others wait for the end of the prompt.
+    const streaming = args.includes('--input-format');
+    let answered = false;
+    process.stdin.on('data', (chunk) => {
+      stdin += chunk;
+      if (streaming && !answered && stdin.includes('\\n')) { answered = true; respond(); process.stdin.destroy(); }
+    });
+    process.stdin.on('end', () => { if (!answered) respond(); });
+    function respond() {
       if (${JSON.stringify(options.resultFile ?? null)}) {
         fs.writeFileSync(${JSON.stringify(options.resultFile ?? '')}, JSON.stringify({ args, stdin }));
       }
@@ -956,7 +1057,7 @@ function fakeAgentScript(options: {
         console.log(JSON.stringify({ type: 'thread.started', thread_id: ${JSON.stringify(options.sessionId ?? 'session-1')} }));
         console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: ${JSON.stringify(options.reply ?? 'ok')} } }));
       }
-    });
+    }
   `;
 }
 

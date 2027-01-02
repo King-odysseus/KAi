@@ -13,6 +13,7 @@ import {
   preparePlaywrightMcpSettings,
   withPlaywrightMcpSetting,
 } from '../apps/desktop/src/main/agent-mcp-config';
+import { PLAYWRIGHT_MCP_VERSION } from '../apps/desktop/src/main/playwright-host';
 
 const directories: string[] = [];
 
@@ -77,13 +78,13 @@ describe('Playwright MCP installation', () => {
     expect(claude.theme).toBe('dark');
     expect(claude.mcpServers).toMatchObject({
       existing: { command: 'node', args: ['server.js'] },
-      playwright: { command: 'npx', args: ['-y', '@playwright/mcp@latest'] },
+      playwright: { command: 'npx', args: ['-y', `@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}`] },
     });
 
     const codex = await fs.readFile(path.join(home, '.codex', 'config.toml'), 'utf8');
     expect(codex).toContain('model = "gpt-5.5"');
     expect(codex).toContain('[mcp_servers.playwright]');
-    expect(codex).toContain('args = ["-y", "@playwright/mcp@latest"]');
+    expect(codex).toContain(`args = ["-y", "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}"]`);
 
     const qwen = JSON.parse(await fs.readFile(path.join(home, '.qwen', 'settings.json'), 'utf8')) as Record<string, unknown>;
     expect(qwen.model).toEqual({ name: 'qwen-proxy' });
