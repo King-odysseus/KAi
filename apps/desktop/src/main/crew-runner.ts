@@ -1732,7 +1732,7 @@ ${tail}` : ''}`, reviewer: CHECK_REVIEWER }, at()));
     const args = parseApprovalArguments(approval.detail);
     const tool = approval.tool ?? '';
     const isFileTool = /file/i.test(tool) || /workspace[_-](?:read|write)/i.test(tool);
-    const commandTool = /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(tool);
+    const commandTool = /^(?:run_command|mcp_kai[-_](?:terminal_terminal_(?:run|start|write)|window_app_open))$/.test(tool);
     const command = commandTool ? String(args.command ?? args.input ?? '') : '';
     const actionText = `${approval.title} ${tool}${command ? ` ${command}` : ''}`.slice(0, 1_400);
     const shownDetail = isFileTool

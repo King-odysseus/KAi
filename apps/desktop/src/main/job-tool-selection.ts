@@ -35,7 +35,7 @@ const TOPICS: Record<string, RegExp> = {
   vectorcraft: /\b(vectorcraft|svg|vector (?:art|graphic|graphics|illustration)|draw (?:a|an|the) (?:logo|icon|illustration))\b/i,
   effectcraft: /\b(effectcraft|particles?|shaders?|motion graphics?|visual effects?)\b/i,
   blender: /\b(blender|3d (?:model|scene|render)|\.blend)\b/i,
-  'kai-window': /\b(kai-window|ui automation|screenshot of (?:the )?(?:app|window|screen)|click (?:on )?(?:the )?(?:app|window))\b/i,
+  'kai-window': /\b(kai-window|ui automation|screenshot of (?:the )?(?:app|window|screen)|click (?:on )?(?:the )?(?:app|window)|electron|tauri|desktop app|native app|egui|winui|wpf|winforms|cargo run)\b|\.exe\b/i,
 };
 
 export function toolNameOf(tool: unknown): string {

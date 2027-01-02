@@ -151,7 +151,7 @@ export function shellCommandIsLongRunning(command: string): boolean {
   return /\b(?:build|rebuild|compile|bundle|package|dist|release|install|setup|tsc|webpack|vite|rollup|esbuild|swc|tauri|electron-builder|cargo|rustc|make|msbuild|gradle|gradlew|mvn|xcodebuild|dotnet|cmake|ninja|vitest|jest|mocha|pytest|playwright|cypress|test)\b/i.test(text);
 }
 
-const SHELL_TOOL_NAME = /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/;
+const SHELL_TOOL_NAME = /^(?:run_command|mcp_kai[-_](?:terminal_terminal_(?:run|start|write)|window_app_open))$/;
 
 /** A shell call whose command changes files counts as a write, like a tool named like one; its files are not tracked. */
 function shellCallWritesFile(item: { name: string; arguments: string }): boolean {

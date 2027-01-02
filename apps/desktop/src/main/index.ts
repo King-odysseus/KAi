@@ -31,6 +31,8 @@ import { CodeWriterStore } from './code-writer-store';
 import { runCliWriter } from './code-writer-cli';
 import { startWindowMcpHost, type WindowMcpHost } from './window-mcp-host';
 import { WindowControl } from './window-control';
+import { AppControl } from './app-control';
+import { powershellDriver } from './app-native';
 import { DesktopConfigBackupStore } from './backups';
 import { CredentialVault } from './credential-vault';
 import { chatCompletionsUrl, DesktopDirectProviderRuntime } from './direct-provider-runtime';
@@ -558,7 +560,28 @@ async function startApplication(): Promise<void> {
       focused: entry.window.isFocused(),
       webContents: entry.window.webContents as never,
     })));
-    windowMcpHost = await startWindowMcpHost(windowControl);
+    // Apps the agent builds: started by these tools, and only those can be seen or operated. See app-control.ts.
+    const appControl = new AppControl({
+      projectFolders: async () => (await projects.list()).flatMap((project) => (project.path ? [project.path] : [])),
+      activeFolder: async () => {
+        const current = await settings.load();
+        return (await projects.list()).find((project) => project.id === current.activeProjectId)?.path ?? null;
+      },
+      confirmRealInput: async (appName) => {
+        const answer = await dialog.showMessageBox({
+          type: 'question',
+          title: 'Use your mouse and keyboard?',
+          message: `An agent wants to use your real mouse and keyboard in ${appName}.`,
+          detail: 'It cannot check this app any other way. Allowing lasts until the app is closed.',
+          buttons: ['Allow for this app', 'Do not allow'],
+          defaultId: 1,
+          cancelId: 1,
+        });
+        return answer.response === 0;
+      },
+      native: powershellDriver(path.join(app.getPath('userData'), 'helpers')),
+    });
+    windowMcpHost = await startWindowMcpHost(windowControl, appControl);
     await credentials.set(KAI_WINDOW_CREDENTIAL_ID, windowMcpHost.authorization);
     const windowSetting = withKaiWindowMcpSetting(await settings.load(), { endpoint: windowMcpHost.endpoint });
     if (windowSetting.changed) await settings.save(windowSetting.settings);

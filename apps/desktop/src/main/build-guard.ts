@@ -26,7 +26,7 @@ function outsideTool(tool: string): { publishes: boolean; reads: boolean } {
 
 /** True when a tool call would publish work off this computer: a push or release command, or an outside tool that does. */
 export function publishes(tool: string, input: unknown, publishingCommand: (command: string) => boolean): boolean {
-  const name = /^mcp_.*_(terminal_(?:run|start|write))$/.exec(tool)?.[1] ?? tool;
+  const name = OUTSIDE_COMMAND_TOOL.exec(tool)?.[1] ?? tool;
   const field = COMMAND_TOOLS[name];
   if (field) {
     const command = (input as Record<string, unknown> | null)?.[field];
@@ -49,7 +49,11 @@ export interface BuildRules {
 export type BuildVerdict = { decision: 'deny'; reason: string } | { decision: 'ask'; reason: string } | { decision: 'allow' } | null;
 
 /** Tools that run a command, and the input field that holds it. */
-const COMMAND_TOOLS: Record<string, string> = { run_command: 'command', terminal_run: 'command', terminal_start: 'command', terminal_write: 'input' };
+const COMMAND_TOOLS: Record<string, string> = { run_command: 'command', terminal_run: 'command', terminal_start: 'command', terminal_write: 'input', app_open: 'command' };
+/** An outside tool that runs a command, by the name it is given here. */
+const OUTSIDE_COMMAND_TOOL = /^mcp_.*_(terminal_(?:run|start|write)|app_open)$/;
+/** Operating an app the run opened to check it. Only such apps can be reached; the real mouse is a separate tool. */
+const OPENED_APP_TOOL = /^mcp_kai[-_]window_app_(?:click|type|key|scroll|close)$/;
 
 /** True for the check itself, or `node` running only test files that a `node --test` check already runs. */
 export function runsOwnCheck(command: string, check: string): boolean {
@@ -113,8 +117,9 @@ export class BuildGuard {
   judge(conversationId: string, tool: string, input: unknown): BuildVerdict {
     const rules = this.runs.get(conversationId);
     if (!rules) return null;
+    if (rules.unattended && OPENED_APP_TOOL.test(tool)) return { decision: 'allow' };
     // A tool from an outside server arrives as mcp_<server>_<tool>.
-    const name = /^mcp_.*_(terminal_(?:run|start|write))$/.exec(tool)?.[1] ?? tool;
+    const name = OUTSIDE_COMMAND_TOOL.exec(tool)?.[1] ?? tool;
     if (tool.startsWith('mcp_') && name === tool) {
       const outside = outsideTool(tool);
       if (outside.publishes) return { decision: 'deny', reason: 'This outside tool publishes or commits, which a build never does. The person reviews the changes and publishes them.' };

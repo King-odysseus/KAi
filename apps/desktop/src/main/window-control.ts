@@ -197,7 +197,10 @@ export function windowBriefing(executionMode: 'cli' | 'api'): string {
   const tools = '`window_list`, `window_screenshot`, `window_snapshot`, `window_click`, `window_type`, `window_key`, `window_scroll`';
   return [
     '# KAI windows',
-    `To check how a KAI screen looks or behaves, use ${executionMode === 'cli' ? 'the `kai-window` MCP server' : 'the `kai-window` tools'} (${tools}) instead of guessing from file names: take a screenshot, list the controls with \`window_snapshot\`, then click or type by ref. They reach KAI's own windows only, not other applications. Input pauses while the person has an approval to answer. If you cannot verify something, say so.`,
+    `To check how a KAI screen looks or behaves, use ${executionMode === 'cli' ? 'the `kai-window` MCP server' : 'the `kai-window` tools'} (${tools}) instead of guessing from file names: take a screenshot, list the controls with \`window_snapshot\`, then click or type by ref. The window tools reach KAI's own windows only. Input pauses while the person has an approval to answer. If you cannot verify something, say so.`,
+    '',
+    '# Apps you build',
+    'When you build or change a desktop app (Electron, Tauri, Rust, .NET and the like), open it and check it before saying it works: `app_open` with the command that runs it, then `app_screenshot` and `app_snapshot`, then `app_click` and `app_type`, `app_logs` for errors, and `app_close` when done. These are on the same `kai-window` server and reach only apps opened that way. A web page still belongs in the browser.',
     ...(executionMode === 'cli' ? [
       '',
       '# Browser',

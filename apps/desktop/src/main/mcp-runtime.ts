@@ -29,6 +29,12 @@ export const WRITER_TOOL_NAME = /^(?:hand_to_writer|writer_wait)$/;
 export function terminalCallTimeout(toolName: string, input: unknown): number | undefined {
   // A hand-off answers within four minutes, finished or not.
   if (WRITER_TOOL_NAME.test(toolName)) return 280_000;
+  // The app tools: this one waits on the person's answer, and opening waits for a window.
+  if (toolName === 'app_real_input') return 600_000;
+  if (toolName === 'app_open') {
+    const wait = Number((input as { wait_ms?: unknown } | null)?.wait_ms);
+    return (Number.isFinite(wait) && wait > 0 ? wait : 30_000) + 60_000;
+  }
   if (!/^terminal_(?:run|watch)$/.test(toolName)) return undefined;
   const asked = input && typeof input === 'object' && !Array.isArray(input)
     ? Number((input as { timeout_ms?: unknown }).timeout_ms)

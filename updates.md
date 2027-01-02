@@ -1,5 +1,24 @@
 # KAI Agent Workbench — Updates
 
+## 2027-01-02
+
+### Agents can open and check the apps they build (1.3.97)
+
+- **Electron and Tauri apps** can be started by an agent, which then reads their controls, clicks, types, takes screenshots and reads the page console.
+- **Native Windows apps** (Rust, .NET and others) are driven through Windows' accessibility interface. Some toolkits, egui among them, accept clicks but not typing that way.
+- **Only apps the agent opened** can be reached, and it can only open them from inside a KAI project. Using your real mouse or keyboard asks you first, once per app.
+- Opening an app follows the same safety rules as a terminal command.
+- Not yet tried: the real mouse and keyboard, and a real agent using these in KAI.
+- **Key files:** `apps/desktop/src/main/app-control.ts`, `app-cdp.ts`, `app-native.ts`, `app-mcp-tools.ts`
+
+### You can send a message while a command-line agent works (1.3.97)
+
+- **Claude chats** read your message, with its pictures, at their next step.
+- **Codex, Qwen and other CLI chats** get it with the code writer's answer if they are waiting on one; otherwise they stop after the current step and carry on with your message. Tried with a stand-in only, not yet with the real ones.
+- **Queued pictures** are no longer lost before they reach the agent.
+- **Key files:** `apps/desktop/src/main/agent-runtime.ts`, `interjections.ts`, `ipc.ts`
+- **Other OS action:** Rebuild the Windows app (`npm run desktop:package`) and reinstall.
+
 ## 2026-12-30
 
 ### The code writer can edit when the job also asks for tests (1.3.96)

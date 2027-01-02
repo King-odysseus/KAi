@@ -3,12 +3,15 @@ import * as http from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import type { AppControl } from './app-control';
+import { registerAppTools } from './app-mcp-tools';
 import type { WindowControl } from './window-control';
 
 /**
  * KAI's own windows as an MCP server hosted inside the desktop app, on 127.0.0.1 behind a Bearer token minted at
  * launch. The same arrangement as the terminal server: one implementation serves the direct-API agent and every CLI
- * agent. It sees KAI's pages only; see window-control.ts for what it cannot reach.
+ * agent. The `window_*` tools see KAI's pages only (window-control.ts); the `app_*` tools see only apps they started
+ * (app-control.ts).
  */
 
 const windowField = z.number().int().optional().describe('Which KAI window (from window_list). Omit for the focused one.');
@@ -148,7 +151,7 @@ export interface WindowMcpHost {
   close(): Promise<void>;
 }
 
-export async function startWindowMcpHost(control: WindowControl): Promise<WindowMcpHost> {
+export async function startWindowMcpHost(control: WindowControl, apps?: AppControl): Promise<WindowMcpHost> {
   const token = randomBytes(24).toString('hex');
   const expected = Buffer.from(`Bearer ${token}`);
   const httpServer = http.createServer((request, response) => {
@@ -177,6 +180,7 @@ export async function startWindowMcpHost(control: WindowControl): Promise<Window
     const raw = Buffer.concat(chunks).toString('utf8');
     const server = new McpServer({ name: 'kai-window', version: '0.1.0' });
     registerWindowTools(server, control);
+    if (apps) registerAppTools(server, apps);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     response.once('close', () => {

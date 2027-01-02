@@ -22,7 +22,7 @@ export function decideItsOwnApproval(approval: DirectApiApprovalRequest, publish
   if (approval.tool === MESSAGE_CONVERSATION_TOOL) return { decision: 'refuse', reason: 'Refused: a note to another conversation needs you, and the run is on its own.' };
   const args = parseApprovalArguments(approval.detail);
   const tool = approval.tool ?? '';
-  if (/^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(tool)) {
+  if (/^(?:run_command|mcp_kai[-_](?:terminal_terminal_(?:run|start|write)|window_app_open))$/.test(tool)) {
     const command = String(args.command ?? args.input ?? '');
     const risk = buildCommandRisk(command);
     if (risk) {

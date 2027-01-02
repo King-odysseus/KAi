@@ -95,8 +95,8 @@ import { ARCHITECT_STUCK_SENTINEL } from '@kai/contracts';
 import { probeToolCalling } from './model-probe';
 import { GATEWAY_REQUEST_ID_HEADER, inGatewayProject } from './gateway-request';
 
-/** KAI's terminal tools, by the names an MCP tool is given here. */
-const TERMINAL_TOOL = /^mcp_kai[-_]terminal_/;
+/** KAI's terminal and app tools, by the names an MCP tool is given here: both run programs in the project's own folder. */
+const TERMINAL_TOOL = /^mcp_kai[-_](?:terminal_|window_app_)/;
 
 /** The same outside tools without KAI's terminal: not offered, and refused if a model asks for one anyway. */
 export function withoutTerminalTools(port: ExternalToolPort): ExternalToolPort {
@@ -5028,7 +5028,7 @@ async function executeToolCalls(
     // A command that only reads, or runs the project's own typecheck, lint or test, is not asked about at the levels
     // that ask for every command. Anything else, and anything the build rules or publishing checks below stop, still is.
     const carriesItselfOn = request.askBeforePublish === true && (request.autonomy === 'ask' || request.autonomy === 'autoEdit');
-    if (!userRule && policy.decision === 'ask' && /^(?:run_command|mcp_kai[-_]terminal_terminal_run)$/.test(name)) {
+    if (!userRule && policy.decision === 'ask' && /^(?:run_command|mcp_kai[-_](?:terminal_terminal_run|window_app_open))$/.test(name)) {
       const given = argumentsValue as { command?: unknown } | null;
       if (typeof given?.command === 'string' && isSafeCommand(given.command)) policy = { decision: 'allow' };
       // Destructive commands and publishing are still asked about below.
@@ -5040,7 +5040,7 @@ async function executeToolCalls(
     if (!userRule && policy.decision === 'ask' && carriesItselfOn && AUTO_EDIT_TOOLS.has(name)) policy = { decision: 'allow' };
     // The git a run on its own may do in a project it may publish to: the plain commit and the plain push, and only
     // the ones the person's toggle and the project's repository admit (canCommit/canPush, set from both in ipc.ts).
-    const terminalCommand = /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(name)
+    const terminalCommand = /^(?:run_command|mcp_kai[-_](?:terminal_terminal_(?:run|start|write)|window_app_open))$/.test(name)
       ? String((argumentsValue as { command?: unknown; input?: unknown } | null)?.command ?? (argumentsValue as { input?: unknown } | null)?.input ?? '')
       : '';
     const ownGit = terminalCommand && buildCommandRisk(terminalCommand) ? itsOwnGitPermission(terminalCommand) : null;
@@ -5075,7 +5075,7 @@ async function executeToolCalls(
     } else if (build?.decision === 'allow' && policy.decision === 'ask' && !userRule) {
       policy = { decision: 'allow' };
     }
-    if (request.runOnItsOwn && policy.decision !== 'deny' && terminalCommand && /^(?:run_command|mcp_kai[-_]terminal_terminal_(?:run|start|write))$/.test(name)) {
+    if (request.runOnItsOwn && policy.decision !== 'deny' && terminalCommand && /^(?:run_command|mcp_kai[-_](?:terminal_terminal_(?:run|start|write)|window_app_open))$/.test(name)) {
       const risk = buildCommandRisk(terminalCommand);
       // The plain commit and push a run on its own may do in a project it may publish to are not refusals: the
       // person admitted them by turning the run on, so they run instead of asking and being refused.
